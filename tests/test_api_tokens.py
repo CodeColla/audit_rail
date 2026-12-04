@@ -235,3 +235,24 @@ def test_drift_check_refuses_a_database_without_the_token_tables():
     tables = {(tbl, col) for tbl, col, _ in _REQUIRED_COLUMNS}
     assert ("api_tokens", "token_prefix") in tables
     assert ("api_token_permissions", "token_id") in tables
+
+
+# ------------------------------------------------------------ linkable owner
+
+def test_signup_owner_is_a_linkable_person(app_client):
+    """The owner appears in People already linked to their login, so the Linked login picker on
+    the API tokens page offers them without a manual step (#27)."""
+    org, owner_email = _signup(app_client)
+    h = _actor_of_owner(app_client, owner_email)
+    me = app_client.get("/api/auth/me", headers=h).json()
+
+    people = app_client.get("/api/people", headers=h).json()
+    owner = [p for p in people if p["email"] == owner_email]
+    assert len(owner) == 1, people
+    assert owner[0]["user_id"] == me["user_id"]
+    assert owner[0]["full_name"] == me["full_name"]
+    assert owner[0]["state"] == "ACTIVE"
+
+    # and a token can be linked to them
+    r = _new_token(app_client, h, permissions=["risks.add"], actor_user_id=me["user_id"])
+    assert r.status_code == 201, r.text
