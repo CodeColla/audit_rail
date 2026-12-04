@@ -22,10 +22,10 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from api.core.config import settings
-from api.core.database import engine, t
+from api.core.database import engine, set_request_tenant, t
 
 _ph = PasswordHasher()
 _bearer = HTTPBearer(auto_error=False)
@@ -64,7 +64,7 @@ def create_access_token(*, user_id: str, tenant_id: str, role: str) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_guest_token(*, user_id: str, assessment_id: str,
+def create_guest_token(*, user_id: str, assessment_id: str, tenant_id: str,
                        expires_at: str | None = None) -> str:
     """Auditor guest token: scoped to one assessment, expiring."""
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)   # whole-second iat/exp (see above)
@@ -73,7 +73,7 @@ def create_guest_token(*, user_id: str, assessment_id: str,
             hour=23, minute=59, tzinfo=dt.timezone.utc)
     else:
         exp = now + dt.timedelta(days=30)
-    payload = {"sub": user_id, "aid": assessment_id, "role": "auditor",
+    payload = {"sub": user_id, "aid": assessment_id, "tid": tenant_id, "role": "auditor",
                "kind": "guest", "iat": now, "exp": exp}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
@@ -128,6 +128,9 @@ def get_caller(
         ).mappings().first()
     if row is None or row["status"] == "disabled":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer active")
+    # The signed token is the only source of the tenant for this request (RLS scope).
+    # A token with no `tid` (old guest tokens) leaves the scope empty, so every query fails closed.
+    set_request_tenant(claims.get("tid"))
     kind = claims.get("kind", "member")
     return Principal(
         user_id=row["id"],
@@ -150,14 +153,13 @@ def get_current_user(caller: Principal = Depends(get_caller)) -> Principal:
 
 
 def memberships(conn, user_id: str) -> list[dict]:
-    """Every organisation this login belongs to, oldest first (a stable default)."""
-    members, tenants = t("tenant_members"), t("tenants")
-    return [dict(r) for r in conn.execute(
-        select(members.c.tenant_id, members.c.role, tenants.c.name.label("tenant_name"),
-               tenants.c.super_admin_user_id)
-        .join(tenants, members.c.tenant_id == tenants.c.id)
-        .where(members.c.user_id == user_id)
-        .order_by(members.c.created_at, members.c.id)).mappings()]
+    """Every organisation this login belongs to, oldest first (a stable default).
+
+    Goes through auth_memberships(): this runs before any tenant is known, and tenant_members
+    is RLS-protected, so the lookup is the one narrow definer function (db/schema.sql)."""
+    return [dict(r) for r in conn.execute(text(
+        "SELECT tenant_id, role, tenant_name, super_admin_user_id, created_at, id "
+        "FROM auth_memberships(:u)"), {"u": user_id}).mappings()]
 
 
 def authenticate(email: str, password: str, tenant_id: str | None = None) -> Principal | None:

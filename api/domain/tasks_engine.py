@@ -18,7 +18,7 @@ import uuid
 
 from sqlalchemy import func, insert, select, update
 
-from api.core.database import engine, t
+from api.core.database import engine, t, tenant_scope
 from api.core.util import add_days, add_months, now_iso, today_iso
 
 
@@ -224,9 +224,13 @@ def deactivate_expired_people(conn, today: str | None = None) -> int:
 def run_maintenance() -> None:
     """Scheduler entry point: generate tasks for every tenant, flip overdue,
     and retire people whose contracts have ended."""
-    with engine.begin() as conn:
+    # The scheduler has no caller tenant, and there is deliberately no bypass role for it:
+    # it walks the tenants (tenants is not RLS-protected) and runs each one in its own scope,
+    # so every query it makes is filtered by RLS exactly as an HTTP request would be.
+    with engine.connect() as conn:
         tenant_ids = list(conn.execute(select(t("tenants").c.id)).scalars())
-        for tid in tenant_ids:
+    for tid in tenant_ids:
+        with tenant_scope(tid), engine.begin() as conn:
             generate_tasks(conn, tid)
-        mark_overdue(conn)
-        deactivate_expired_people(conn)
+            mark_overdue(conn)
+            deactivate_expired_people(conn)
