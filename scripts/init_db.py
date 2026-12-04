@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from sqlalchemy import text  # noqa: E402
 
-from _db import apply_schema, get_engine, reset_schema  # noqa: E402
+from _db import apply_schema, get_engine, reset_schema, split_sql  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 CONTROLS_JSON = REPO / "data" / "extracted" / "all_controls.json"
@@ -275,6 +275,11 @@ def main() -> None:
             reset_schema(conn)
         n = apply_schema(conn)
         print(f"  schema applied ({n} statements)")
+        # The non-owner runtime role (issue #25). Needs CREATEROLE on the owner; the Docker
+        # superuser has it. Its password is set by the operator, never here.
+        for stmt in split_sql((REPO / "db" / "migrations" / "25-row-level-security.sql").read_text()):
+            conn.execute(text(stmt))
+        print("  role app_rw created (set its password: ALTER ROLE app_rw PASSWORD '...')")
         if not args.blank:
             seed_kiam(conn)
 
