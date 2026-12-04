@@ -90,6 +90,12 @@ class TenantScopeMiddleware:
             _scope.reset(token)
 
 
+def bind_tenant_in_transaction(conn, tenant_id: str) -> None:
+    """Set the tenant for the transaction `conn` is already in. The begin hook only runs when
+    a transaction starts, so a function that creates a new tenant mid-transaction needs this."""
+    conn.execute(text("SELECT set_config('audit_rail.tenant_id', :t, true)"), {"t": tenant_id})
+
+
 @event.listens_for(engine, "begin")
 def _apply_tenant(conn) -> None:
     conn.execute(text("SELECT set_config('audit_rail.tenant_id', :t, true)"),
