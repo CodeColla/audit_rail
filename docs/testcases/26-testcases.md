@@ -6,15 +6,23 @@ existing screen.
 
 ## Blockers to fix before running (read first)
 
-- The local env files set `API_PORT=182261` and `VITE_PORT=182260`. Those are **not valid TCP
-  ports** (maximum 65535), so the API and UI cannot bind to them. Pick valid ports and use them
-  everywhere below. `<UI>` below means the web UI origin and `<API>` the API origin, for example
-  `http://127.0.0.1:3002` and `http://127.0.0.1:5007`.
+- Ports: the UI runs on **18260** and the API on **18261**. `<UI>` below means `http://127.0.0.1:18260`
+  and `<API>` means `http://127.0.0.1:18261`.
 - The web UI has no button that runs the maintenance pass. Reminders are produced by the API
   scheduler, which runs once when the API starts (catch-up) and then every 60 minutes. Each
   reminder case therefore ends with a restart of the API.
 - The scheduler is off in the local env (`SCHEDULER_ENABLED=false`). Set it to `true` for these cases.
-- The database `sr_auditrail_26` must answer before the stack is started.
+- The database is `sr_auditrail_test_26`. It must answer before the stack is started.
+
+## Reading the log and the SMTP sink
+
+- **Startup log.** The file keeps every earlier start. Judge only the latest startup window: from the
+  last `Waiting for application startup.` line to the next `Application startup complete.` line after it.
+  Lines from earlier starts (for example `Outbound email is disabled` from before S2 was set) do not count.
+- **Quoted-printable mail.** The sink stores bodies as quoted-printable. A line ending in `=` is a soft
+  line break, not the end of the line. Before checking text in a mail body, join each line that ends in
+  `=` with the line after it, and drop the `=`. A sink line such as `Review and decide here: <UI>/docu=`
+  followed by `ments/<id>` is the link `<UI>/documents/<id>`, not a truncated link.
 
 ## Setup (once)
 
@@ -30,7 +38,8 @@ S2. In `api/.env` (never commit this file), set:
     - `PUBLIC_BASE_URL=<UI>`
     - `SCHEDULER_ENABLED=true`
 
-    Start the API. Its startup log must **not** contain `Outbound email is disabled`.
+    Start the API. In the latest startup window of the log (see "Reading the startup log" below),
+    there must be no line containing `Outbound email is disabled`.
 
 S3. In the tenant, make sure these people records exist, each with a real email address:
     **Approver A** (`approver-a@example.test`), **Approver B** (`approver-b@example.test`), and
@@ -53,6 +62,7 @@ S4. Sign in to `<UI>/login` as an administrator of the tenant, using the credent
    - To `approver-a@example.test`, subject `Approval requested: Information Security Policy v1.0`.
    - To `approver-b@example.test`, the same subject.
    Each body contains the line `Review and decide here: <UI>/documents/<id>`, with the same `<id>` as step 2.
+   Check this after unfolding the quoted-printable soft line breaks (see "Reading the log and the SMTP sink").
 5. Open one of those links in a new tab.
    Expected: `<UI>/documents/<id>` opens showing the same document. If you are signed out, you are
    sent to the login page first.
@@ -60,8 +70,8 @@ S4. Sign in to `<UI>/login` as an administrator of the tenant, using the credent
 ## Case 2 — Submitting still works, and sends no mail, when mail is off
 
 1. Stop the API. In `api/.env`, set `SMTP_HOST=` (empty). Start the API.
-2. Check the API startup log.
-   Expected: it contains `Outbound email is disabled (SMTP_HOST not set)`.
+2. Check the API startup log, in the latest startup window only (see "Reading the startup log").
+   Expected: that window contains `Outbound email is disabled (SMTP_HOST not set)`.
 3. Repeat Case 1 steps 1–3 with the title `Access Policy`.
    Expected: the submit succeeds and the approval panel shows `0 of 1 required`.
 4. Look at the SMTP sink console.
