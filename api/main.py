@@ -10,7 +10,7 @@ from api.core.database import engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.routers import (assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
-                         roles, signing, tasks, templates)
+                         roles, signing, tasks, templates, api_tokens)
 
 
 def _preflight() -> None:
@@ -53,6 +53,10 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # A table, not a column: checked by its key column. Hint is the file to run by hand.
     ("task_run_evidence", "task_run_id",
      "-- create the table by hand: psql -f db/migrations/20-task-run-evidence.sql"),
+    ("api_tokens", "token_prefix",
+     "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
+    ("api_token_permissions", "token_id",
+     "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
 ]
 
 
@@ -135,6 +139,7 @@ app.include_router(notifications.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(roles.router, prefix="/api")
 app.include_router(lookups.router, prefix="/api")
+app.include_router(api_tokens.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
