@@ -53,6 +53,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # A table, not a column: checked by its key column. Hint is the file to run by hand.
     ("task_run_evidence", "task_run_id",
      "-- create the table by hand: psql -f db/migrations/20-task-run-evidence.sql"),
+    ("email_deliveries", "dedupe_key",
+     "-- create the table by hand: psql -f db/migrations/26-email-deliveries.sql"),
 ]
 
 
