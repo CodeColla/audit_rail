@@ -1285,6 +1285,66 @@ CREATE TABLE task_run_evidence (
 );
 CREATE INDEX idx_task_run_evidence_tenant ON task_run_evidence (tenant_id);
 
+-- #30 — outbound webhooks. Mirrors db/migrations/30-outbound-webhooks.sql; change both together.
+-- signing_secret is stored raw: HMAC needs the key itself. It is never returned after create.
+CREATE TABLE webhook_endpoints (
+    id                     text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id              text NOT NULL REFERENCES tenants(id),
+    url                    text NOT NULL,
+    description            text,
+    signing_secret         text NOT NULL,
+    event_types            text[] NOT NULL DEFAULT '{}',
+    status                 text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'DISABLED')),
+    disabled_reason        text,
+    consecutive_failures   integer NOT NULL DEFAULT 0,
+    created_by_member_id   text REFERENCES tenant_members(id),
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at             iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+CREATE INDEX idx_webhook_endpoints_tenant ON webhook_endpoints (tenant_id);
+
+CREATE TABLE webhook_deliveries (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id),
+    endpoint_id        text NOT NULL,
+    event_type         text NOT NULL,
+    payload            text NOT NULL,                 -- the exact bytes that are signed and sent
+    status             text NOT NULL DEFAULT 'PENDING'
+                       CHECK (status IN ('PENDING', 'DELIVERED', 'FAILED')),
+    attempts           integer NOT NULL DEFAULT 0,
+    next_attempt_at    iso_ts NOT NULL,
+    last_error         text,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    delivered_at       iso_ts,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (endpoint_id, tenant_id) REFERENCES webhook_endpoints (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
+CREATE INDEX idx_webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, created_at);
+
+CREATE TABLE webhook_delivery_attempts (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id),
+    delivery_id        text NOT NULL,
+    attempt            integer NOT NULL,
+    response_status    integer,
+    error              text,
+    attempted_at       iso_ts NOT NULL DEFAULT now_iso(),
+    FOREIGN KEY (delivery_id, tenant_id) REFERENCES webhook_deliveries (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_webhook_delivery_attempts_delivery ON webhook_delivery_attempts (delivery_id);
+
+-- evidence.expired fires once per expiry date: this marks that it has fired for valid_until.
+CREATE TABLE webhook_expiry_marks (
+    tenant_id          text NOT NULL REFERENCES tenants(id),
+    evidence_id        text NOT NULL,
+    valid_until        iso_ts NOT NULL,
+    fired_at           iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (evidence_id, valid_until),
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+
 
 -- =====================================================================================
 -- L6 · AUDIT RESPONSE — templates, assessments, the crosswalk, findings (ours; the moat)

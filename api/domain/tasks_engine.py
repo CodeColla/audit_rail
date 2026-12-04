@@ -18,6 +18,7 @@ import uuid
 
 from sqlalchemy import func, insert, select, update
 
+from api.core import webhooks
 from api.core.database import engine, t
 from api.core.util import add_days, add_months, now_iso, today_iso
 
@@ -93,7 +94,7 @@ def mark_overdue(conn, today: str | None = None) -> int:
     runs, tasks = t("task_runs"), t("tasks")
     due = conn.execute(
         select(runs.c.id, runs.c.task_id, tasks.c.tenant_id, tasks.c.title,
-               tasks.c.assignee_member_id)
+               tasks.c.assignee_member_id, runs.c.due_at)
         .join(tasks, runs.c.task_id == tasks.c.id)
         .where(runs.c.status == "pending", runs.c.due_at < today,
                tasks.c.status == "active")
@@ -109,6 +110,9 @@ def mark_overdue(conn, today: str | None = None) -> int:
                     id=_uid(), tenant_id=r["tenant_id"], user_id=uid_,
                     type="task_overdue", title=f"Overdue: {r['title']}",
                     entity_type="task", entity_id=r["task_id"], created_at=now_iso()))
+        webhooks.emit(conn, tenant_id=r["tenant_id"], event_type="task.overdue",
+                      data={"task_id": r["task_id"], "run_id": r["id"],
+                            "title": r["title"], "due_at": r["due_at"]})
     return len(due)
 
 
@@ -230,3 +234,4 @@ def run_maintenance() -> None:
             generate_tasks(conn, tid)
         mark_overdue(conn)
         deactivate_expired_people(conn)
+        webhooks.fire_expired_evidence(conn, today_iso())

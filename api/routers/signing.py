@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import insert, select, text, update
 
-from api.core import storage
+from api.core import storage, webhooks
 from api.core.database import engine, t
 from api.rendering.html_sanitize import IMG_SRC_RE
 from api.core.util import StrictModel, now_iso
@@ -209,5 +209,8 @@ def sign_submit(token: str, body: SignIn, request: Request):
         conn.execute(update(t("document_signatures")).where(
             t("document_signatures").c.id == sig["id"]).values(
             state="SIGNED", signed_at=now, e_signature_id=esig_id))
+        webhooks.emit(conn, tenant_id=tok["tenant_id"], event_type="document.signed",
+                      data={"document_id": ver["document_id"], "version_id": ver["id"],
+                            "signature_id": sig["id"], "signed_at": now})
     return {"signed": True, "document_title": doc["title"],
             "version_label": ver["version_label"], "signed_at": now}
