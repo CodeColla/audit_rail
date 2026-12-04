@@ -81,6 +81,10 @@ async def lifespan(app: FastAPI):
     configure_logging()
     _preflight()
     reflect_schema()
+    from api.core import mailer
+    if not mailer.is_configured():
+        logger.info("Outbound email is disabled (SMTP_HOST not set). Actions still succeed; "
+                    "no reminder or approval mail is sent.")
     if settings.jwt_secret == "dev-only-insecure-secret-change-me":
         logger.warning(
             "JWT_SECRET is the insecure dev default. "
