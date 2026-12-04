@@ -18,6 +18,7 @@ import uuid
 
 from sqlalchemy import func, insert, select, update
 
+from api.core import webhooks
 from api.core.database import engine, t
 from api.core.util import add_days, add_months, now_iso, today_iso
 from api.domain import email_outbox, email_templates
@@ -111,6 +112,9 @@ def mark_overdue(conn, today: str | None = None) -> int:
                     type="task_overdue", title=f"Overdue: {r['title']}",
                     entity_type="task", entity_id=r["task_id"], created_at=now_iso()))
         _queue_task_mail(conn, r, "overdue")
+        webhooks.emit(conn, tenant_id=r["tenant_id"], event_type="task.overdue",
+                      data={"task_id": r["task_id"], "run_id": r["id"],
+                            "title": r["title"], "due_at": r["due_at"]})
     return len(due)
 
 
@@ -275,4 +279,5 @@ def run_maintenance() -> None:
         mark_overdue(conn)
         queue_due_soon(conn)
         deactivate_expired_people(conn)
+        webhooks.fire_expired_evidence(conn, today_iso())
     email_outbox.dispatch_pending()

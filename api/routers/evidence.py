@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from sqlalchemy import delete as sqldelete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
-from api.core import activity, storage
+from api.core import activity, storage, webhooks
 from api.core.auth import Principal, get_current_user
 from api.core.logging import logger
 from api.core.permissions import require
@@ -316,6 +316,9 @@ async def upload_evidence(
         for cid in valid_ids:
             conn.execute(insert(t("evidence_controls")).values(
                 evidence_id=ev_id, control_id=cid))
+        webhooks.emit(conn, tenant_id=user.tenant_id, event_type="evidence.uploaded",
+                      data={"evidence_id": ev_id, "title": title,
+                            "evidence_type": evidence_type, "valid_until": valid_until})
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="evidence.uploaded", entity_type="evidence", entity_id=ev_id,
                  detail={"title": title, "sha256": sha})

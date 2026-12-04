@@ -55,6 +55,13 @@ export default defineConfig({
     // Logs in once and saves the session; every authed spec reuses it.
     { name: "setup", testMatch: /auth\.setup\.ts/ },
     {
+      // Self-contained specs (*.standalone.spec.ts): they sign up their own organisation and
+      // log in themselves, so they need no seeded database and no storageState from setup.
+      name: "standalone",
+      use: { ...devices["Desktop Chrome"] },
+      testMatch: /\.standalone\.spec\.ts$/,
+    },
+    {
       name: "chromium",
       use: { ...devices["Desktop Chrome"], storageState: "e2e/.auth/user.json" },
       dependencies: ["setup"],

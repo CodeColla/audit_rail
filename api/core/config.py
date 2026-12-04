@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # directly there. In dev it flips overdue runs on an interval.
     scheduler_enabled: bool = True
     scheduler_interval_minutes: int = 60
+    # Outbound webhook delivery worker (#30). Runs only when the scheduler is enabled.
+    webhook_flush_seconds: int = 30
 
     # ── Outbound email (#26) ────────────────────────────────────────────────
     # Empty smtp_host = mail disabled: the app starts, actions succeed, and no

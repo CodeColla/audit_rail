@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../../lib/api";
 import { Card, Loading, PageHead, Pill, Table, Td } from "../../lib/ui";
+import ActivityLog from "./ActivityLog";
 
 type Assessment = { id: string; bank_name: string; title: string; status: string; predicted_verdict: string | null };
 
@@ -30,6 +31,7 @@ export default function Reports() {
           ))}
         </Table>
       )}
+      <ActivityLog />
     </>
   );
 }
