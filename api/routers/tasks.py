@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Upload
 from pydantic import BaseModel
 from sqlalchemy import delete as sqldelete, insert, select, update
 
-from api.core import activity, storage
+from api.core import activity, storage, webhooks
 from api.core.config import settings
 from api.domain import tasks_engine
 from api.core.auth import Principal, get_current_user
@@ -331,6 +331,11 @@ def complete(task_id: str, run_id: str, body: CompleteIn,
                 raise HTTPException(404, "evidence not found")
         result = tasks_engine.complete_run(
             conn, user.tenant_id, task_id, run_id, member_id, body.evidence_id, body.notes)
+        if result:
+            webhooks.emit(conn, tenant_id=user.tenant_id, event_type="task.completed",
+                          data={"task_id": task_id, "run_id": run_id,
+                                "evidence_id": body.evidence_id,
+                                "next_due_at": result.get("next_due_at")})
     if not result:
         raise HTTPException(404, "run not found")
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,

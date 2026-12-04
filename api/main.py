@@ -10,7 +10,7 @@ from api.core.database import engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.routers import (assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
-                         roles, signing, tasks, templates)
+                         roles, signing, tasks, templates, webhooks)
 
 
 def _preflight() -> None:
@@ -53,6 +53,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # A table, not a column: checked by its key column. Hint is the file to run by hand.
     ("task_run_evidence", "task_run_id",
      "-- create the table by hand: psql -f db/migrations/20-task-run-evidence.sql"),
+    ("webhook_endpoints", "signing_secret",
+     "-- create the tables by hand: psql -f db/migrations/30-outbound-webhooks.sql"),
 ]
 
 
@@ -87,11 +89,14 @@ async def lifespan(app: FastAPI):
     scheduler = None
     if settings.scheduler_enabled:
         from apscheduler.schedulers.background import BackgroundScheduler
+        from api.core.webhooks import flush_due_deliveries
         from api.domain.tasks_engine import run_maintenance
         run_maintenance()  # catch up on boot
         scheduler = BackgroundScheduler(daemon=True)
         scheduler.add_job(run_maintenance, "interval",
                           minutes=settings.scheduler_interval_minutes)
+        scheduler.add_job(flush_due_deliveries, "interval",
+                          seconds=settings.webhook_flush_seconds, max_instances=1)
         scheduler.start()
     yield
     if scheduler:
@@ -135,6 +140,7 @@ app.include_router(notifications.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(roles.router, prefix="/api")
 app.include_router(lookups.router, prefix="/api")
+app.include_router(webhooks.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
