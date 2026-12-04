@@ -5,7 +5,7 @@ import { api, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { Loading, Modal, PageHead, Pill, TH, Table, Td, cn, inputCls } from "../../lib/ui";
 
-type Vocab = { modules: { key: string; label: string; actions: string[] }[] };
+export type Vocab = { modules: { key: string; label: string; actions: string[] }[] };
 type Role = {
   id: string; name: string; description: string | null; is_system: number;
   permissions: string[]; member_count: number;
@@ -17,7 +17,7 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 /** The checkbox matrix: one row per module, one box per action it supports. */
-function Matrix({ vocab, value, onChange, disabled }: {
+export function Matrix({ vocab, value, onChange, disabled }: {
   vocab: Vocab; value: Set<string>; onChange: (next: Set<string>) => void; disabled?: boolean;
 }) {
   const toggle = (key: string) => {
