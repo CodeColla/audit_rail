@@ -43,7 +43,7 @@ const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/controls": "Controls",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
-  "/documents": "Documents", "/roles": "Roles", "/api-tokens": "API tokens",
+  "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
   "/account/password": "Account",
   "/evidence": "Evidence", "/tasks": "Tasks", "/reports": "Reports", "/admin": "Admin",
 };
@@ -235,7 +235,7 @@ export function Shell({ children }: { children: ReactNode }) {
             </NavLink>
           )}
           {can("org", "view") && (
-            <NavLink to="/api-tokens" className={({ isActive }) => cn(
+            <NavLink to="/admin/api-tokens" className={({ isActive }) => cn(
               "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
               isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
               <KeyRound size={16} strokeWidth={1.7} /> API tokens

@@ -114,7 +114,7 @@ export default function App() {
         <Route path="/reports" element={<Reports />} />
         <Route path="/roles" element={<Roles />} />
         <Route path="/admin" element={<Admin />} />
-        <Route path="/api-tokens" element={<ApiTokens />} />
+        <Route path="/admin/api-tokens" element={<ApiTokens />} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />
