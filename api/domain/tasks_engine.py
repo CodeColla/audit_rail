@@ -20,6 +20,7 @@ from sqlalchemy import func, insert, select, update
 
 from api.core.database import engine, t
 from api.core.util import add_days, add_months, now_iso, today_iso
+from api.domain import email_outbox, email_templates
 
 
 def _uid() -> str:
@@ -92,8 +93,8 @@ def mark_overdue(conn, today: str | None = None) -> int:
     today = today or today_iso()
     runs, tasks = t("task_runs"), t("tasks")
     due = conn.execute(
-        select(runs.c.id, runs.c.task_id, tasks.c.tenant_id, tasks.c.title,
-               tasks.c.assignee_member_id)
+        select(runs.c.id, runs.c.task_id, runs.c.due_at, tasks.c.tenant_id, tasks.c.title,
+               tasks.c.assignee_member_id, tasks.c.assignee_person_id)
         .join(tasks, runs.c.task_id == tasks.c.id)
         .where(runs.c.status == "pending", runs.c.due_at < today,
                tasks.c.status == "active")
@@ -109,7 +110,50 @@ def mark_overdue(conn, today: str | None = None) -> int:
                     id=_uid(), tenant_id=r["tenant_id"], user_id=uid_,
                     type="task_overdue", title=f"Overdue: {r['title']}",
                     entity_type="task", entity_id=r["task_id"], created_at=now_iso()))
+        _queue_task_mail(conn, r, "overdue")
     return len(due)
+
+
+#: How far ahead of its due date a task's assignee hears about it by email.
+DUE_SOON_WINDOW_DAYS = 3
+
+
+def queue_due_soon(conn, today: str | None = None) -> int:
+    """Queue a reminder for each pending run due within DUE_SOON_WINDOW_DAYS.
+
+    Runs once per maintenance pass; the outbox's dedupe key means a run gets exactly one
+    email however many passes see it inside the window.
+    """
+    today = today or today_iso()
+    horizon = add_days(today, DUE_SOON_WINDOW_DAYS)
+    runs, tasks = t("task_runs"), t("tasks")
+    upcoming = conn.execute(
+        select(runs.c.id, runs.c.task_id, runs.c.due_at, tasks.c.tenant_id, tasks.c.title,
+               tasks.c.assignee_member_id, tasks.c.assignee_person_id)
+        .join(tasks, runs.c.task_id == tasks.c.id)
+        .where(runs.c.status == "pending", func.substr(runs.c.due_at, 1, 10) >= today,
+               func.substr(runs.c.due_at, 1, 10) <= horizon,
+               tasks.c.status == "active")
+    ).mappings().all()
+    for r in upcoming:
+        _queue_task_mail(conn, r, "due_soon")
+    return len(upcoming)
+
+
+def _queue_task_mail(conn, row, kind: str) -> None:
+    recipient = email_outbox.task_assignee_email(
+        conn, row["tenant_id"], row["assignee_member_id"], row["assignee_person_id"])
+    due_on = row["due_at"][:10]
+    if kind == "overdue":
+        subject, body = email_templates.task_overdue(row["title"], due_on)
+        key = f"task_overdue:{row['id']}"
+    else:
+        subject, body = email_templates.task_due_soon(row["title"], due_on)
+        key = f"task_due_soon:{row['id']}"
+    email_outbox.enqueue(
+        conn, tenant_id=row["tenant_id"], recipient=recipient, subject=subject, body=body,
+        template=f"task_{kind}", dedupe_key=f"{key}:{recipient}", entity_type="task",
+        entity_id=row["task_id"])
 
 
 def _same_day_in_year(anchor: str, year: int) -> str:
@@ -223,10 +267,12 @@ def deactivate_expired_people(conn, today: str | None = None) -> int:
 
 def run_maintenance() -> None:
     """Scheduler entry point: generate tasks for every tenant, flip overdue,
-    and retire people whose contracts have ended."""
+    retire people whose contracts have ended, and send queued reminder email."""
     with engine.begin() as conn:
         tenant_ids = list(conn.execute(select(t("tenants").c.id)).scalars())
         for tid in tenant_ids:
             generate_tasks(conn, tid)
         mark_overdue(conn)
+        queue_due_soon(conn)
         deactivate_expired_people(conn)
+    email_outbox.dispatch_pending()
