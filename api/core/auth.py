@@ -15,15 +15,18 @@ scope for M1 member auth — the principal shape leaves room for them (`kind`).
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 from typing import Iterable
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 
+from api.core import api_tokens
+from api.core import activity
 from api.core.config import settings
 from api.core.database import engine, set_request_tenant, t
 
@@ -94,7 +97,12 @@ def _decode(token: str) -> dict:
 
 class Principal(dict):
     """Current caller. Keys: user_id, tenant_id, role, kind, email, full_name,
-    assessment_id (guests only)."""
+    assessment_id (guests only), token_id (machine only).
+
+    kind == "machine" is a scoped API token (#27). Its user_id is the token's linked login, or
+    None for an unlinked read-only token. Its permissions come from api_token_permissions, not
+    from a role.
+    """
 
     @property
     def user_id(self) -> str:
@@ -112,13 +120,62 @@ class Principal(dict):
     def kind(self) -> str:
         return self["kind"]
 
+    @property
+    def token_id(self) -> str | None:
+        return self.get("token_id")
+
+
+def _resolve_api_token(raw: str, request: Request) -> Principal:
+    """Look up a `ar_live_` token. Every rejection is the same 401 shape as a bad JWT.
+
+    The lookup is by prefix; the hash comparison is constant-time. Revocation and expiry are
+    checked against the row on every request, so revoking takes effect immediately.
+    """
+    tokens, users = t("api_tokens"), t("users")
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with engine.begin() as conn:
+        row = conn.execute(
+            select(tokens).where(tokens.c.token_prefix == api_tokens.prefix_of(raw))
+        ).mappings().first()
+        if row is None or not hmac.compare_digest(row["token_hash"],
+                                                  api_tokens.hash_token(raw)):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token")
+        if row["revoked_at"]:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API token revoked")
+        if row["expires_at"] and row["expires_at"] <= now:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API token expired")
+        actor = None
+        if row["actor_user_id"]:
+            actor = conn.execute(
+                select(users.c.email, users.c.full_name, users.c.status)
+                .where(users.c.id == row["actor_user_id"])).mappings().first()
+            if actor is None or actor["status"] == "disabled":
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer active")
+        conn.execute(update(tokens).where(tokens.c.id == row["id"])
+                     .values(last_used_at=now))
+
+    # Every use is audited under the token's own label, never as the admin who created it.
+    activity.log(
+        tenant_id=row["tenant_id"], actor_user_id=row["actor_user_id"],
+        action="api_token.used", entity_type="api_token", entity_id=row["id"],
+        detail={"label": row["name"], "method": request.method,
+                "path": request.url.path})
+    return Principal(
+        user_id=row["actor_user_id"], tenant_id=row["tenant_id"], role=None,
+        kind="machine", email=actor["email"] if actor else None,
+        full_name=row["name"], assessment_id=None, token_id=row["id"],
+    )
+
 
 def get_caller(
+    request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> Principal:
-    """Any authenticated caller — tenant member OR auditor guest."""
+    """Any authenticated caller — tenant member, auditor guest, or scoped API token."""
     if creds is None or not creds.credentials:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    if api_tokens.looks_like_api_token(creds.credentials):
+        return _resolve_api_token(creds.credentials, request)
     claims = _decode(creds.credentials)
     users = t("users")
     with engine.connect() as conn:
@@ -144,8 +201,19 @@ def get_caller(
 
 
 def get_current_user(caller: Principal = Depends(get_caller)) -> Principal:
-    """Tenant-member callers only (guests are rejected)."""
+    """Tenant-member callers only (guests and API tokens are rejected).
+
+    Routes that use this instead of require() do not accept machine callers. That is deliberate:
+    a token is only meant to reach routes that gate on a module x action grant.
+    """
     if caller.kind != "member":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Member access required")
+    return caller
+
+
+def get_member_or_machine(caller: Principal = Depends(get_caller)) -> Principal:
+    """Members and scoped API tokens. Guests are rejected. Used by require()."""
+    if caller.kind not in ("member", "machine"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Member access required")
     return caller
 

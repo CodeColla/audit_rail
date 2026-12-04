@@ -23,7 +23,7 @@ from __future__ import annotations
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select
 
-from api.core.auth import Principal, get_current_user
+from api.core.auth import Principal, get_member_or_machine
 from api.core.database import engine, t
 
 # ── vocabulary ──────────────────────────────────────────────────────────────────────────
@@ -150,7 +150,17 @@ def permissions_for(conn, user_id: str, tenant_id: str) -> set[tuple[str, str]]:
     return spec["permissions"]() if spec else set()
 
 
+def token_permissions(token_id: str) -> set[tuple[str, str]]:
+    """The grants on one scoped API token (#27). Read per request, like a role's."""
+    tp = t("api_token_permissions")
+    with engine.connect() as conn:
+        return {(r["module"], r["action"]) for r in conn.execute(
+            select(tp.c.module, tp.c.action).where(tp.c.token_id == token_id)).mappings()}
+
+
 def load_permissions(user: Principal) -> set[tuple[str, str]]:
+    if user.kind == "machine":
+        return token_permissions(user.token_id)
     with engine.connect() as conn:
         return permissions_for(conn, user.user_id, user.tenant_id)
 
@@ -158,12 +168,14 @@ def load_permissions(user: Principal) -> set[tuple[str, str]]:
 def require(module: str, action: str):
     """Dependency factory: 403 unless the caller holds this permission.
 
+    Accepts members and scoped API tokens (#27); guests are still refused.
+
     Usage:  user: Principal = Depends(require("documents", "publish"))
     """
     if action not in MODULES.get(module, ()):
         raise ValueError(f"unknown permission {module}.{action}")   # fails at import time
 
-    def _dep(user: Principal = Depends(get_current_user)) -> Principal:
+    def _dep(user: Principal = Depends(get_member_or_machine)) -> Principal:
         if (module, action) not in load_permissions(user):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,
