@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import delete, func, insert, select, text, update
 
-from api.core import activity, storage
+from api.core import activity, storage, webhooks
 from api.rendering import branding, docx_export, imagefile, render, xlsx_io
 from api.domain import vocabularies
 from api.core.auth import Principal
@@ -48,6 +48,11 @@ OPEN = ("DRAFT", "PENDING_APPROVAL")
 
 
 # ------------------------------------------------------------------ helpers
+
+def _doc_id_for_version(conn, version_id: str) -> str | None:
+    return conn.execute(select(t("document_versions").c.document_id).where(
+        t("document_versions").c.id == version_id)).scalar()
+
 
 def _member_id(conn, tenant_id, user_id):
     m = t("tenant_members")
@@ -760,6 +765,10 @@ def submit_for_approval(doc_id: str, version_id: str, body: SubmitIn,
                 approver_person_id=pid, state="PENDING", created_at=now))
         conn.execute(update(dv).where(dv.c.id == version_id).values(
             status="PENDING_APPROVAL"))
+        webhooks.emit(conn, tenant_id=user.tenant_id,
+                      event_type="document.submitted_for_approval",
+                      data={"document_id": doc_id, "version_id": version_id,
+                            "approval_id": aid, "threshold": body.threshold_required})
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="document.submitted", entity_type="document_version",
                  entity_id=version_id,
@@ -813,6 +822,12 @@ def decide(approval_id: str, body: DecideIn,
             new_status = "APPROVED"
         else:
             new_status = "PENDING"
+        if new_status == "APPROVED":
+            webhooks.emit(conn, tenant_id=user.tenant_id, event_type="document.approved",
+                          data={"document_id": _doc_id_for_version(
+                                    conn, a["document_version_id"]),
+                                "version_id": a["document_version_id"],
+                                "approval_id": approval_id})
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="document.decided", entity_type="document_approval",
                  entity_id=approval_id,
@@ -871,6 +886,9 @@ def publish(doc_id: str, version_id: str, user: Principal = Depends(require("doc
             upd["next_review_at"] = add_months(today_iso(), doc["review_cadence_months"])
         conn.execute(update(t("documents")).where(
             t("documents").c.id == doc_id).values(**upd))
+        webhooks.emit(conn, tenant_id=user.tenant_id, event_type="document.published",
+                      data={"document_id": doc_id, "version_id": version_id,
+                            "version_label": v["version_label"]})
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="document.published", entity_type="document_version",
                  entity_id=version_id, detail={"version": v["version_label"]})
