@@ -8,7 +8,7 @@ from sqlalchemy import text
 from api.core.config import settings
 from api.core.database import engine, reflect_schema
 from api.core.logging import configure_logging, logger
-from api.routers import (assessments, auth, dashboard, documents, evidence, frameworks,
+from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
                          roles, signing, tasks, templates)
 
@@ -131,6 +131,7 @@ app.include_router(documents.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+app.include_router(activity.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(roles.router, prefix="/api")
