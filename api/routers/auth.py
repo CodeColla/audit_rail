@@ -191,6 +191,13 @@ def signup(body: SignupIn):
         tid = _create_org(conn, name=body.organisation_name, gst=body.gst_number,
                           super_admin_user_id=uid)
         _add_member(conn, tid, uid, "admin", "Admin")
+        # The owner also appears in the organisation's People list, linked to the login, so the
+        # Linked login pickers (e.g. API tokens, #27) offer them. Inserted after the membership:
+        # people.user_id has a composite FK onto tenant_members.
+        conn.execute(insert(t("people")).values(
+            id=str(uuid.uuid4()), tenant_id=tid, user_id=uid,
+            full_name=body.full_name.strip(), email=email, state="ACTIVE", source="MANUAL",
+            created_at=now_iso(), updated_at=now_iso()))
         passwords.set_password(conn, uid, body.password)
 
     activity.log(tenant_id=tid, actor_user_id=uid, action="org.created",

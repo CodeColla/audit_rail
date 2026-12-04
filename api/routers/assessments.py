@@ -42,7 +42,7 @@ def _access(conn, caller: Principal, assessment_id: str) -> dict:
     row = conn.execute(select(a).where(a.c.id == assessment_id)).mappings().first()
     if row is None:
         raise HTTPException(404, "assessment not found")
-    if caller.kind == "member":
+    if caller.kind in ("member", "machine"):      # machine: a scoped API token (#27)
         if row["tenant_id"] != caller.tenant_id:
             raise HTTPException(404, "assessment not found")
     else:  # guest
