@@ -6,7 +6,7 @@ Written so a browser agent can follow them. Run against the local stack for this
 
 1. Start the API on port **18241** and the UI on port **18240** from the repo root
    (`/workspace/SR/AUDITRAIL/audit_rail-24`). The env files already set both ports and the
-   database `sr_auditrail_24`:
+   database `sr_auditrail_test_24`:
    ```bash
    cd /workspace/SR/AUDITRAIL/audit_rail-24
    .venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port 18241 &
@@ -46,7 +46,24 @@ The signer of each organisation is its Super Admin, so it can see Reports.
 7. Click the button that creates the organisation.
    - **Expected:** you land on the dashboard. The left navigation shows **Reports**.
 
+## TC-1A — Sign out and sign back in (writes the auth.login row)
+
+Signup only writes an `org.created` row. The `auth.login` rows that TC-2, TC-3 and TC-6 rely on
+are written by a sign-in, so do this before TC-2. TC-2 and TC-3 then run in this same session.
+
+1. Open the account menu: click the user's name or avatar in the app shell.
+2. Click **Sign out**.
+   - **Expected:** the browser returns to **http://127.0.0.1:18240/login** and shows the
+     **Sign in** heading.
+3. Click **Email** and type `alpha-XX@example.com`, using your two letters for `XX`.
+4. Click **Password** and type `Passw0rdOne`.
+5. Click the **Sign in** button.
+   - **Expected:** you land on the dashboard, and the left navigation shows **Reports**.
+   - **Expected:** the sign-in has written an `auth.login` row for `Alpha Admin`. You will see it
+     in TC-2.
+
 ## TC-2 — Reports shows the Activity log section
+
 
 1. From the dashboard, click **Reports** in the left navigation.
    - **Expected:** the URL is **http://127.0.0.1:18240/reports**.
@@ -56,11 +73,14 @@ The signer of each organisation is its Super Admin, so it can see Reports.
      **Entity type**, **Entity id**, a button **Apply filters**, and a button **Clear**.
 3. Look at the table under the filters.
    - **Expected:** rows are present. The newest rows are at the top. Each row has a **When (UTC)**
-     value, a **Who** value of `Alpha Admin`, and an **Action** value such as `org.created` or
-     `auth.login`.
+     value, a **Who** value of `Alpha Admin`, and an **Action** value.
+   - **Expected:** the rows include `auth.login` (from the sign-in in TC-1A, the newest) and
+     `org.created` (from the signup in TC-1).
    - **Expected:** the line above the table reads "Showing the newest … of … matching rows."
 
 ## TC-3 — Filter the preview by action
+
+Runs in the same session as TC-1A and TC-2, so `auth.login` rows exist.
 
 1. On the Reports page, click the **Action** field and type `auth.login`.
 2. Click **Apply filters**.
@@ -86,13 +106,20 @@ The signer of each organisation is its Super Admin, so it can see Reports.
 2. Click **Download CSV**.
    - **Expected:** the browser saves a file whose name starts with `activity-log-` and ends with `.csv`.
 3. Open the file in a text editor.
-   - **Expected:** the first line is exactly:
+   - **Expected:** the file is UTF-8 with a byte-order mark (BOM) at the very start. The BOM is
+     three invisible bytes (`EF BB BF`) that tell Excel the file is UTF-8. It is **not** a
+     corruption and is **not** part of the header. Some editors show it as a stray `ï»¿` or a
+     zero-width character before `created_at`. Ignore it.
+   - **Expected:** the first line, after the BOM, is exactly:
      `created_at,seq,actor_kind,actor_user_id,actor_name,actor_email,actor_label,action,entity_type,entity_id,detail,prev_hash,entry_hash`
    - **Expected:** the following lines are rows. The `actor_name` column of the rows you made
      reads `Alpha Admin`, and `actor_email` reads `alpha-XX@example.com`.
 4. Open the file in a spreadsheet application (Excel or LibreOffice).
-   - **Expected:** the column headers are in the first row. A name with an accent or other
-     non-ASCII character, if present, shows correctly.
+   - **Expected:** the column headers are in the first row, with `created_at` in cell A1. The
+     BOM does not appear as a separate character or column.
+   - **Expected:** a name with an accent or other non-ASCII character, if present, shows
+     correctly. This is why the file has the BOM: the file is encoded as UTF-8 with a BOM
+     (`utf-8-sig`), so Excel reads non-ASCII correctly.
 
 ## TC-6 — The CSV honours the filters
 
