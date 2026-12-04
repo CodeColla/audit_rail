@@ -38,7 +38,7 @@ def _h(client, who="admin@kiam.example", pw="secret1"):
 
 
 def _setup(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ppl = []
@@ -253,7 +253,7 @@ def test_another_tenants_image_id_never_reaches_the_pdf(app_client):
         "full_name": "Victim", "email": f"victim-{uuid.uuid4().hex[:6]}@example.com",
         "password": "Passw0rdOne", "organisation_name": "Victim Org"}).json()
     oh = {"Authorization": f"Bearer {other['access_token']}"}
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     vpid = str(uuid.uuid4())
     with engine.begin() as c:
         c.execute(sqltext("INSERT INTO people (id,tenant_id,full_name,email) "
@@ -314,7 +314,7 @@ def test_a_remote_image_is_still_impossible_end_to_end(app_client):
 def _audience(client, h):
     """A fresh department with one person in it — a campaign targets an audience, and an
     audience with nobody in it issues no links."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     dept = f"SIGNERS-{uuid.uuid4().hex[:6]}"

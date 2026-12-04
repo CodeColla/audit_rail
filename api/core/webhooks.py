@@ -27,7 +27,7 @@ from typing import Callable
 
 from sqlalchemy import and_, exists, insert, select, update
 
-from api.core.database import engine, t
+from api.core.database import engine, t, tenant_scope
 from api.core.logging import logger
 from api.core.util import now_iso
 
@@ -227,8 +227,22 @@ def _finish_endpoint(conn, endpoint_id: str, *, ok: bool, now: str) -> None:
 
 def flush_due_deliveries(*, now: str | None = None, post: Poster = http_post,
                          limit: int = 50) -> int:
-    """Send every delivery that is due. Returns how many attempts were made."""
+    """Send every delivery that is due. Returns how many attempts were made.
+
+    webhook_deliveries is RLS-protected and the scheduler has no caller tenant (#25: no bypass
+    role). Walk tenants and flush each one inside its own scope.
+    """
     now = now or now_iso()
+    with engine.connect() as conn:
+        tenant_ids = list(conn.execute(select(t("tenants").c.id)).scalars())
+    sent = 0
+    for tid in tenant_ids:
+        with tenant_scope(tid):
+            sent += _flush_due_deliveries_in_scope(now=now, post=post, limit=limit)
+    return sent
+
+
+def _flush_due_deliveries_in_scope(*, now: str, post: Poster, limit: int) -> int:
     dl, eps = t("webhook_deliveries"), t("webhook_endpoints")
     with engine.begin() as conn:  # claim: short transaction, no HTTP inside it
         claimed = [dict(r) for r in conn.execute(

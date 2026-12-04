@@ -92,7 +92,7 @@ def test_vocabularies_do_not_leak_between_organisations(app_client):
 
 def test_files_can_be_served_inline_for_preview(app_client):
     """FilePreview needs `disposition=inline`; downloads must stay `attachment` by default."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     org, h = _org(app_client)
     # a person to own the document, then a published version with a rendered PDF
     with engine.begin() as c:
@@ -164,7 +164,7 @@ def test_register_enums_match_the_live_check_constraints(app_client):
     from sqlalchemy import text as sql
 
     from api.domain import vocabularies as v
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
 
     # constant -> the CHECK constraint it mirrors
     PAIRS = {
@@ -209,7 +209,7 @@ def test_document_classification_is_seeded_and_editable(app_client):
                            json={"kind": "document_classification", "value": "RESTRICTED"})
     assert made.status_code == 201, made.text
 
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.begin() as c:
         pid = str(uuid.uuid4())
         c.execute(sqltext("INSERT INTO people (id,tenant_id,full_name,email) "

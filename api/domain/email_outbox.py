@@ -17,7 +17,7 @@ from sqlalchemy import select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from api.core import mailer
-from api.core.database import engine, t
+from api.core.database import engine, t, tenant_scope
 from api.core.logging import logger
 from api.core.util import now_iso
 
@@ -72,9 +72,25 @@ def dispatch_pending(limit: int = 50) -> int:
     Rows are claimed with FOR UPDATE SKIP LOCKED so two dispatchers never send the same row.
     A row left in `sending` by a crash mid-send is not retried automatically; it is visible
     in the table for a human to decide on.
+
+    The outbox is RLS-protected and there is no bypass role (#25), so a caller with no tenant
+    scope (the scheduler, a background task after the request scope is gone) would see no rows.
+    Walk every tenant and dispatch inside that tenant's scope. A caller that already has a
+    scope still sends every tenant's queued mail; sending is server-side and is not returned
+    to the caller.
     """
     if not mailer.is_configured():
         return 0
+    with engine.connect() as conn:
+        tenant_ids = list(conn.execute(select(t("tenants").c.id)).scalars())
+    sent = 0
+    for tid in tenant_ids:
+        with tenant_scope(tid):
+            sent += _dispatch_pending_in_scope(limit)
+    return sent
+
+
+def _dispatch_pending_in_scope(limit: int) -> int:
     with engine.begin() as conn:
         claimed = conn.execute(text(
             "UPDATE email_deliveries SET status = 'sending', attempts = attempts + 1 "

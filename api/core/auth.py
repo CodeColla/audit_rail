@@ -133,6 +133,12 @@ def _resolve_api_token(raw: str, request: Request) -> Principal:
     """
     tokens, users = t("api_tokens"), t("users")
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Pre-tenant lookup: api_tokens is RLS-protected, and the tenant is only known from the
+    # token row. api_token_tenant() is the narrow SECURITY DEFINER function for that (see #25).
+    with engine.connect() as conn:
+        tid = conn.execute(text("SELECT api_token_tenant(:p)"),
+                           {"p": api_tokens.prefix_of(raw)}).scalar()
+    set_request_tenant(tid)
     with engine.begin() as conn:
         row = conn.execute(
             select(tokens).where(tokens.c.token_prefix == api_tokens.prefix_of(raw))

@@ -54,7 +54,7 @@ def _schedule(engine, task_id):
 
 
 def test_three_files_attach_to_one_past_year_and_leave_the_schedule_alone(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     task_id = _yearly(app_client, h, next_due="2026-06-15")
     before_next, before_runs = _schedule(engine, task_id)
@@ -82,7 +82,7 @@ def test_three_files_attach_to_one_past_year_and_leave_the_schedule_alone(app_cl
 
 
 def test_a_second_backfill_for_the_same_year_reuses_its_run(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     task_id = _yearly(app_client, h, next_due="2026-03-01")
     first = _backfill(app_client, h, task_id, 2025, names=("one.pdf",)).json()
@@ -97,7 +97,7 @@ def test_a_second_backfill_for_the_same_year_reuses_its_run(app_client):
 
 
 def test_a_normal_complete_still_advances_after_a_backfill(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     task_id = _yearly(app_client, h, next_due="2026-06-15")
     _backfill(app_client, h, task_id, 2024, names=("old.pdf",))
@@ -127,7 +127,7 @@ def test_one_off_tasks_have_no_periods_to_backfill(app_client):
 
 
 def test_another_organisations_task_is_not_found(app_client):
-    from api.core.database import engine  # noqa: F401  (engine import keeps fixture order)
+    from api.core.database import owner_engine as engine  # noqa: F401  (engine import keeps fixture order)
     h = _h(app_client)
     task_id = _yearly(app_client, h)
     other = app_client.post("/api/auth/signup", json={

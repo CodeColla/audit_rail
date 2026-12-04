@@ -2440,6 +2440,11 @@ CREATE FUNCTION invite_token_tenant(p_hash text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT ui.tenant_id FROM user_invites ui WHERE ui.token_hash = p_hash $$;
 
+
+CREATE FUNCTION api_token_tenant(p_prefix text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT at.tenant_id FROM api_tokens at WHERE at.token_prefix = p_prefix $$;
+
 DO $$ DECLARE r record; BEGIN
   FOR r IN
     SELECT c.relname FROM pg_class c

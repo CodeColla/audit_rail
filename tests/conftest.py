@@ -103,6 +103,12 @@ def app_client():
     with engine.begin() as conn:
         reset_schema(conn)
         apply_schema(conn)
+        # DROP SCHEMA removes app_rw's grants. Re-apply the idempotent #25 migration so the
+        # app role can see the tables it is supposed to use under RLS.
+        from _db import split_sql  # noqa: E402
+        mig = Path(__file__).resolve().parents[1] / "db" / "migrations" / "25-row-level-security.sql"
+        for stmt in split_sql(mig.read_text()):
+            conn.execute(text(stmt))
 
         from api.core.auth import hash_password  # noqa: E402
 

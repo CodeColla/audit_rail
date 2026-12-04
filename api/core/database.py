@@ -33,6 +33,18 @@ engine = create_engine(
     max_overflow=10,
 )
 
+# Owner connection, for test setup/inspection only. The running API must use `engine` (app_rw).
+# The owner is exempt from RLS (policies are ENABLE, not FORCE), so tests that seed or read
+# rows directly can do so without a tenant scope. Falls back to the app URL when unset.
+_OWNER_URL = settings.database_owner_url or DATABASE_URL
+owner_engine = engine if _OWNER_URL == DATABASE_URL else create_engine(
+    _OWNER_URL,
+    echo=False,
+    pool_pre_ping=True,
+    pool_size=5,
+    max_overflow=10,
+)
+
 metadata = MetaData()
 
 

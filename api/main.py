@@ -86,6 +86,7 @@ _REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
     ("auth_memberships", "db/migrations/25-row-level-security.sql"),
     ("signing_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("invite_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
 ]
 
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [

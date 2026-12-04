@@ -25,7 +25,7 @@ def recorder():
 
 
 def _engine():
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     return engine
 
 

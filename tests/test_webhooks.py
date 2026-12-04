@@ -156,7 +156,7 @@ def _endpoint_row(engine, endpoint_id):
 
 
 def test_secret_is_shown_once_and_never_on_later_reads(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     created = _create(app_client, h, "https://example.invalid/hook", ["task.completed"])
     secret = created["signing_secret"]
@@ -191,7 +191,7 @@ def test_members_without_org_rights_cannot_manage_webhooks(app_client):
 
 
 def test_only_subscribed_endpoints_are_queued(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     tasks_only = _create(app_client, h, "https://a.invalid/h", ["task.completed"])
     docs_only = _create(app_client, h, "https://b.invalid/h", ["document.published"])
@@ -205,7 +205,7 @@ def test_only_subscribed_endpoints_are_queued(app_client):
 
 def test_emit_rolls_back_with_the_caller_and_never_raises(app_client):
     """The event belongs to the change: if the change rolls back, so does its delivery row."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://c.invalid/h", ["task.completed"])
     tid = _tid(engine)
@@ -217,13 +217,13 @@ def test_emit_rolls_back_with_the_caller_and_never_raises(app_client):
 
 
 def test_unknown_event_type_is_logged_not_queued(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.begin() as conn:
         assert wh.emit(conn, tenant_id=_tid(engine), event_type="not.an.event", data={}) == 0
 
 
 def test_delivery_is_signed_and_the_receiver_can_verify_it(app_client, receiver):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, receiver.url, ["task.completed"])
     with engine.begin() as conn:
@@ -241,7 +241,7 @@ def test_delivery_is_signed_and_the_receiver_can_verify_it(app_client, receiver)
 
 
 def test_redirects_are_failures_not_followed(app_client, receiver):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, receiver.url, ["task.completed"])
     receiver.replies.append((302, {"Location": "https://elsewhere.invalid/"}))
@@ -254,7 +254,7 @@ def test_redirects_are_failures_not_followed(app_client, receiver):
 
 
 def test_retries_then_fails_and_every_attempt_is_recorded(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://fail.invalid/h", ["task.completed"])
     with engine.begin() as conn:
@@ -288,7 +288,7 @@ def test_retries_then_fails_and_every_attempt_is_recorded(app_client):
 
 
 def test_endpoint_is_disabled_after_five_failed_deliveries_and_says_why(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://dead.invalid/h", ["task.completed"])
     tid = _tid(engine)
@@ -310,7 +310,7 @@ def test_endpoint_is_disabled_after_five_failed_deliveries_and_says_why(app_clie
 
 def test_a_failing_delivery_never_fails_the_action_that_caused_it(app_client):
     """Completing a task still succeeds when the customer URL is dead; the event is just queued."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "http://127.0.0.1:1/unreachable", ["task.completed"])
     task = _task_with_run(app_client, h)
@@ -325,7 +325,7 @@ def test_a_failing_delivery_never_fails_the_action_that_caused_it(app_client):
 
 
 def test_task_completion_emits_task_completed_with_ids(app_client, receiver):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, receiver.url, ["task.completed"])
     task = _task_with_run(app_client, h)
@@ -339,7 +339,7 @@ def test_task_completion_emits_task_completed_with_ids(app_client, receiver):
 
 
 def test_task_overdue_emits_once_per_run(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     from api.domain import tasks_engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://od.invalid/h", ["task.overdue"])
@@ -355,7 +355,7 @@ def test_task_overdue_emits_once_per_run(app_client):
 
 
 def test_document_publish_emits_published(app_client, receiver):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h, owner, approvers = _setup(app_client)
     ep = _create(app_client, h, receiver.url, ["document.published"])
     doc_id = _publish_v1(app_client, h, owner, approvers)
@@ -367,7 +367,7 @@ def test_document_publish_emits_published(app_client, receiver):
 
 
 def test_evidence_upload_emits_uploaded(app_client, receiver):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, receiver.url, ["evidence.uploaded"])
     tok = token(app_client, "admin@kiam.example", "secret1")
@@ -381,7 +381,7 @@ def test_evidence_upload_emits_uploaded(app_client, receiver):
 
 
 def test_evidence_expiry_fires_once_per_expiry_date(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://ex.invalid/h", ["evidence.expired"])
     tok = token(app_client, "admin@kiam.example", "secret1")
@@ -395,7 +395,7 @@ def test_evidence_expiry_fires_once_per_expiry_date(app_client):
 
 
 def test_test_ping_reports_the_result_and_does_not_count_toward_disable(app_client, receiver):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, receiver.url, ["task.completed"])
     r = app_client.post(f"/api/webhooks/{ep['id']}/test", headers=h)
@@ -416,7 +416,7 @@ def test_deliveries_endpoint_shows_attempts(app_client):
 
 
 def test_patch_reenables_and_clears_failures(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://p.invalid/h", ["task.completed"])
     with engine.begin() as conn:
@@ -431,7 +431,7 @@ def test_patch_reenables_and_clears_failures(app_client):
 
 
 def test_delete_removes_endpoint_and_its_queue(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     ep = _create(app_client, h, "https://d.invalid/h", ["task.completed"])
     with engine.begin() as conn:

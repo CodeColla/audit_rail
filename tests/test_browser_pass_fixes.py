@@ -52,7 +52,7 @@ def test_thread_does_not_leak_across_unanswered_questions(app_client):
     `response_id == None` renders as `IS NULL`, which is the schema's marker for an
     assessment-level message. And posting from an unanswered question filed the message
     at assessment level, where every other unanswered question would then show it."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     tid = _tid(engine)
     ids = _seed_template(engine, tid)
     h = _h(app_client)
@@ -86,7 +86,7 @@ def test_deleting_referenced_evidence_clears_the_reference_instead_of_refusing(a
     the link, rather than the delete being refused. (Was 409 before this change; the raw
     IntegrityError-as-500 bug this test originally guarded against is a separate, still-true
     concern were that clearing step ever removed.)"""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     tid, h = _tid(engine), _h(app_client)
     ev_id, task_id, run_id = (str(uuid.uuid4()) for _ in range(3))
     with engine.begin() as c:
@@ -123,7 +123,7 @@ def test_unknown_fields_are_rejected_not_silently_dropped(app_client):
     compliance product a silently-dropped date is an integrity problem — it must 422.
 
     (Both of these are real mistakes made against this API in a single session.)"""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     tid, h = _tid(engine), _h(app_client)
 
     tp = app_client.post("/api/third-parties", headers=h, json={"name": "Strict Vendor"})
@@ -158,7 +158,7 @@ def test_template_sub_resources_are_tenant_scoped(app_client):
     off the path id — so a member holding another tenant's template UUID could read that
     bank's questions and control mappings. RLS is inert (the app connects as the table
     owner), so this app-level check IS the boundary."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     other_tenant, other_tpl, sec, q = (str(uuid.uuid4()) for _ in range(4))
     with engine.begin() as c:
         c.execute(sqltext("INSERT INTO tenants (id,name,slug,status) "
@@ -233,7 +233,7 @@ def test_dashboard_surfaces_documents_not_just_legacy_policies(app_client):
     """The review queue read the legacy `policies` table, so no post-pivot Document could
     ever appear in it however overdue. It now reads documents (and any legacy policy that
     has not been migrated), without double-counting migrated ones."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     tid, h = _tid(engine), _h(app_client)
     pid, did = str(uuid.uuid4()), str(uuid.uuid4())
     with engine.begin() as c:
