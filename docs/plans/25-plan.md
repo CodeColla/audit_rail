@@ -66,3 +66,44 @@ branch in this clone, so the work is based on the current HEAD (merge of #21).
 4. Tests (`tests/test_rls.py`, conftest).
 5. Manual test cases (`docs/testcases/25-testcases.md`).
 6. Summary at the end of this file.
+
+## Summary (end of sprint)
+
+**What changed**
+- `api/core/database.py`: tenant scope (`tenant_scope`, `set_request_tenant`), a `begin` hook that
+  runs `set_config('audit_rail.tenant_id', :t, true)` (fail closed when unset), the request
+  middleware, and `bind_tenant_in_transaction`.
+- `api/core/auth.py`: `get_caller` binds the tenant from the verified token; guest tokens carry
+  `tid`; `memberships()` goes through `auth_memberships()`.
+- `api/routers/auth.py`: `_issue` binds the membership tenant; org creation binds the new tenant
+  inside its transaction; accept-invite resolves the tenant via `invite_token_tenant()`.
+- `api/routers/signing.py`: public routes resolve the tenant via `signing_token_tenant()`.
+- `api/domain/tasks_engine.py`: scheduler runs each tenant in its own scope (no bypass role).
+- `api/core/activity.py`: binds its own tenant; failures are logged, not swallowed.
+- `api/main.py`: middleware; posture check (refuses owner / superuser / BYPASSRLS, or tenant
+  tables without RLS); drift check covers the new functions.
+- `db/schema.sql` + `db/migrations/25-row-level-security.sql`: the three definer functions,
+  `app_rw` role (no password), grants, default privileges.
+- `scripts/_db.py` + `scripts/init_db.py`: owner URL for scripts; init applies the migration.
+- `tests/conftest.py` + `tests/test_rls.py`: app runs as `TEST_APP_DATABASE_URL`; RLS tests.
+- `docs/testcases/25-testcases.md`: manual UI cases.
+
+**How to run once the operator has set up the role**
+1. `psql "$OWNER_URL" -f db/migrations/25-row-level-security.sql`
+2. `ALTER ROLE app_rw PASSWORD '<secret>';`
+3. `DATABASE_URL` = app_rw, `DATABASE_OWNER_URL` = owner (in `.env` and `api/.env`).
+4. `TEST_APP_DATABASE_URL` = app_rw for pytest; `.venv/bin/python -m pytest -q`.
+
+**Test status**
+- RLS semantics checked against `sr_auditrail_test_25` (formerly `sr_auditrail_25`), inside a
+  FORCE + revert: no scope returns 0 rows, each tenant returns only its 95 controls, a
+  cross-tenant insert is refused, and the definer lookup works with no scope. This is owner +
+  FORCE, not the app_rw grants.
+- `tests/test_rls.py` compiles but has NOT run: it needs app_rw. The full pytest suite and the
+  Playwright suite have not run, and the UI test cases have not been walked through.
+- The UI URLs in the test cases are unverified against the web app.
+
+**Blockers (operator action)**
+- The configured DB role owns all tables but has no CREATEROLE, so `CREATE ROLE app_rw` was
+  denied. Step 1 above needs a superuser or CREATEROLE role.
+- Guest tokens minted before this change have no `tid` and fail closed until they expire.
