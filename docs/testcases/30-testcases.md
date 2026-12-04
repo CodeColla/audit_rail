@@ -65,6 +65,7 @@ later cases use.
 2. In **URL**, type `http://127.0.0.1:18399/hook`.
 3. Leave every **Events** checkbox unticked, then click **Create endpoint**.
    - Expected: red text **Pick at least one event.** appears in the dialog. No endpoint is created.
+   - Wording note: the dialog shows "Pick at least one event." (with a full stop). The API's own message for the same rule is "pick at least one event type", and it appears only if the API is called directly, not through the dialog. A wording difference between the dialog and the API is expected and is not a failure.
 4. Tick **task.completed**.
 5. Clear **URL** and type `ftp://example.com/hook`, then click **Create endpoint**.
    - Expected: red text reading "the URL must start with https:// (or http:// for a local test)" appears. The dialog stays open.
@@ -104,7 +105,8 @@ later cases use.
    - Expected: a notice line below the heading reads **Test ping accepted (HTTP 200).**
    - Expected: the **Deliveries** section opens under the row, with one entry showing **webhook.test** and the status **DELIVERED**, and "Attempt 1 at ... : 200".
 2. Open `/tmp/receiver.log` in a text viewer.
-   - Expected: it contains one request to `/hook`. The headers include `X-AuditRail-Event: webhook.test`, `X-AuditRail-Delivery` and `X-AuditRail-Signature: sha256=...`. The body is JSON with `"type":"webhook.test"`.
+   - Expected: it contains one request to `/hook`. The headers include an event header with value `webhook.test`, a delivery-id header, and a signature header whose value starts with `sha256=`. The body is JSON with `"type":"webhook.test"`.
+   - Header names are case-insensitive (HTTP), and the receiver logs them in lowercase-first form such as `X-Auditrail-Event`. Search the log case-insensitively for `x-auditrail-event`, `x-auditrail-delivery` and `x-auditrail-signature`. Do not search for the exact spelling `X-AuditRail-Event`; a miss on that spelling is not a failure.
 3. Optional check: copy the secret from TC-04 step 5 (you have to note it then, since it is not shown again) and compute `sha256=` followed by the HMAC-SHA256 hex digest of the exact body bytes with that secret. It must equal the signature header.
 
 ## TC-07 A dead URL shows the failure and the attempt
@@ -136,10 +138,11 @@ later cases use.
 2. Complete its run: `GET http://127.0.0.1:18301/api/tasks/<id>` shows `runs[0].id`. Then `curl -s -X POST http://127.0.0.1:18301/api/tasks/<id>/runs/<run_id>/complete -H "Authorization: Bearer <ar_token>" -H "Content-Type: application/json" -d '{}'`.
    - Expected: `{"completed": true, ...}`.
 3. Wait up to **30 seconds**. The delivery worker runs on the scheduler. In the development configuration, `SCHEDULER_ENABLED` is `false`, so the worker does not run automatically. In that case, skip to step 4 and note it.
-4. If the scheduler is off: run `.venv/bin/python -c "from api.core.webhooks import flush_due_deliveries; print(flush_due_deliveries())"` from the repo root with the same environment as the API.
+4. If the scheduler is off: from the repo root run the command below. Run it from the repo root so `api/.env` is loaded. Do not paste raw `.env` values into the shell; `CORS_ORIGINS` is not plain JSON and makes the settings fail to load. `reflect_schema()` must run first because the schema is only reflected at API startup.
+   `.venv/bin/python -c "from api.core.database import reflect_schema; from api.core.webhooks import flush_due_deliveries; reflect_schema(); print(flush_due_deliveries())"`
    - Expected: it prints `1` (or more).
 5. Open `/tmp/receiver.log`.
-   - Expected: a new request with `X-AuditRail-Event: task.completed`, and a JSON body whose `data.task_id` equals the task id.
+   - Expected: a new request whose event header (search case-insensitively for `x-auditrail-event`) has the value `task.completed`, and a JSON body whose `data.task_id` equals the task id.
 6. In the **Admin → Webhooks** row, click **Deliveries**.
    - Expected: a **task.completed** entry with status **DELIVERED**.
 
