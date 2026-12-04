@@ -28,13 +28,13 @@ import secrets
 import uuid
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import delete, func, insert, select, text, update
 
 from api.core import activity, storage, webhooks
 from api.rendering import branding, docx_export, imagefile, render, xlsx_io
-from api.domain import vocabularies
+from api.domain import email_outbox, email_templates, vocabularies
 from api.core.auth import Principal
 from api.rendering.html_sanitize import sanitize_document_html
 from api.core.permissions import require
@@ -723,6 +723,7 @@ class SubmitIn(StrictModel):
 
 @router.post("/{doc_id}/versions/{version_id}/submit", status_code=201)
 def submit_for_approval(doc_id: str, version_id: str, body: SubmitIn,
+                        background: BackgroundTasks,
                         user: Principal = Depends(require("documents", "edit"))):
     approvers = list(dict.fromkeys(body.approver_person_ids))   # de-dup, keep order
     if not approvers:
@@ -735,7 +736,8 @@ def submit_for_approval(doc_id: str, version_id: str, body: SubmitIn,
                             f"{len(approvers)} approver(s) picked")
     dv, ppl = t("document_versions"), t("people")
     with engine.begin() as conn:
-        _require_active(_doc(conn, user, doc_id))
+        doc = _doc(conn, user, doc_id)
+        _require_active(doc)
         v = conn.execute(select(dv).where(
             dv.c.id == version_id, dv.c.document_id == doc_id)).mappings().first()
         if v is None:
@@ -765,10 +767,22 @@ def submit_for_approval(doc_id: str, version_id: str, body: SubmitIn,
                 approver_person_id=pid, state="PENDING", created_at=now))
         conn.execute(update(dv).where(dv.c.id == version_id).values(
             status="PENDING_APPROVAL"))
+        # Approval emails are queued in the same transaction as the round, so an approver
+        # is mailed if and only if the round exists. Sending happens after the response.
+        subject, mail_body = email_templates.approval_request(
+            doc["title"], v["version_label"], doc_id)
+        for pid in approvers:
+            email_outbox.enqueue(
+                conn, tenant_id=user.tenant_id,
+                recipient=email_outbox.person_email(conn, user.tenant_id, pid),
+                subject=subject, body=mail_body, template="approval_request",
+                dedupe_key=f"approval:{aid}:{pid}", entity_type="document_approval",
+                entity_id=aid)
         webhooks.emit(conn, tenant_id=user.tenant_id,
                       event_type="document.submitted_for_approval",
                       data={"document_id": doc_id, "version_id": version_id,
                             "approval_id": aid, "threshold": body.threshold_required})
+    background.add_task(email_outbox.dispatch_pending)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="document.submitted", entity_type="document_version",
                  entity_id=version_id,

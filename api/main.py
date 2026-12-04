@@ -53,6 +53,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # A table, not a column: checked by its key column. Hint is the file to run by hand.
     ("task_run_evidence", "task_run_id",
      "-- create the table by hand: psql -f db/migrations/20-task-run-evidence.sql"),
+    ("email_deliveries", "dedupe_key",
+     "-- create the table by hand: psql -f db/migrations/26-email-deliveries.sql"),
     ("api_tokens", "token_prefix",
      "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
     ("api_token_permissions", "token_id",
@@ -85,6 +87,10 @@ async def lifespan(app: FastAPI):
     configure_logging()
     _preflight()
     reflect_schema()
+    from api.core import mailer
+    if not mailer.is_configured():
+        logger.info("Outbound email is disabled (SMTP_HOST not set). Actions still succeed; "
+                    "no reminder or approval mail is sent.")
     if settings.jwt_secret == "dev-only-insecure-secret-change-me":
         logger.warning(
             "JWT_SECRET is the insecure dev default. "

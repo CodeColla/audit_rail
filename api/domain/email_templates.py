@@ -1,0 +1,40 @@
+"""Plain-text bodies for the mail the app sends (#26). Short on purpose: each one names the
+thing, says what to do, and links back into the web UI."""
+
+from __future__ import annotations
+
+from api.core.config import settings
+
+
+def _link(path: str) -> str:
+    return f"{settings.public_base_url.rstrip('/')}{path}"
+
+
+def task_due_soon(task_title: str, due_on: str) -> tuple[str, str]:
+    subject = f"Due {due_on}: {task_title}"
+    body = (
+        f"A task assigned to you is due on {due_on}:\n\n"
+        f"  {task_title}\n\n"
+        f"Open it here: {_link('/tasks')}\n"
+    )
+    return subject, body
+
+
+def task_overdue(task_title: str, due_on: str) -> tuple[str, str]:
+    subject = f"Overdue: {task_title}"
+    body = (
+        f"A task assigned to you was due on {due_on} and is now overdue:\n\n"
+        f"  {task_title}\n\n"
+        f"Open it here: {_link('/tasks')}\n"
+    )
+    return subject, body
+
+
+def approval_request(document_title: str, version_label: str, document_id: str) -> tuple[str, str]:
+    subject = f"Approval requested: {document_title} v{version_label}"
+    body = (
+        f"You have been asked to approve version {version_label} of:\n\n"
+        f"  {document_title}\n\n"
+        f"Review and decide here: {_link(f'/documents/{document_id}')}\n"
+    )
+    return subject, body

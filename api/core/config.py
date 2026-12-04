@@ -52,6 +52,19 @@ class Settings(BaseSettings):
     # Outbound webhook delivery worker (#30). Runs only when the scheduler is enabled.
     webhook_flush_seconds: int = 30
 
+    # ── Outbound email (#26) ────────────────────────────────────────────────
+    # Empty smtp_host = mail disabled: the app starts, actions succeed, and no
+    # email rows are written. Secrets belong in the env file, never in the repo.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_starttls: bool = True
+    smtp_timeout_seconds: float = 10.0
+    mail_from: str = "hello@srassociates.co"
+    # Base URL of the web UI, used to build links inside emails.
+    public_base_url: str = "http://localhost:3002"
+
 
 @lru_cache
 def get_settings() -> Settings:

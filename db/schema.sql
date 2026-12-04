@@ -1691,6 +1691,30 @@ CREATE TABLE notifications (
     created_at  iso_ts NOT NULL DEFAULT now_iso()
 );
 
+-- #26. Outbox for outbound email (task reminders, approval requests). Rows are written in the
+-- same transaction as the event that causes them and sent after commit, so a mail failure never
+-- rolls back the event. dedupe_key makes each reminder or approval mail go out at most once.
+-- Mirrored by db/migrations/26-email-deliveries.sql — change both together.
+CREATE TABLE email_deliveries (
+    id          text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    recipient   text NOT NULL,
+    subject     text NOT NULL,
+    body        text NOT NULL,
+    template    text NOT NULL,
+    entity_type text,
+    entity_id   text,
+    dedupe_key  text NOT NULL,
+    status      text NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'sending', 'sent', 'failed')),
+    attempts    integer NOT NULL DEFAULT 0,
+    error       text,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    sent_at     iso_ts,
+    UNIQUE (tenant_id, dedupe_key)
+);
+CREATE INDEX ix_email_deliveries_pending ON email_deliveries (created_at) WHERE status = 'pending';
+
 -- F8/M16. TAMPER-EVIDENT audit log: per-tenant HASH CHAIN, sealed by trigger, append-only.
 -- Also the e-signature event trail (no separate electronic_signature_events table — this one
 -- is the trail, and unlike Probo's it is tamper-EVIDENT rather than tamper-discouraged).

@@ -12,7 +12,7 @@ from sqlalchemy import delete as sqldelete, insert, select, update
 
 from api.core import activity, storage, webhooks
 from api.core.config import settings
-from api.domain import tasks_engine
+from api.domain import email_outbox, tasks_engine
 from api.core.auth import Principal, get_current_user
 from api.core.permissions import require
 from api.core.database import engine, get_conn, t
@@ -107,7 +107,9 @@ def generate(user: Principal = Depends(require("tasks", "edit"))):
     with engine.begin() as conn:
         created = tasks_engine.generate_tasks(conn, user.tenant_id)
         flipped = tasks_engine.mark_overdue(conn)
+        tasks_engine.queue_due_soon(conn)
         retired = tasks_engine.deactivate_expired_people(conn)
+    email_outbox.dispatch_pending()
     return {"tasks_created": created, "runs_marked_overdue": flipped,
             "people_deactivated": retired}
 
