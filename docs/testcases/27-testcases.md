@@ -149,8 +149,10 @@ Continuing from TC-2.1:
 
 1. In the same dialog (or open **New token** again), set **Name** to `Writer for Risks`.
 2. Tick **Risks** / **View** and **Risks** / **Add**.
-3. Open **Linked login** and choose the owner's entry (the option that shows the owner's name
-   and email).
+3. Open **Linked login**.
+   Expected: the list includes the signup owner, shown as `Token Owner (owner-a@example.com)`
+   (the name and email used at signup in 0.2). A newly signed-up owner is listed without any
+   manual step, because signup creates a People record linked to the login. Choose that entry.
 4. Click **Create token**, then **Done**.
    Expected: a row **Writer for Risks** appears, status **active**, Permissions `2`, and
    Linked login shows the owner's email.
