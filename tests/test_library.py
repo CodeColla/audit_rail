@@ -52,7 +52,7 @@ def _seed_library(engine, tenant_id):
 
 
 def test_controls_and_crosswalk(app_client):
-    from api.core.database import engine, t
+    from api.core.database import owner_engine as engine, t
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     am_ctl, cs_ctl = _seed_library(engine, tid)
@@ -100,7 +100,7 @@ def test_the_unreviewed_mapping_backlog_is_visible_on_the_template_list(app_clie
     control, and that control's stock answer still prefills the audit response. The backlog is
     unverified answers. Surfacing the count is what makes it a visible piece of work.
     """
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     from sqlalchemy import text as sqltext
 
     tok = token(app_client, "admin@kiam.example", "secret1")
@@ -132,7 +132,7 @@ def test_the_unreviewed_mapping_backlog_is_visible_on_the_template_list(app_clie
 def test_domain_count_excludes_retired_controls(app_client):
     """The sidebar count must match the list: a retired (soft-deleted) control is not in the
     library any more, so it must not inflate the domain's number."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     dom, now = str(uuid.uuid4()), "2026-07-11T00:00:00Z"
@@ -166,7 +166,7 @@ def test_natural_key_orders_numbers_as_numbers():
 
 
 def test_controls_list_sorts_codes_numerically_within_a_domain(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     dom, now = str(uuid.uuid4()), "2026-07-11T00:00:00Z"

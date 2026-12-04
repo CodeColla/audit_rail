@@ -50,7 +50,7 @@ def test_seeding_twice_adds_nothing_and_destroys_nothing(app_client):
     """The seed runs at signup, and the backfill re-runs it for existing tenants — so it has
     to be safely repeatable. Controls become real editable data the moment someone answers
     one, so a seed that cleared first would delete work it never created."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
 
     org, h = _new_org(app_client, f"idem{uuid.uuid4().hex[:6]}")
     tid = org["tenant_id"]

@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://audit:audit@localhost:5434/audit_rail"
     )
+    # Owner role for DDL, seeds and migrations (scripts/). The API itself must connect as
+    # `app_rw` via database_url: a table owner bypasses RLS. Unset = same as database_url.
+    database_owner_url: str | None = None
 
     # ── API server ──────────────────────────────────────────────────────────
     # 5007/3002 so emp_erp_mcp (5005/3001) can run alongside.

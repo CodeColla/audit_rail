@@ -11,7 +11,7 @@ import uuid
 from sqlalchemy import insert, text as sqlalchemy_text
 
 from api.core import activity
-from api.core.database import engine, t
+from api.core.database import owner_engine as engine, t
 from api.routers import activity as activity_router
 from tests.test_rbac import _member_with_role, _signup
 

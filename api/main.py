@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from api.core.config import settings
-from api.core.database import engine, reflect_schema
+from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
@@ -32,6 +32,42 @@ def _preflight() -> None:
             "  Run:  .venv/bin/python scripts/init_db.py --force"
         )
     _check_schema_drift()
+    _check_rls_posture()
+
+
+def _check_rls_posture() -> None:
+    """Refuse to serve tenant data unless RLS is actually in force (issue #25).
+
+    A table owner, a superuser or a BYPASSRLS role sees every tenant's rows whatever the policies
+    say, so the API must not run as one. A tenant table without RLS is refused for the same reason.
+    """
+    with engine.connect() as conn:
+        role = conn.execute(text(
+            "SELECT rolsuper OR rolbypassrls AS bypass FROM pg_roles WHERE rolname = current_user"
+        )).scalar()
+        owned = conn.execute(text(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' "
+            "AND tableowner = current_user")).scalar()
+        unprotected = [r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
+            "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity"))]
+    who = f"{engine.url.username!r}"
+    if role:
+        raise RuntimeError(
+            f"The API is connected as {who}, which is a superuser or BYPASSRLS role, so "
+            "row-level security does not apply to it.\n"
+            "  Point DATABASE_URL at the app_rw role (db/migrations/25-row-level-security.sql).")
+    if owned:
+        raise RuntimeError(
+            f"The API is connected as {who}, which owns {owned} public table(s). Table owners "
+            "bypass row-level security.\n"
+            "  Point DATABASE_URL at the app_rw role (db/migrations/25-row-level-security.sql); "
+            "keep the owner in DATABASE_OWNER_URL for scripts.")
+    if unprotected:
+        raise RuntimeError(
+            "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
+            "  Re-run db/migrations/25-row-level-security.sql or rebuild with scripts/init_db.py.")
 
 
 #: Columns this codebase reads or writes that arrived AFTER a table first existed, and the
@@ -45,6 +81,14 @@ def _preflight() -> None:
 #: names SQLAlchemy's compiler and not the actual problem. P6-S5 shipped exactly that.
 #:
 #: Add a line here in the same commit as any `ALTER TABLE` in the docs.
+#: Pre-tenant lookup functions the API calls (issue #25): checked by name, hint is the file to run.
+_REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
+    ("auth_memberships", "db/migrations/25-row-level-security.sql"),
+    ("signing_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("invite_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
+]
+
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     ("tenants", "logo_file_id",
      "ALTER TABLE tenants ADD COLUMN IF NOT EXISTS logo_file_id text;"),
@@ -70,6 +114,14 @@ def _check_schema_drift() -> None:
         present = {(r[0], r[1]) for r in conn.execute(text(
             "SELECT table_name, column_name FROM information_schema.columns "
             "WHERE table_schema='public'"))}
+    with engine.connect() as conn:
+        missing_fns = [name for name, _hint in _REQUIRED_FUNCTIONS
+                       if conn.execute(text("SELECT to_regproc(:n)"),
+                                       {"n": name}).scalar() is None]
+    if missing_fns:
+        raise RuntimeError(
+            f"The database is missing functions this build needs: {', '.join(missing_fns)}.\n"
+            "  Apply db/migrations/25-row-level-security.sql (as the owner).")
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
@@ -120,6 +172,9 @@ app = FastAPI(
     version="0.1.0",
     lifespan=lifespan,
 )
+
+# Gives each request its own tenant scope for RLS (api/core/database.py). Must wrap everything.
+app.add_middleware(TenantScopeMiddleware)
 
 app.add_middleware(
     CORSMiddleware,

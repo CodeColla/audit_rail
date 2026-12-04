@@ -26,8 +26,9 @@ SCHEMA_PATH = REPO / "db" / "schema.sql"
 
 
 def get_engine():
-    """Engine bound to DATABASE_URL (Postgres by default)."""
-    return create_engine(settings.database_url, future=True)
+    """Owner engine for DDL, seeds and migrations. It must not be the app role: the owner
+    bypasses RLS, and scripts rely on that because they run without a tenant scope."""
+    return create_engine(settings.database_owner_url or settings.database_url, future=True)
 
 
 def split_sql(sql: str) -> list[str]:

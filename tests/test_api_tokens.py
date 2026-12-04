@@ -46,7 +46,7 @@ def test_raw_token_is_shown_once_and_never_listed(app_client):
     assert raw not in str(listed)
 
     # only a prefix and a hash reach the database, never the raw value
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         stored = c.execute(sqltext("SELECT token_prefix, token_hash FROM api_tokens WHERE id=:i"),
                            {"i": body["id"]}).mappings().first()
@@ -88,7 +88,7 @@ def test_member_without_org_edit_cannot_create_tokens(app_client):
 
 def test_grant_cannot_exceed_creators_own_permissions(app_client):
     org, _ = _signup(app_client)
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     # a role that can manage tokens but holds nothing else
     rid = str(uuid.uuid4())
     with engine.begin() as c:
@@ -143,7 +143,7 @@ def test_write_through_token_is_attributed_and_logged_under_its_label(app_client
     assert app_client.post("/api/risks", headers=_bearer(raw),
                            json={"title": "from a machine"}).status_code == 201
 
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         row = c.execute(sqltext(
             "SELECT actor_user_id, detail FROM activity_log "
@@ -201,7 +201,7 @@ def test_expired_token_is_401(app_client):
     raw = body["token"]
     assert app_client.get("/api/risks", headers=_bearer(raw)).status_code == 200
 
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.begin() as c:
         c.execute(sqltext("UPDATE api_tokens SET expires_at='2020-01-01T23:59:59Z' WHERE id=:i"),
                   {"i": body["id"]})
@@ -214,7 +214,7 @@ def test_disabled_linked_login_disables_its_tokens(app_client):
     me = app_client.get("/api/auth/me", headers=h).json()
     body = _new_token(app_client, h, permissions=["risks.add"],
                       actor_user_id=me["user_id"]).json()
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.begin() as c:
         c.execute(sqltext("UPDATE users SET status='disabled' WHERE id=:u"), {"u": me["user_id"]})
     assert app_client.post("/api/risks", headers=_bearer(body["token"]),

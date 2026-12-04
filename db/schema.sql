@@ -2418,6 +2418,33 @@ SELECT tenant_id, kind, entity_type, entity_id, title, due_on, owner_person_id F
 CREATE FUNCTION current_tenant() RETURNS text LANGUAGE sql STABLE AS $$
     SELECT nullif(current_setting('audit_rail.tenant_id', true), '') $$;
 
+-- Pre-tenant lookups (issue #25). These run before any tenant is known, on RLS-protected
+-- tables, so each is a narrow SECURITY DEFINER function owned by the schema owner (which is
+-- not subject to RLS; this holds only while the owner is NOT forced, so never add FORCE to
+-- these tables). Each returns one tenant id, or one user's memberships, and nothing more.
+-- The app role gets EXECUTE via db/migrations/25-row-level-security.sql.
+CREATE FUNCTION auth_memberships(p_user text)
+RETURNS TABLE (tenant_id text, role text, tenant_name text, super_admin_user_id text,
+               created_at iso_ts, id text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT m.tenant_id, m.role, tn.name, tn.super_admin_user_id, m.created_at, m.id
+      FROM tenant_members m JOIN tenants tn ON tn.id = m.tenant_id
+     WHERE m.user_id = p_user
+     ORDER BY m.created_at, m.id $$;
+
+CREATE FUNCTION signing_token_tenant(p_hash text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT st.tenant_id FROM signing_tokens st WHERE st.token_hash = p_hash $$;
+
+CREATE FUNCTION invite_token_tenant(p_hash text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT ui.tenant_id FROM user_invites ui WHERE ui.token_hash = p_hash $$;
+
+
+CREATE FUNCTION api_token_tenant(p_prefix text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT at.tenant_id FROM api_tokens at WHERE at.token_prefix = p_prefix $$;
+
 DO $$ DECLARE r record; BEGIN
   FOR r IN
     SELECT c.relname FROM pg_class c

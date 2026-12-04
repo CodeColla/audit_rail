@@ -38,7 +38,7 @@ def _new_org(client, tag):
 
 def _letterhead(tenant_id):
     from api.rendering import branding
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
 
     with engine.connect() as conn:
         return branding.letterhead(conn, tenant_id)
@@ -81,7 +81,7 @@ def test_a_logo_whose_bytes_have_vanished_degrades_instead_of_raising(app_client
     a policy is not the moment to discover it, and a document with no logo is still a valid
     document. The alternative is a 500 on export for every document in the tenant."""
     from api.core import storage
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
 
     org, h = _new_org(app_client, f"gone{uuid.uuid4().hex[:6]}")
     app_client.put("/api/org/logo", headers=h, files={"file": ("m.png", PNG, "image/png")})
@@ -106,7 +106,7 @@ def test_an_unknown_tenant_falls_back_rather_than_crashing():
 
 def _a_published_document(client, h):
     """A tenant's own document, published, so both export routes are reachable."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
 
     me = client.get("/api/auth/me", headers=h).json()
     tid = me.get("tenant_id") or me["organisations"][0]["tenant_id"]

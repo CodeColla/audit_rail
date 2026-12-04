@@ -992,7 +992,7 @@ def invite_guest(assessment_id: str, body: GuestIn,
                 invited_by_member_id=_member_id(conn, user.tenant_id, user.user_id),
                 invited_at=now_iso(), expires_at=body.expires_at))
     token = create_guest_token(user_id=user_id, assessment_id=assessment_id,
-                               expires_at=body.expires_at)
+                               tenant_id=user.tenant_id, expires_at=body.expires_at)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="guest.invited", entity_type="assessment",
                  entity_id=assessment_id, detail={"email": body.email, "firm": body.firm})

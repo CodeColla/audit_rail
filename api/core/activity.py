@@ -12,7 +12,8 @@ import uuid
 
 from sqlalchemy import insert
 
-from api.core.database import engine, t
+from api.core.database import engine, t, tenant_scope
+from api.core.logging import logger
 
 
 def log(
@@ -26,7 +27,9 @@ def log(
 ) -> None:
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
-        with engine.begin() as conn:
+        # Its own connection, so it binds its own tenant: the row must belong to tenant_id even
+        # when the request is acting for another one.
+        with tenant_scope(tenant_id), engine.begin() as conn:
             conn.execute(insert(t("activity_log")).values(
                 id=str(uuid.uuid4()),
                 tenant_id=tenant_id,
@@ -37,5 +40,5 @@ def log(
                 detail=json.dumps(detail) if detail else None,
                 created_at=now,
             ))
-    except Exception:  # logging must not break the caller
-        pass
+    except Exception as e:  # logging must not break the caller, but must not go silent either
+        logger.error(f"activity.log failed for {action} (tenant {tenant_id}): {e}")

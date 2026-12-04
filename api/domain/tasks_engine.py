@@ -19,7 +19,7 @@ import uuid
 from sqlalchemy import func, insert, select, update
 
 from api.core import webhooks
-from api.core.database import engine, t
+from api.core.database import engine, t, tenant_scope
 from api.core.util import add_days, add_months, now_iso, today_iso
 from api.domain import email_outbox, email_templates
 
@@ -272,12 +272,19 @@ def deactivate_expired_people(conn, today: str | None = None) -> int:
 def run_maintenance() -> None:
     """Scheduler entry point: generate tasks for every tenant, flip overdue,
     retire people whose contracts have ended, and send queued reminder email."""
-    with engine.begin() as conn:
+    # The scheduler has no caller tenant, and there is deliberately no bypass role for it:
+    # it walks the tenants (tenants is not RLS-protected) and runs each one in its own scope,
+    # so every query it makes is filtered by RLS exactly as an HTTP request would be.
+    with engine.connect() as conn:
         tenant_ids = list(conn.execute(select(t("tenants").c.id)).scalars())
-        for tid in tenant_ids:
+    for tid in tenant_ids:
+        with tenant_scope(tid), engine.begin() as conn:
             generate_tasks(conn, tid)
-        mark_overdue(conn)
-        queue_due_soon(conn)
-        deactivate_expired_people(conn)
-        webhooks.fire_expired_evidence(conn, today_iso())
-    email_outbox.dispatch_pending()
+            mark_overdue(conn)
+            queue_due_soon(conn)
+            deactivate_expired_people(conn)
+            webhooks.fire_expired_evidence(conn, today_iso())
+        # After that tenant's write transaction commits, and in its own scope: the outbox
+        # is RLS-protected and there is no bypass role, so dispatch runs once per tenant.
+        with tenant_scope(tid):
+            email_outbox.dispatch_pending()

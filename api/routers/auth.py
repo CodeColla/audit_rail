@@ -11,7 +11,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 # NB: `gstin` is intentionally NOT imported any more. It still exists, still works
@@ -20,7 +20,7 @@ from api.core import activity, permissions
 from api.domain import control_library, domains, frameworks, passwords, vocabularies
 from api.core.auth import (Principal, authenticate, create_access_token, get_caller,
                       get_current_user, memberships)
-from api.core.database import engine, t
+from api.core.database import bind_tenant_in_transaction, engine, set_request_tenant, t
 from api.core.util import StrictModel, now_iso, now_plus_days
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -57,6 +57,7 @@ def _create_org(conn, *, name: str, gst: str | None, super_admin_user_id: str) -
     conn.execute(insert(t("tenants")).values(
         id=tid, name=name.strip(), slug=_slug(name, conn), gst_number=gst_clean,
         super_admin_user_id=super_admin_user_id, status="active", created_at=now_iso()))
+    bind_tenant_in_transaction(conn, tid)     # the rows below are RLS-checked against it
     permissions.seed_roles(conn, tid)          # every org gets Admin / Editor / Viewer
     vocabularies.seed(conn, tid)               # …and a starting set of dropdowns
     domains.seed(conn, tid)                    # …and the 16-domain control framework —
@@ -111,6 +112,7 @@ class TokenOut(StrictModel):
 def _issue(principal: Principal) -> TokenOut:
     token = create_access_token(user_id=principal.user_id, tenant_id=principal.tenant_id,
                                 role=principal.role)
+    set_request_tenant(principal.tenant_id)   # login has no token yet; the scope is the membership
     with engine.begin() as conn:
         orgs = memberships(conn, principal.user_id)
         left = passwords.days_until_expiry(conn, principal.user_id)
@@ -264,6 +266,11 @@ def accept_invite(body: AcceptInviteIn, request: Request):
     import hashlib
     th, now = hashlib.sha256(body.token.encode()).hexdigest(), now_iso()
     inv, users = t("user_invites"), t("users")
+    # The invite row is tenant-scoped, and the caller has no token yet: resolve the tenant from
+    # the hash first (narrow definer function). An unknown token leaves the scope empty -> 410.
+    with engine.connect() as conn:
+        set_request_tenant(conn.execute(text("SELECT invite_token_tenant(:h)"),
+                                        {"h": th}).scalar())
     with engine.begin() as conn:
         # single-use, race-free: exactly one caller flips consumed_at
         row = conn.execute(inv.update()
