@@ -17,8 +17,12 @@ Written so a browser agent can follow them. Ports: UI `http://localhost:18250`, 
 1. Open a terminal in the repo root.
 2. Run `curl -s http://127.0.0.1:18251/` .
    **Expected:** JSON `{"status":"ok","service":"Auditrail API","version":"0.1.0"}`.
-3. Check the log of the API process.
-   **Expected:** no `The API is connected as` error; startup completes.
+3. Check the log of the API process. The log is append-only, so older failed starts (for example
+   `connected as the table owner`) remain in it. Judge only the latest start: take the last
+   `Waiting for application startup.` line and the `Application startup complete.` line that
+   follows it.
+   **Expected:** between those two lines there is no `The API is connected as` error, and
+   `Application startup complete.` is present.
 
 ## TC-2 · Login and organisation list
 1. Open `http://localhost:18250/`.
@@ -31,6 +35,11 @@ Written so a browser agent can follow them. Ports: UI `http://localhost:18250`, 
 1. Signed in as in TC-2, open `http://localhost:18250/controls`.
    **Expected:** the control list loads with rows (the library is seeded per organisation).
 2. Note the number of rows shown in the header (for example "95 controls").
+   Cross-check through the API: log in with `POST http://127.0.0.1:18251/api/auth/login`
+   (JSON body `{"email":"<ADMIN_EMAIL>","password":"<ADMIN_PASSWORD>"}`), copy `access_token`,
+   then run `curl -s -H "Authorization: Bearer <token>" http://127.0.0.1:18251/api/library/controls`.
+   **Expected:** the JSON list has the same number of controls as the header. Note: `/api/controls`
+   is not a route and returns 404; an empty-looking result there means a wrong path, not an empty library.
 3. Sign out. Sign up a second organisation (TC-5), then open `/controls` again.
    **Expected:** the new organisation sees its own library only, and the count is independent of step 2's count.
 
@@ -69,8 +78,15 @@ Written so a browser agent can follow them. Ports: UI `http://localhost:18250`, 
 ## TC-9 · Scheduler does not leak across organisations
 This needs the API log.
 1. Set `SCHEDULER_ENABLED=true` in `api/.env` and restart the API.
-2. Watch the API log for a maintenance pass.
-   **Expected:** one pass per organisation and no error lines naming another organisation's ID.
+2. Wait for the restart to finish. In the API log, find the latest `Waiting for application startup.`
+   line and check that the `Application startup complete.` line follows it. Older starts above it
+   in the log do not count.
+   **Expected:** the latest startup completes, and there are no error lines naming another
+   organisation's ID.
+   The scheduler does not log one line per organisation. `run_maintenance` walks every tenant and
+   runs each in its own tenant scope, but it writes no per-organisation log line. The absence of
+   a per-organisation line is expected, not a leak. Only error lines naming another organisation
+   would indicate a problem.
 
 ## Pass / fail record
 Record each TC as PASS or FAIL with the step number and the observed text. A FAIL on TC-3 to TC-5 means RLS or the scope binding is broken; stop and report.
