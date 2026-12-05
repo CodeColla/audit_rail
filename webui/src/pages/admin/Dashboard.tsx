@@ -1,3 +1,4 @@
+import { useOrgName } from "../../lib/auth";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../../lib/api";
 import { Bar, Card, Loading, PageHead, Pill } from "../../lib/ui";
@@ -63,6 +64,7 @@ function Queue({ title, count, tone, items }:
 }
 
 export default function Dashboard() {
+  const orgName = useOrgName();
   const { data, isLoading } = useQuery({ queryKey: ["dashboard"], queryFn: () => get<Dash>("/dashboard") });
   if (isLoading || !data) return <Loading />;
   const k = data.kpis, q = data.queues;
@@ -70,7 +72,7 @@ export default function Dashboard() {
   return (
     <>
       <PageHead eyebrow="Audit readiness" title="Dashboard"
-        lead="Where KIAM stands across every active bank assessment, and what needs attention next." />
+        lead={`Where ${orgName ?? "your organisation"} stands across every active bank assessment, and what needs attention next.`} />
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Kpi label="Overall readiness" value={`${k.overall_readiness_pct}%`} accent sub="across mapped questions" />
