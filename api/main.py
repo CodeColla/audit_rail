@@ -67,7 +67,7 @@ def _check_rls_posture() -> None:
     if unprotected:
         raise RuntimeError(
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
-            "  Re-run db/migrations/25-row-level-security.sql or rebuild with scripts/init_db.py.")
+            "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
 
 
 #: Columns this codebase reads or writes that arrived AFTER a table first existed, and the
