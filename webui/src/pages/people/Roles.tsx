@@ -3,9 +3,10 @@ import { Plus } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
+import { NotAllowed } from "../../components/RequireCan";
 import { Loading, Modal, PageHead, Pill, TH, Table, Td, cn, inputCls } from "../../lib/ui";
 
-type Vocab = { modules: { key: string; label: string; actions: string[] }[] };
+export type Vocab = { modules: { key: string; label: string; actions: string[] }[] };
 type Role = {
   id: string; name: string; description: string | null; is_system: number;
   permissions: string[]; member_count: number;
@@ -17,7 +18,7 @@ const ACTION_LABEL: Record<string, string> = {
 };
 
 /** The checkbox matrix: one row per module, one box per action it supports. */
-function Matrix({ vocab, value, onChange, disabled }: {
+export function Matrix({ vocab, value, onChange, disabled }: {
   vocab: Vocab; value: Set<string>; onChange: (next: Set<string>) => void; disabled?: boolean;
 }) {
   const toggle = (key: string) => {
@@ -136,6 +137,12 @@ export default function Roles() {
     onError: (e: any) => alert(errText(e, "Could not delete the role.")),
   });
 
+  // An error is not "still loading": without this a 403 left the skeleton up for ever.
+  if (roles.isError || vocab.isError) {
+    const denied = [roles.error, vocab.error].some((e: any) => e?.response?.status === 403);
+    return <NotAllowed what="Roles & permissions"
+      detail={denied ? undefined : errText(roles.error ?? vocab.error, "Could not load the roles.")} />;
+  }
   if (roles.isLoading || vocab.isLoading || !vocab.data) return <Loading />;
 
   return (

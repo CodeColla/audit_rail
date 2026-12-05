@@ -15,17 +15,20 @@ scope for M1 member auth — the principal shape leaves room for them (`kind`).
 from __future__ import annotations
 
 import datetime as dt
+import hmac
 from typing import Iterable
 
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 
+from api.core import api_tokens
+from api.core import activity
 from api.core.config import settings
-from api.core.database import engine, t
+from api.core.database import engine, set_request_tenant, t
 
 _ph = PasswordHasher()
 _bearer = HTTPBearer(auto_error=False)
@@ -64,7 +67,7 @@ def create_access_token(*, user_id: str, tenant_id: str, role: str) -> str:
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
-def create_guest_token(*, user_id: str, assessment_id: str,
+def create_guest_token(*, user_id: str, assessment_id: str, tenant_id: str,
                        expires_at: str | None = None) -> str:
     """Auditor guest token: scoped to one assessment, expiring."""
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)   # whole-second iat/exp (see above)
@@ -73,7 +76,7 @@ def create_guest_token(*, user_id: str, assessment_id: str,
             hour=23, minute=59, tzinfo=dt.timezone.utc)
     else:
         exp = now + dt.timedelta(days=30)
-    payload = {"sub": user_id, "aid": assessment_id, "role": "auditor",
+    payload = {"sub": user_id, "aid": assessment_id, "tid": tenant_id, "role": "auditor",
                "kind": "guest", "iat": now, "exp": exp}
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
@@ -94,7 +97,12 @@ def _decode(token: str) -> dict:
 
 class Principal(dict):
     """Current caller. Keys: user_id, tenant_id, role, kind, email, full_name,
-    assessment_id (guests only)."""
+    assessment_id (guests only), token_id (machine only).
+
+    kind == "machine" is a scoped API token (#27). Its user_id is the token's linked login, or
+    None for an unlinked read-only token. Its permissions come from api_token_permissions, not
+    from a role.
+    """
 
     @property
     def user_id(self) -> str:
@@ -112,13 +120,92 @@ class Principal(dict):
     def kind(self) -> str:
         return self["kind"]
 
+    @property
+    def token_id(self) -> str | None:
+        return self.get("token_id")
+
+
+def _resolve_api_token(raw: str, request: Request) -> Principal:
+    """Look up a `ar_live_` token. Every rejection is the same 401 shape as a bad JWT.
+
+    The lookup is by prefix; the hash comparison is constant-time. Revocation and expiry are
+    checked against the row on every request, so revoking takes effect immediately.
+    """
+    tokens, users = t("api_tokens"), t("users")
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Pre-tenant lookup: api_tokens is RLS-protected, and the tenant is only known from the
+    # token row. api_token_tenant() is the narrow SECURITY DEFINER function for that (see #25).
+    with engine.connect() as conn:
+        tid = conn.execute(text("SELECT api_token_tenant(:p)"),
+                           {"p": api_tokens.prefix_of(raw)}).scalar()
+    set_request_tenant(tid)
+    with engine.begin() as conn:
+        row = conn.execute(
+            select(tokens).where(tokens.c.token_prefix == api_tokens.prefix_of(raw))
+        ).mappings().first()
+        if row is None or not hmac.compare_digest(row["token_hash"],
+                                                  api_tokens.hash_token(raw)):
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid token")
+        if row["revoked_at"]:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API token revoked")
+        if row["expires_at"] and row["expires_at"] <= now:
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "API token expired")
+        actor = None
+        if row["actor_user_id"]:
+            actor = conn.execute(
+                select(users.c.email, users.c.full_name, users.c.status)
+                .where(users.c.id == row["actor_user_id"])).mappings().first()
+            if actor is None or actor["status"] == "disabled":
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer active")
+        conn.execute(update(tokens).where(tokens.c.id == row["id"])
+                     .values(last_used_at=now))
+
+    # Every use is audited under the token's own label, never as the admin who created it.
+    activity.log(
+        tenant_id=row["tenant_id"], actor_user_id=row["actor_user_id"],
+        action="api_token.used", entity_type="api_token", entity_id=row["id"],
+        detail={"label": row["name"], "method": request.method,
+                "path": request.url.path})
+    return Principal(
+        user_id=row["actor_user_id"], tenant_id=row["tenant_id"], role=None,
+        kind="machine", email=actor["email"] if actor else None,
+        full_name=row["name"], assessment_id=None, token_id=row["id"],
+    )
+
+
+#: Endpoints a member may still call while their password must be changed: change it, see the
+#: flag (`/auth/me`), and sign out. Everything else is refused, so the UI gate in App.tsx is a
+#: convenience and not the only enforcement. Paths are as mounted (`/api` prefix).
+PASSWORD_CHANGE_ALLOWED_PATHS = frozenset({
+    "/api/auth/change-password", "/api/auth/me", "/api/auth/logout",
+})
+PASSWORD_CHANGE_HEADER = "X-Password-Change-Required"
+
+
+def _enforce_password_change(request: Request, user_id: str) -> None:
+    """403 every request but the few above while this login's password has expired or is a
+    temporary one set by an admin (backdated past the 30-day limit, see people.invite_person)."""
+    path = request.url.path.rstrip("/") or "/"
+    if path in PASSWORD_CHANGE_ALLOWED_PATHS:
+        return
+    from api.domain import passwords      # lazy: passwords imports this module
+    with engine.connect() as conn:
+        if not passwords.is_expired(conn, user_id):
+            return
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN, "Your password must be changed before you can continue.",
+        headers={PASSWORD_CHANGE_HEADER: "1"})
+
 
 def get_caller(
+    request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
 ) -> Principal:
-    """Any authenticated caller — tenant member OR auditor guest."""
+    """Any authenticated caller — tenant member, auditor guest, or scoped API token."""
     if creds is None or not creds.credentials:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Not authenticated")
+    if api_tokens.looks_like_api_token(creds.credentials):
+        return _resolve_api_token(creds.credentials, request)
     claims = _decode(creds.credentials)
     users = t("users")
     with engine.connect() as conn:
@@ -128,7 +215,12 @@ def get_caller(
         ).mappings().first()
     if row is None or row["status"] == "disabled":
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "User no longer active")
+    # The signed token is the only source of the tenant for this request (RLS scope).
+    # A token with no `tid` (old guest tokens) leaves the scope empty, so every query fails closed.
+    set_request_tenant(claims.get("tid"))
     kind = claims.get("kind", "member")
+    if kind == "member":
+        _enforce_password_change(request, row["id"])
     return Principal(
         user_id=row["id"],
         tenant_id=claims.get("tid"),
@@ -141,8 +233,19 @@ def get_caller(
 
 
 def get_current_user(caller: Principal = Depends(get_caller)) -> Principal:
-    """Tenant-member callers only (guests are rejected)."""
+    """Tenant-member callers only (guests and API tokens are rejected).
+
+    Routes that use this instead of require() do not accept machine callers. That is deliberate:
+    a token is only meant to reach routes that gate on a module x action grant.
+    """
     if caller.kind != "member":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Member access required")
+    return caller
+
+
+def get_member_or_machine(caller: Principal = Depends(get_caller)) -> Principal:
+    """Members and scoped API tokens. Guests are rejected. Used by require()."""
+    if caller.kind not in ("member", "machine"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Member access required")
     return caller
 
@@ -150,14 +253,13 @@ def get_current_user(caller: Principal = Depends(get_caller)) -> Principal:
 
 
 def memberships(conn, user_id: str) -> list[dict]:
-    """Every organisation this login belongs to, oldest first (a stable default)."""
-    members, tenants = t("tenant_members"), t("tenants")
-    return [dict(r) for r in conn.execute(
-        select(members.c.tenant_id, members.c.role, tenants.c.name.label("tenant_name"),
-               tenants.c.super_admin_user_id)
-        .join(tenants, members.c.tenant_id == tenants.c.id)
-        .where(members.c.user_id == user_id)
-        .order_by(members.c.created_at, members.c.id)).mappings()]
+    """Every organisation this login belongs to, oldest first (a stable default).
+
+    Goes through auth_memberships(): this runs before any tenant is known, and tenant_members
+    is RLS-protected, so the lookup is the one narrow definer function (db/schema.sql)."""
+    return [dict(r) for r in conn.execute(text(
+        "SELECT tenant_id, role, tenant_name, super_admin_user_id, created_at, id "
+        "FROM auth_memberships(:u)"), {"u": user_id}).mappings()]
 
 
 def authenticate(email: str, password: str, tenant_id: str | None = None) -> Principal | None:

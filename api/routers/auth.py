@@ -11,7 +11,7 @@ import secrets
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import insert, select, update
+from sqlalchemy import insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 # NB: `gstin` is intentionally NOT imported any more. It still exists, still works
@@ -20,7 +20,7 @@ from api.core import activity, permissions
 from api.domain import control_library, domains, frameworks, passwords, vocabularies
 from api.core.auth import (Principal, authenticate, create_access_token, get_caller,
                       get_current_user, memberships)
-from api.core.database import engine, t
+from api.core.database import bind_tenant_in_transaction, engine, set_request_tenant, t
 from api.core.util import StrictModel, now_iso, now_plus_days
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -57,6 +57,7 @@ def _create_org(conn, *, name: str, gst: str | None, super_admin_user_id: str) -
     conn.execute(insert(t("tenants")).values(
         id=tid, name=name.strip(), slug=_slug(name, conn), gst_number=gst_clean,
         super_admin_user_id=super_admin_user_id, status="active", created_at=now_iso()))
+    bind_tenant_in_transaction(conn, tid)     # the rows below are RLS-checked against it
     permissions.seed_roles(conn, tid)          # every org gets Admin / Editor / Viewer
     vocabularies.seed(conn, tid)               # …and a starting set of dropdowns
     domains.seed(conn, tid)                    # …and the 16-domain control framework —
@@ -99,6 +100,9 @@ class TokenOut(StrictModel):
     #: the token response had not, so the frontend had no way to know who it was.
     user_id: str
     role: str
+    #: The role to DISPLAY ("Super Admin", "Admin", "Editor", "Viewer" or a custom role). `role`
+    #: stays the membership's legacy value, which is what the JWT carries.
+    role_label: str = ""
     tenant_id: str
     full_name: str
     organisations: list[dict] = []
@@ -111,15 +115,17 @@ class TokenOut(StrictModel):
 def _issue(principal: Principal) -> TokenOut:
     token = create_access_token(user_id=principal.user_id, tenant_id=principal.tenant_id,
                                 role=principal.role)
+    set_request_tenant(principal.tenant_id)   # login has no token yet; the scope is the membership
     with engine.begin() as conn:
         orgs = memberships(conn, principal.user_id)
         left = passwords.days_until_expiry(conn, principal.user_id)
         perms = permissions.permissions_for(conn, principal.user_id, principal.tenant_id)
+        label = permissions.role_label(conn, principal.user_id, principal.tenant_id)
         conn.execute(update(t("users")).where(t("users").c.id == principal.user_id)
                      .values(last_login_at=now_iso()))
     return TokenOut(
         access_token=token, user_id=principal.user_id,
-        role=principal.role, tenant_id=principal.tenant_id,
+        role=principal.role, role_label=label, tenant_id=principal.tenant_id,
         full_name=principal["full_name"],
         organisations=[{"tenant_id": o["tenant_id"], "name": o["tenant_name"],
                         "role": o["role"]} for o in orgs],
@@ -191,6 +197,13 @@ def signup(body: SignupIn):
         tid = _create_org(conn, name=body.organisation_name, gst=body.gst_number,
                           super_admin_user_id=uid)
         _add_member(conn, tid, uid, "admin", "Admin")
+        # The owner also appears in the organisation's People list, linked to the login, so the
+        # Linked login pickers (e.g. API tokens, #27) offer them. Inserted after the membership:
+        # people.user_id has a composite FK onto tenant_members.
+        conn.execute(insert(t("people")).values(
+            id=str(uuid.uuid4()), tenant_id=tid, user_id=uid,
+            full_name=body.full_name.strip(), email=email, state="ACTIVE", source="MANUAL",
+            created_at=now_iso(), updated_at=now_iso()))
         passwords.set_password(conn, uid, body.password)
 
     activity.log(tenant_id=tid, actor_user_id=uid, action="org.created",
@@ -257,6 +270,11 @@ def accept_invite(body: AcceptInviteIn, request: Request):
     import hashlib
     th, now = hashlib.sha256(body.token.encode()).hexdigest(), now_iso()
     inv, users = t("user_invites"), t("users")
+    # The invite row is tenant-scoped, and the caller has no token yet: resolve the tenant from
+    # the hash first (narrow definer function). An unknown token leaves the scope empty -> 410.
+    with engine.connect() as conn:
+        set_request_tenant(conn.execute(text("SELECT invite_token_tenant(:h)"),
+                                        {"h": th}).scalar())
     with engine.begin() as conn:
         # single-use, race-free: exactly one caller flips consumed_at
         row = conn.execute(inv.update()
@@ -314,6 +332,7 @@ def me(user: Principal = Depends(get_caller)):
         with engine.connect() as conn:
             orgs = memberships(conn, user.user_id)
             left = passwords.days_until_expiry(conn, user.user_id)
+            out["role_label"] = permissions.role_label(conn, user.user_id, user.tenant_id)
         out["organisations"] = [{"tenant_id": o["tenant_id"], "name": o["tenant_name"],
                                  "role": o["role"]} for o in orgs]
         out["permissions"] = sorted(f"{m}.{a}" for m, a in permissions.load_permissions(user))

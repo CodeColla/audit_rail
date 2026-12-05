@@ -43,7 +43,8 @@ const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/controls": "Controls",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
-  "/documents": "Documents", "/roles": "Roles", "/account/password": "Account",
+  "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
+  "/account/password": "Account",
   "/evidence": "Evidence", "/tasks": "Tasks", "/reports": "Reports", "/admin": "Admin",
 };
 
@@ -107,7 +108,8 @@ function OrgSwitcher() {
               className={cn("flex w-full items-center justify-between px-3 py-2 text-left text-label hover:bg-canvas",
                 o.tenant_id === user?.tenant_id && "font-semibold text-ink")}>
               <span className="truncate">{o.name}</span>
-              <span className="ml-2 shrink-0 text-micro capitalize text-txt3">{o.role}</span>
+              {o.tenant_id === user?.tenant_id && (
+                <span className="ml-2 shrink-0 text-micro capitalize text-txt3">{user?.role_label ?? o.role}</span>)}
             </button>
           ))}
         </div>
@@ -157,7 +159,7 @@ function AccountMenu() {
             <Avatar name={user?.full_name} size="md" />
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold">{user?.full_name}</div>
-              <div className="truncate text-caption capitalize text-txt3">{user?.role}</div>
+              <div className="truncate text-caption capitalize text-txt3" data-testid="role-label">{user?.role_label ?? user?.role}</div>
             </div>
           </div>
           <Link to="/account/password" onClick={() => setOpen(false)} role="menuitem"
@@ -231,6 +233,13 @@ export function Shell({ children }: { children: ReactNode }) {
               "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
               isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
               <ShieldCheck size={16} strokeWidth={1.7} /> Roles
+            </NavLink>
+          )}
+          {can("org", "view") && (
+            <NavLink to="/admin/api-tokens" className={({ isActive }) => cn(
+              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
+              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
+              <KeyRound size={16} strokeWidth={1.7} /> API tokens
             </NavLink>
           )}
           {can("users", "view") && (

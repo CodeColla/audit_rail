@@ -37,7 +37,7 @@ def _seed_controls(engine, tenant_id):
 
 
 def test_import_proposals_scoring_export(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     _seed_controls(engine, tid)
@@ -128,7 +128,7 @@ def _make_xlsx_no_number_col():
 def test_preview_writes_nothing_to_the_database(app_client):
     """The whole point of a preview: parse, don't commit. A second preview of the same file
     must not create a second template — because it must not create one at all."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     tok = token(app_client, "member@kiam.example", "secret2")
     h = {"Authorization": f"Bearer {tok}"}
     with engine.connect() as c:

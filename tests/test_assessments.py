@@ -55,7 +55,7 @@ def _seed(engine, tenant_id, suffix=""):
 
 
 def test_full_workspace_roundtrip(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid)
@@ -150,7 +150,7 @@ def test_a_rejected_mapping_never_prefills_or_shows_as_the_control(app_client):
     that control in the grid and prefilled its stock answer, putting an answer the reviewer
     had explicitly refused in front of a bank auditor.
     """
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-rej")
@@ -189,7 +189,7 @@ def test_question_number_is_editable_and_stays_free_text(app_client):
     fixed afterward. Stays free text end to end — "3.a" is a real bank numbering style
     (see api/rendering/xlsx_io.py's parse_checklist), not something a numeric column could
     hold."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-num")
@@ -206,7 +206,7 @@ def test_question_number_is_editable_and_stays_free_text(app_client):
 
 
 def test_question_number_edit_rejects_blank_and_cross_template_ids(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     a = _seed(engine, tid, suffix="-crossA")
@@ -229,7 +229,7 @@ def test_document_incident_and_asset_can_be_linked_to_an_audit_point(app_client)
     """The other three attachment kinds Evidence already had. Same "answer first, then
     link" gate, same shape in response_detail — a fresh set of lists, never merged into
     `evidence`."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-s1")
@@ -279,7 +279,7 @@ def test_linking_a_record_from_another_tenant_is_404(app_client):
     """The same cross-tenant guard evidence linking already has: a real id that just
     doesn't belong to the caller's organisation must read as 'not found', never leak
     which tenant it belongs to."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     from tests.test_identity import uniq_gst
 
     with engine.connect() as c:
@@ -313,7 +313,7 @@ def test_deleting_an_audit_cascades_cleanly(app_client):
     already built expecting it (db/schema.sql's comment on tasks_assessment_fk), so this
     proves the cascade actually holds: responses, evidence links and the finding all go
     with it, and the assessment is genuinely gone, not archived."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-del")
@@ -359,7 +359,7 @@ def test_deleting_an_audit_keeps_its_template_if_another_audit_still_uses_it(app
     schema allows it (assessments.template_id has no ON DELETE precisely so a checklist can
     outlive any one year's audit), and an audit still in progress against a shared checklist
     must never lose the checklist out from under it."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-delshared")
@@ -385,7 +385,7 @@ def test_deleting_an_audit_keeps_its_template_if_another_audit_still_uses_it(app
 
 def test_deleted_audits_checklist_disappears_from_mappings_and_crosswalk(app_client):
     """The two screens Sumit actually saw the stale checklist on."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-delviews")
@@ -405,7 +405,7 @@ def test_deleted_audits_checklist_disappears_from_mappings_and_crosswalk(app_cli
 
 
 def test_deleting_another_tenants_audit_is_404(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     from tests.test_identity import uniq_gst
 
     with engine.connect() as c:
@@ -432,7 +432,7 @@ def test_deleting_another_tenants_audit_is_404(app_client):
 def test_audit_title_and_bank_name_are_editable_and_trimmed(app_client):
     """The workspace heading is editable. Values are trimmed, persisted, and the blank title
     is refused with a 400 that leaves the stored value alone."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     with engine.connect() as c:
         tid = c.execute(sqltext("SELECT id FROM tenants WHERE slug='kiam'")).scalar()
     ids = _seed(engine, tid, suffix="-heading")
@@ -457,7 +457,7 @@ def test_audit_title_and_bank_name_are_editable_and_trimmed(app_client):
 
 
 def test_editing_another_tenants_audit_heading_is_404(app_client):
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     from tests.test_identity import uniq_gst
 
     with engine.connect() as c:

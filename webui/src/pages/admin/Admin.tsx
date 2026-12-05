@@ -4,6 +4,7 @@ import { Trash2 } from "lucide-react";
 import { api, errText, get } from "../../lib/api";
 import { useAuth, useCan } from "../../lib/auth";
 import { OrgLogo } from "../../components/Avatar";
+import Webhooks from "./Webhooks";
 import { Card, cn, inputCls, Loading, PageHead, Pill } from "../../lib/ui";
 
 /**
@@ -250,6 +251,7 @@ export default function Admin() {
         ))}
       </div>
 
+      {can("org", "view") && <Webhooks />}
     </>
   );
 }

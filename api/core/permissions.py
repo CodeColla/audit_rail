@@ -23,7 +23,7 @@ from __future__ import annotations
 from fastapi import Depends, HTTPException, status
 from sqlalchemy import select
 
-from api.core.auth import Principal, get_current_user
+from api.core.auth import Principal, get_member_or_machine
 from api.core.database import engine, t
 
 # ── vocabulary ──────────────────────────────────────────────────────────────────────────
@@ -150,7 +150,39 @@ def permissions_for(conn, user_id: str, tenant_id: str) -> set[tuple[str, str]]:
     return spec["permissions"]() if spec else set()
 
 
+def role_label(conn, user_id: str, tenant_id: str) -> str:
+    """The name to show for this caller's role in this organisation: "Super Admin" for the
+    organisation's owner, else the RBAC role they hold (Admin, Editor, Viewer, or a custom
+    role). The membership's legacy `role` column ("member"/"admin") is NOT the real role:
+    it says "member" for Admins and Viewers alike, so the sidebar must not show it."""
+    if conn.execute(select(t("tenants").c.id).where(
+            t("tenants").c.id == tenant_id,
+            t("tenants").c.super_admin_user_id == user_id)).first():
+        return "Super Admin"
+    m = conn.execute(select(t("tenant_members").c.role_id, t("tenant_members").c.role)
+                     .where(t("tenant_members").c.user_id == user_id,
+                            t("tenant_members").c.tenant_id == tenant_id)).mappings().first()
+    if m is None:
+        return ""
+    if m["role_id"]:
+        name = conn.execute(select(t("roles").c.name).where(
+            t("roles").c.id == m["role_id"], t("roles").c.tenant_id == tenant_id)).scalar()
+        if name:
+            return name
+    return LEGACY_ROLE_MAP.get(m["role"], "Viewer")
+
+
+def token_permissions(token_id: str) -> set[tuple[str, str]]:
+    """The grants on one scoped API token (#27). Read per request, like a role's."""
+    tp = t("api_token_permissions")
+    with engine.connect() as conn:
+        return {(r["module"], r["action"]) for r in conn.execute(
+            select(tp.c.module, tp.c.action).where(tp.c.token_id == token_id)).mappings()}
+
+
 def load_permissions(user: Principal) -> set[tuple[str, str]]:
+    if user.kind == "machine":
+        return token_permissions(user.token_id)
     with engine.connect() as conn:
         return permissions_for(conn, user.user_id, user.tenant_id)
 
@@ -158,12 +190,14 @@ def load_permissions(user: Principal) -> set[tuple[str, str]]:
 def require(module: str, action: str):
     """Dependency factory: 403 unless the caller holds this permission.
 
+    Accepts members and scoped API tokens (#27); guests are still refused.
+
     Usage:  user: Principal = Depends(require("documents", "publish"))
     """
     if action not in MODULES.get(module, ()):
         raise ValueError(f"unknown permission {module}.{action}")   # fails at import time
 
-    def _dep(user: Principal = Depends(get_current_user)) -> Principal:
+    def _dep(user: Principal = Depends(get_member_or_machine)) -> Principal:
         if (module, action) not in load_permissions(user):
             raise HTTPException(
                 status.HTTP_403_FORBIDDEN,

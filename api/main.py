@@ -6,11 +6,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from api.core.config import settings
-from api.core.database import engine, reflect_schema
+from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
-from api.routers import (assessments, auth, dashboard, documents, evidence, frameworks,
+from api.version import __version__
+from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
-                         roles, signing, tasks, templates)
+                         roles, signing, tasks, templates, api_tokens, webhooks)
 
 
 def _preflight() -> None:
@@ -32,6 +33,42 @@ def _preflight() -> None:
             "  Run:  .venv/bin/python scripts/init_db.py --force"
         )
     _check_schema_drift()
+    _check_rls_posture()
+
+
+def _check_rls_posture() -> None:
+    """Refuse to serve tenant data unless RLS is actually in force (issue #25).
+
+    A table owner, a superuser or a BYPASSRLS role sees every tenant's rows whatever the policies
+    say, so the API must not run as one. A tenant table without RLS is refused for the same reason.
+    """
+    with engine.connect() as conn:
+        role = conn.execute(text(
+            "SELECT rolsuper OR rolbypassrls AS bypass FROM pg_roles WHERE rolname = current_user"
+        )).scalar()
+        owned = conn.execute(text(
+            "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' "
+            "AND tableowner = current_user")).scalar()
+        unprotected = [r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
+            "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity"))]
+    who = f"{engine.url.username!r}"
+    if role:
+        raise RuntimeError(
+            f"The API is connected as {who}, which is a superuser or BYPASSRLS role, so "
+            "row-level security does not apply to it.\n"
+            "  Point DATABASE_URL at the app_rw role (db/migrations/25-row-level-security.sql).")
+    if owned:
+        raise RuntimeError(
+            f"The API is connected as {who}, which owns {owned} public table(s). Table owners "
+            "bypass row-level security.\n"
+            "  Point DATABASE_URL at the app_rw role (db/migrations/25-row-level-security.sql); "
+            "keep the owner in DATABASE_OWNER_URL for scripts.")
+    if unprotected:
+        raise RuntimeError(
+            "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
+            "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
 
 
 #: Columns this codebase reads or writes that arrived AFTER a table first existed, and the
@@ -45,6 +82,14 @@ def _preflight() -> None:
 #: names SQLAlchemy's compiler and not the actual problem. P6-S5 shipped exactly that.
 #:
 #: Add a line here in the same commit as any `ALTER TABLE` in the docs.
+#: Pre-tenant lookup functions the API calls (issue #25): checked by name, hint is the file to run.
+_REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
+    ("auth_memberships", "db/migrations/25-row-level-security.sql"),
+    ("signing_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("invite_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
+]
+
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     ("tenants", "logo_file_id",
      "ALTER TABLE tenants ADD COLUMN IF NOT EXISTS logo_file_id text;"),
@@ -53,6 +98,14 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # A table, not a column: checked by its key column. Hint is the file to run by hand.
     ("task_run_evidence", "task_run_id",
      "-- create the table by hand: psql -f db/migrations/20-task-run-evidence.sql"),
+    ("email_deliveries", "dedupe_key",
+     "-- create the table by hand: psql -f db/migrations/26-email-deliveries.sql"),
+    ("api_tokens", "token_prefix",
+     "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
+    ("api_token_permissions", "token_id",
+     "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
+    ("webhook_endpoints", "signing_secret",
+     "-- create the tables by hand: psql -f db/migrations/30-outbound-webhooks.sql"),
 ]
 
 
@@ -62,6 +115,14 @@ def _check_schema_drift() -> None:
         present = {(r[0], r[1]) for r in conn.execute(text(
             "SELECT table_name, column_name FROM information_schema.columns "
             "WHERE table_schema='public'"))}
+    with engine.connect() as conn:
+        missing_fns = [name for name, _hint in _REQUIRED_FUNCTIONS
+                       if conn.execute(text("SELECT to_regproc(:n)"),
+                                       {"n": name}).scalar() is None]
+    if missing_fns:
+        raise RuntimeError(
+            f"The database is missing functions this build needs: {', '.join(missing_fns)}.\n"
+            "  Apply db/migrations/25-row-level-security.sql (as the owner).")
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
@@ -79,6 +140,10 @@ async def lifespan(app: FastAPI):
     configure_logging()
     _preflight()
     reflect_schema()
+    from api.core import mailer
+    if not mailer.is_configured():
+        logger.info("Outbound email is disabled (SMTP_HOST not set). Actions still succeed; "
+                    "no reminder or approval mail is sent.")
     if settings.jwt_secret == "dev-only-insecure-secret-change-me":
         logger.warning(
             "JWT_SECRET is the insecure dev default. "
@@ -87,11 +152,14 @@ async def lifespan(app: FastAPI):
     scheduler = None
     if settings.scheduler_enabled:
         from apscheduler.schedulers.background import BackgroundScheduler
+        from api.core.webhooks import flush_due_deliveries
         from api.domain.tasks_engine import run_maintenance
         run_maintenance()  # catch up on boot
         scheduler = BackgroundScheduler(daemon=True)
         scheduler.add_job(run_maintenance, "interval",
                           minutes=settings.scheduler_interval_minutes)
+        scheduler.add_job(flush_due_deliveries, "interval",
+                          seconds=settings.webhook_flush_seconds, max_instances=1)
         scheduler.start()
     yield
     if scheduler:
@@ -102,9 +170,12 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Auditrail API",
     description="Compliance & audit portal backend — powered by SR",
-    version="0.1.0",
+    version=__version__,
     lifespan=lifespan,
 )
+
+# Gives each request its own tenant scope for RLS (api/core/database.py). Must wrap everything.
+app.add_middleware(TenantScopeMiddleware)
 
 app.add_middleware(
     CORSMiddleware,
@@ -112,6 +183,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Password-Change-Required"],
 )
 
 # Auth router stays open (login must be reachable). Everything else is
@@ -131,10 +203,13 @@ app.include_router(documents.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
+app.include_router(activity.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
 app.include_router(templates.router, prefix="/api")
 app.include_router(roles.router, prefix="/api")
 app.include_router(lookups.router, prefix="/api")
+app.include_router(api_tokens.router, prefix="/api")
+app.include_router(webhooks.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
@@ -152,4 +227,4 @@ if os.environ.get("E2E_TEST_HOOKS") == "1":
 
 @app.get("/")
 def root():
-    return {"status": "ok", "service": "Auditrail API", "version": "0.1.0"}
+    return {"status": "ok", "service": "Auditrail API", "version": __version__}

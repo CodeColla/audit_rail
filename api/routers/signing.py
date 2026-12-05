@@ -23,8 +23,8 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy import insert, select, text, update
 
-from api.core import storage
-from api.core.database import engine, t
+from api.core import storage, webhooks
+from api.core.database import engine, set_request_tenant, t
 from api.rendering.html_sanitize import IMG_SRC_RE
 from api.core.util import StrictModel, now_iso
 
@@ -63,6 +63,16 @@ def _client_ip(request: Request) -> str | None:
         return None
 
 
+def _bind_token_tenant(token: str) -> None:
+    """Public route, no JWT: the token row names the tenant. Resolved through the narrow
+    definer function signing_token_tenant(), because signing_tokens is RLS-protected and the
+    tenant is not known yet. An unknown token leaves the scope empty, so the lookup below finds
+    nothing and the route answers as it always did."""
+    with engine.connect() as conn:
+        tid = conn.execute(text("SELECT signing_token_tenant(:h)"), {"h": _hash(token)}).scalar()
+    set_request_tenant(tid)
+
+
 def _images_for_token(content: str, token: str) -> str:
     """Point every image src at the token-scoped route, for the logged-out signing page.
 
@@ -94,6 +104,7 @@ def _load_attestation(conn, tok):
 def sign_page(token: str):
     """What the signing page renders: the document, the consent wording, who's signing.
     Read-only — viewing never consumes the token."""
+    _bind_token_tenant(token)
     st = t("signing_tokens")
     with engine.connect() as conn:
         tok = conn.execute(select(st).where(st.c.token_hash == _hash(token))).mappings().first()
@@ -133,6 +144,7 @@ def sign_page_image(token: str, file_id: str):
 
     Read-only, like `sign_page` — looking at a picture must not consume the signature token.
     """
+    _bind_token_tenant(token)
     st, files = t("signing_tokens"), t("files")
     with engine.connect() as conn:
         tok = conn.execute(select(st).where(st.c.token_hash == _hash(token))).mappings().first()
@@ -180,6 +192,7 @@ def sign_submit(token: str, body: SignIn, request: Request):
         raise HTTPException(400, "Please type your name to sign.")
     if not body.agree:
         raise HTTPException(400, "Please confirm you have read and agree before signing.")
+    _bind_token_tenant(token)
     th, now = _hash(token), now_iso()
     st = t("signing_tokens")
     with engine.begin() as conn:
@@ -209,5 +222,8 @@ def sign_submit(token: str, body: SignIn, request: Request):
         conn.execute(update(t("document_signatures")).where(
             t("document_signatures").c.id == sig["id"]).values(
             state="SIGNED", signed_at=now, e_signature_id=esig_id))
+        webhooks.emit(conn, tenant_id=tok["tenant_id"], event_type="document.signed",
+                      data={"document_id": ver["document_id"], "version_id": ver["id"],
+                            "signature_id": sig["id"], "signed_at": now})
     return {"signed": True, "document_title": doc["title"],
             "version_label": ver["version_label"], "signed_at": now}

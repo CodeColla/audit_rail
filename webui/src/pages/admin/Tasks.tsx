@@ -473,7 +473,7 @@ function TaskList() {
                 )}
               </Td>
               <Td><span onClick={(e) => e.stopPropagation()}>
-                {t.next_run && t.status === "active" && <CompleteButton task={t} />}</span></Td>
+                {t.next_run && t.status === "active" && can("tasks", "edit") && <CompleteButton task={t} />}</span></Td>
             </tr>
           ))}
         </Table>

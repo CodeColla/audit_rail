@@ -38,7 +38,12 @@ TEST_URL = (
 # therefore api.core.database.engine) while DATABASE_URL still pointed at the DEV database, and
 # the whole session would then run against dev data: seeded logins would 401 and seeds would
 # collide. Setting it here makes module-level api imports safe.
-os.environ["DATABASE_URL"] = TEST_URL
+# Issue #25: the app must run as the NON-OWNER role app_rw, so RLS actually applies to it. The
+# schema is built with the owner URL (TEST_URL); the app gets TEST_APP_DATABASE_URL. Without it,
+# main.py's posture check refuses to start, and app_client below says why.
+TEST_APP_URL = os.environ.get("TEST_APP_DATABASE_URL")
+os.environ["DATABASE_URL"] = TEST_APP_URL or TEST_URL
+os.environ["DATABASE_OWNER_URL"] = TEST_URL
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-use")
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ.setdefault("VAULT_DIR", tempfile.mkdtemp(prefix="ar-test-vault-"))
@@ -84,6 +89,12 @@ def _ensure_test_database() -> None:
 
 @pytest.fixture(scope="session")
 def app_client():
+    if not TEST_APP_URL:
+        pytest.exit(
+            "\nSet TEST_APP_DATABASE_URL to the app_rw role's URL (db/migrations/"
+            "25-row-level-security.sql). The suite must run as a non-owner role.\n",
+            returncode=1,
+        )
     _ensure_test_database()   # env already points at it — see the note above
 
     from _db import apply_schema, reset_schema  # noqa: E402  (after env is set)
@@ -92,6 +103,12 @@ def app_client():
     with engine.begin() as conn:
         reset_schema(conn)
         apply_schema(conn)
+        # DROP SCHEMA removes app_rw's grants. Re-apply the idempotent #25 migration so the
+        # app role can see the tables it is supposed to use under RLS.
+        from _db import split_sql  # noqa: E402
+        mig = Path(__file__).resolve().parents[1] / "db" / "migrations" / "25-row-level-security.sql"
+        for stmt in split_sql(mig.read_text()):
+            conn.execute(text(stmt))
 
         from api.core.auth import hash_password  # noqa: E402
 

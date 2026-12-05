@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+psycopg://audit:audit@localhost:5434/audit_rail"
     )
+    # Owner role for DDL, seeds and migrations (scripts/). The API itself must connect as
+    # `app_rw` via database_url: a table owner bypasses RLS. Unset = same as database_url.
+    database_owner_url: str | None = None
 
     # ── API server ──────────────────────────────────────────────────────────
     # 5007/3002 so emp_erp_mcp (5005/3001) can run alongside.
@@ -49,6 +52,21 @@ class Settings(BaseSettings):
     # directly there. In dev it flips overdue runs on an interval.
     scheduler_enabled: bool = True
     scheduler_interval_minutes: int = 60
+    # Outbound webhook delivery worker (#30). Runs only when the scheduler is enabled.
+    webhook_flush_seconds: int = 30
+
+    # ── Outbound email (#26) ────────────────────────────────────────────────
+    # Empty smtp_host = mail disabled: the app starts, actions succeed, and no
+    # email rows are written. Secrets belong in the env file, never in the repo.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_starttls: bool = True
+    smtp_timeout_seconds: float = 10.0
+    mail_from: str = "hello@srassociates.co"
+    # Base URL of the web UI, used to build links inside emails.
+    public_base_url: str = "http://localhost:3002"
 
 
 @lru_cache

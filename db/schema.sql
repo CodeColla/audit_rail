@@ -227,6 +227,35 @@ CREATE TABLE role_permissions (
     PRIMARY KEY (role_id, module, action)
 );
 
+-- #27. Scoped API tokens for machine access. A token is a bearer credential that is NOT a
+-- user session: revocable, optionally expiring, and limited to the module x action pairs in
+-- api_token_permissions. Only a prefix (for lookup) and a keyed hash are stored; the raw value
+-- is shown once at creation. Permissions are read from these rows on every request, never from
+-- the token string. actor_user_id is the optional login whose name is recorded as the author
+-- of anything the token writes.
+CREATE TABLE api_tokens (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name               text NOT NULL,
+    token_prefix       text NOT NULL UNIQUE,
+    token_hash         text NOT NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    actor_user_id      text REFERENCES users(id) ON DELETE SET NULL,
+    expires_at         iso_ts,
+    revoked_at         iso_ts,
+    last_used_at       iso_ts,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+CREATE INDEX ix_api_tokens_tenant ON api_tokens (tenant_id);
+
+CREATE TABLE api_token_permissions (
+    token_id text NOT NULL REFERENCES api_tokens(id) ON DELETE CASCADE,
+    module   text NOT NULL,
+    action   text NOT NULL,
+    PRIMARY KEY (token_id, module, action)
+);
+
 -- M8. A HUMAN — with or without a login. The accountable owner of everything in L1-L3.
 -- Ownership points here (survives account deletion, works for CMS/field engineers who
 -- will never log in — D-SIGN). Actorship keeps pointing at users/tenant_members.
@@ -1256,6 +1285,66 @@ CREATE TABLE task_run_evidence (
 );
 CREATE INDEX idx_task_run_evidence_tenant ON task_run_evidence (tenant_id);
 
+-- #30 — outbound webhooks. Mirrors db/migrations/30-outbound-webhooks.sql; change both together.
+-- signing_secret is stored raw: HMAC needs the key itself. It is never returned after create.
+CREATE TABLE webhook_endpoints (
+    id                     text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id              text NOT NULL REFERENCES tenants(id),
+    url                    text NOT NULL,
+    description            text,
+    signing_secret         text NOT NULL,
+    event_types            text[] NOT NULL DEFAULT '{}',
+    status                 text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'DISABLED')),
+    disabled_reason        text,
+    consecutive_failures   integer NOT NULL DEFAULT 0,
+    created_by_member_id   text REFERENCES tenant_members(id),
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at             iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+CREATE INDEX idx_webhook_endpoints_tenant ON webhook_endpoints (tenant_id);
+
+CREATE TABLE webhook_deliveries (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id),
+    endpoint_id        text NOT NULL,
+    event_type         text NOT NULL,
+    payload            text NOT NULL,                 -- the exact bytes that are signed and sent
+    status             text NOT NULL DEFAULT 'PENDING'
+                       CHECK (status IN ('PENDING', 'DELIVERED', 'FAILED')),
+    attempts           integer NOT NULL DEFAULT 0,
+    next_attempt_at    iso_ts NOT NULL,
+    last_error         text,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    delivered_at       iso_ts,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (endpoint_id, tenant_id) REFERENCES webhook_endpoints (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_webhook_deliveries_due ON webhook_deliveries (status, next_attempt_at);
+CREATE INDEX idx_webhook_deliveries_endpoint ON webhook_deliveries (endpoint_id, created_at);
+
+CREATE TABLE webhook_delivery_attempts (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id),
+    delivery_id        text NOT NULL,
+    attempt            integer NOT NULL,
+    response_status    integer,
+    error              text,
+    attempted_at       iso_ts NOT NULL DEFAULT now_iso(),
+    FOREIGN KEY (delivery_id, tenant_id) REFERENCES webhook_deliveries (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_webhook_delivery_attempts_delivery ON webhook_delivery_attempts (delivery_id);
+
+-- evidence.expired fires once per expiry date: this marks that it has fired for valid_until.
+CREATE TABLE webhook_expiry_marks (
+    tenant_id          text NOT NULL REFERENCES tenants(id),
+    evidence_id        text NOT NULL,
+    valid_until        iso_ts NOT NULL,
+    fired_at           iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (evidence_id, valid_until),
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+
 
 -- =====================================================================================
 -- L6 · AUDIT RESPONSE — templates, assessments, the crosswalk, findings (ours; the moat)
@@ -1601,6 +1690,30 @@ CREATE TABLE notifications (
     read_at     iso_ts,
     created_at  iso_ts NOT NULL DEFAULT now_iso()
 );
+
+-- #26. Outbox for outbound email (task reminders, approval requests). Rows are written in the
+-- same transaction as the event that causes them and sent after commit, so a mail failure never
+-- rolls back the event. dedupe_key makes each reminder or approval mail go out at most once.
+-- Mirrored by db/migrations/26-email-deliveries.sql — change both together.
+CREATE TABLE email_deliveries (
+    id          text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    recipient   text NOT NULL,
+    subject     text NOT NULL,
+    body        text NOT NULL,
+    template    text NOT NULL,
+    entity_type text,
+    entity_id   text,
+    dedupe_key  text NOT NULL,
+    status      text NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'sending', 'sent', 'failed')),
+    attempts    integer NOT NULL DEFAULT 0,
+    error       text,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    sent_at     iso_ts,
+    UNIQUE (tenant_id, dedupe_key)
+);
+CREATE INDEX ix_email_deliveries_pending ON email_deliveries (created_at) WHERE status = 'pending';
 
 -- F8/M16. TAMPER-EVIDENT audit log: per-tenant HASH CHAIN, sealed by trigger, append-only.
 -- Also the e-signature event trail (no separate electronic_signature_events table — this one
@@ -2304,6 +2417,33 @@ SELECT tenant_id, kind, entity_type, entity_id, title, due_on, owner_person_id F
 -- =====================================================================================
 CREATE FUNCTION current_tenant() RETURNS text LANGUAGE sql STABLE AS $$
     SELECT nullif(current_setting('audit_rail.tenant_id', true), '') $$;
+
+-- Pre-tenant lookups (issue #25). These run before any tenant is known, on RLS-protected
+-- tables, so each is a narrow SECURITY DEFINER function owned by the schema owner (which is
+-- not subject to RLS; this holds only while the owner is NOT forced, so never add FORCE to
+-- these tables). Each returns one tenant id, or one user's memberships, and nothing more.
+-- The app role gets EXECUTE via db/migrations/25-row-level-security.sql.
+CREATE FUNCTION auth_memberships(p_user text)
+RETURNS TABLE (tenant_id text, role text, tenant_name text, super_admin_user_id text,
+               created_at iso_ts, id text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT m.tenant_id, m.role, tn.name, tn.super_admin_user_id, m.created_at, m.id
+      FROM tenant_members m JOIN tenants tn ON tn.id = m.tenant_id
+     WHERE m.user_id = p_user
+     ORDER BY m.created_at, m.id $$;
+
+CREATE FUNCTION signing_token_tenant(p_hash text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT st.tenant_id FROM signing_tokens st WHERE st.token_hash = p_hash $$;
+
+CREATE FUNCTION invite_token_tenant(p_hash text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT ui.tenant_id FROM user_invites ui WHERE ui.token_hash = p_hash $$;
+
+
+CREATE FUNCTION api_token_tenant(p_prefix text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT at.tenant_id FROM api_tokens at WHERE at.token_prefix = p_prefix $$;
 
 DO $$ DECLARE r record; BEGIN
   FOR r IN

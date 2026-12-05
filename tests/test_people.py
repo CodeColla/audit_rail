@@ -144,7 +144,7 @@ def _walk(nodes):
 
 def test_cross_tenant_manager_rejected(app_client):
     """The composite FK (manager_id, tenant_id) must stop cross-tenant links."""
-    from api.core.database import engine
+    from api.core.database import owner_engine as engine
     h = _h(app_client)
     other_tenant, other_person = str(uuid.uuid4()), str(uuid.uuid4())
     with engine.begin() as c:
@@ -447,11 +447,11 @@ def test_you_cannot_revoke_your_own_access_or_the_super_admins(app_client):
     """Both guards exist because either one missed locks an organisation out of itself."""
     tag = f"lock{uuid.uuid4().hex[:6]}"
     org, h = _new_org(app_client, tag)
-    # the signer is both the caller and the Super Admin; give them a person record to aim at
+    # the signer is both the caller and the Super Admin; signup already gave them a person record
+    # linked to their login, which is the one to aim at
     me = app_client.get("/api/auth/me", headers=h).json()
-    pid = app_client.post("/api/people", headers=h, json={
-        "full_name": "The Owner", "email": f"{tag}@example.com",
-        "user_id": me["user_id"]}).json()["id"]
+    pid = next(p["id"] for p in app_client.get("/api/people", headers=h).json()
+               if p["user_id"] == me["user_id"])
 
     r = app_client.delete(f"/api/people/{pid}/login", headers=h)
     assert r.status_code == 400
