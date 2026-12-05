@@ -251,7 +251,7 @@ export default function Admin() {
         ))}
       </div>
 
-      <Webhooks />
+      {can("org", "view") && <Webhooks />}
     </>
   );
 }

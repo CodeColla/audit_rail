@@ -41,7 +41,10 @@ END $$;
 
 -- Work list: lower-cased emails, as people.email stores them (email_addr CHECK).
 -- Memberships with a usable login and no person linked in their own organisation:
-DROP TABLE IF EXISTS pg_temp._backfill_todo;
+-- (a guarded drop, not DROP TABLE IF EXISTS: that prints a harmless but alarming NOTICE on every run)
+DO $$ BEGIN
+    IF to_regclass('pg_temp._backfill_todo') IS NOT NULL THEN DROP TABLE pg_temp._backfill_todo; END IF;
+END $$;
 CREATE TEMP TABLE _backfill_todo AS
 SELECT m.tenant_id, m.user_id, m.created_at AS member_since, m.id AS member_id,
        lower(btrim(u.email)) AS email,

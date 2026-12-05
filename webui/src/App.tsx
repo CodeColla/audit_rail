@@ -31,6 +31,7 @@ import Tasks from "./pages/admin/Tasks";
 import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
+import { RequireCan } from "./components/RequireCan";
 
 export default function App() {
   const { user } = useAuth();
@@ -112,9 +113,9 @@ export default function App() {
         <Route path="/evidence" element={<Evidence />} />
         <Route path="/tasks" element={<Tasks />} />
         <Route path="/reports" element={<Reports />} />
-        <Route path="/roles" element={<Roles />} />
-        <Route path="/admin" element={<Admin />} />
-        <Route path="/admin/api-tokens" element={<ApiTokens />} />
+        <Route path="/roles" element={<RequireCan module="roles" what="Roles & permissions"><Roles /></RequireCan>} />
+        <Route path="/admin" element={<RequireCan module="users" what="Administration"><Admin /></RequireCan>} />
+        <Route path="/admin/api-tokens" element={<RequireCan module="org" what="API tokens"><ApiTokens /></RequireCan>} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />

@@ -173,6 +173,30 @@ def _resolve_api_token(raw: str, request: Request) -> Principal:
     )
 
 
+#: Endpoints a member may still call while their password must be changed: change it, see the
+#: flag (`/auth/me`), and sign out. Everything else is refused, so the UI gate in App.tsx is a
+#: convenience and not the only enforcement. Paths are as mounted (`/api` prefix).
+PASSWORD_CHANGE_ALLOWED_PATHS = frozenset({
+    "/api/auth/change-password", "/api/auth/me", "/api/auth/logout",
+})
+PASSWORD_CHANGE_HEADER = "X-Password-Change-Required"
+
+
+def _enforce_password_change(request: Request, user_id: str) -> None:
+    """403 every request but the few above while this login's password has expired or is a
+    temporary one set by an admin (backdated past the 30-day limit, see people.invite_person)."""
+    path = request.url.path.rstrip("/") or "/"
+    if path in PASSWORD_CHANGE_ALLOWED_PATHS:
+        return
+    from api.domain import passwords      # lazy: passwords imports this module
+    with engine.connect() as conn:
+        if not passwords.is_expired(conn, user_id):
+            return
+    raise HTTPException(
+        status.HTTP_403_FORBIDDEN, "Your password must be changed before you can continue.",
+        headers={PASSWORD_CHANGE_HEADER: "1"})
+
+
 def get_caller(
     request: Request,
     creds: HTTPAuthorizationCredentials | None = Depends(_bearer),
@@ -195,6 +219,8 @@ def get_caller(
     # A token with no `tid` (old guest tokens) leaves the scope empty, so every query fails closed.
     set_request_tenant(claims.get("tid"))
     kind = claims.get("kind", "member")
+    if kind == "member":
+        _enforce_password_change(request, row["id"])
     return Principal(
         user_id=row["id"],
         tenant_id=claims.get("tid"),

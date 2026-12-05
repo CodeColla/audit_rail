@@ -6,6 +6,9 @@ export type Org = { tenant_id: string; name: string; role: string };
 type User = {
   kind: "member" | "guest";
   role: string;
+  /** The role to DISPLAY ("Super Admin", "Admin", "Editor", "Viewer", custom). `role` is the
+   * membership's legacy value ("member" for most people) and is not what to show. */
+  role_label?: string;
   tenant_id: string | null;
   full_name: string;
   /** Present for members; `/auth/me` has always returned it. Needed to tell "this is my own
@@ -60,7 +63,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   function adoptToken(data: any) {
     localStorage.setItem("ar_token", data.access_token);
     persist({
-      kind: "member", user_id: data.user_id, role: data.role, tenant_id: data.tenant_id,
+      kind: "member", user_id: data.user_id, role: data.role, role_label: data.role_label || undefined,
+      tenant_id: data.tenant_id,
       full_name: data.full_name, organisations: data.organisations ?? [],
       permissions: data.permissions ?? [], is_super_admin: !!data.is_super_admin,
       must_change_password: !!data.must_change_password,
@@ -128,4 +132,10 @@ export function useCan() {
   const { user } = useAuth();
   const held = user?.permissions;
   return (module: string, action: string) => !!held?.includes(`${module}.${action}`);
+}
+
+/** The signed-in organisation's own name, from the membership list the login returned. */
+export function useOrgName(): string | null {
+  const { user } = useAuth();
+  return user?.organisations?.find((o) => o.tenant_id === user.tenant_id)?.name ?? null;
 }

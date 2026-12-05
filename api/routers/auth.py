@@ -100,6 +100,9 @@ class TokenOut(StrictModel):
     #: the token response had not, so the frontend had no way to know who it was.
     user_id: str
     role: str
+    #: The role to DISPLAY ("Super Admin", "Admin", "Editor", "Viewer" or a custom role). `role`
+    #: stays the membership's legacy value, which is what the JWT carries.
+    role_label: str = ""
     tenant_id: str
     full_name: str
     organisations: list[dict] = []
@@ -117,11 +120,12 @@ def _issue(principal: Principal) -> TokenOut:
         orgs = memberships(conn, principal.user_id)
         left = passwords.days_until_expiry(conn, principal.user_id)
         perms = permissions.permissions_for(conn, principal.user_id, principal.tenant_id)
+        label = permissions.role_label(conn, principal.user_id, principal.tenant_id)
         conn.execute(update(t("users")).where(t("users").c.id == principal.user_id)
                      .values(last_login_at=now_iso()))
     return TokenOut(
         access_token=token, user_id=principal.user_id,
-        role=principal.role, tenant_id=principal.tenant_id,
+        role=principal.role, role_label=label, tenant_id=principal.tenant_id,
         full_name=principal["full_name"],
         organisations=[{"tenant_id": o["tenant_id"], "name": o["tenant_name"],
                         "role": o["role"]} for o in orgs],
@@ -328,6 +332,7 @@ def me(user: Principal = Depends(get_caller)):
         with engine.connect() as conn:
             orgs = memberships(conn, user.user_id)
             left = passwords.days_until_expiry(conn, user.user_id)
+            out["role_label"] = permissions.role_label(conn, user.user_id, user.tenant_id)
         out["organisations"] = [{"tenant_id": o["tenant_id"], "name": o["tenant_name"],
                                  "role": o["role"]} for o in orgs]
         out["permissions"] = sorted(f"{m}.{a}" for m, a in permissions.load_permissions(user))

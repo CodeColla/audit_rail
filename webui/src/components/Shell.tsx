@@ -108,7 +108,8 @@ function OrgSwitcher() {
               className={cn("flex w-full items-center justify-between px-3 py-2 text-left text-label hover:bg-canvas",
                 o.tenant_id === user?.tenant_id && "font-semibold text-ink")}>
               <span className="truncate">{o.name}</span>
-              <span className="ml-2 shrink-0 text-micro capitalize text-txt3">{o.role}</span>
+              {o.tenant_id === user?.tenant_id && (
+                <span className="ml-2 shrink-0 text-micro capitalize text-txt3">{user?.role_label ?? o.role}</span>)}
             </button>
           ))}
         </div>
@@ -158,7 +159,7 @@ function AccountMenu() {
             <Avatar name={user?.full_name} size="md" />
             <div className="min-w-0">
               <div className="truncate text-sm font-semibold">{user?.full_name}</div>
-              <div className="truncate text-caption capitalize text-txt3">{user?.role}</div>
+              <div className="truncate text-caption capitalize text-txt3" data-testid="role-label">{user?.role_label ?? user?.role}</div>
             </div>
           </div>
           <Link to="/account/password" onClick={() => setOpen(false)} role="menuitem"

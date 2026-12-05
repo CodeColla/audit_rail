@@ -16,7 +16,7 @@ Written so a browser agent can follow them. Ports: UI `http://localhost:18250`, 
 ## TC-1 · API boots as the non-owner role
 1. Open a terminal in the repo root.
 2. Run `curl -s http://127.0.0.1:18251/` .
-   **Expected:** JSON `{"status":"ok","service":"Auditrail API","version":"0.1.0"}`.
+   **Expected:** JSON `{"status":"ok","service":"Auditrail API","version":"1.1.0"}`.
 3. Check the log of the API process. The log is append-only, so older failed starts (for example
    `connected as the table owner`) remain in it. Judge only the latest start: take the last
    `Waiting for application startup.` line and the `Application startup complete.` line that

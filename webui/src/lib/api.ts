@@ -11,6 +11,18 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (r) => r,
   (err) => {
+    // The API refuses everything but "change password" while the password must be changed.
+    // The session may predate the expiry, so flip the flag the app gates on and reload.
+    if (err?.response?.status === 403 && err.response.headers?.["x-password-change-required"]) {
+      const raw = localStorage.getItem("ar_user");
+      if (raw) {
+        const u = JSON.parse(raw);
+        if (!u.must_change_password) {
+          localStorage.setItem("ar_user", JSON.stringify({ ...u, must_change_password: true }));
+          location.reload();
+        }
+      }
+    }
     if (err?.response?.status === 401 && !location.pathname.startsWith("/login")) {
       // Clear BOTH — the session identity lives in ar_user, so leaving it behind
       // makes the app think it's still logged in and bounce /login -> / forever.

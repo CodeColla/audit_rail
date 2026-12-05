@@ -8,6 +8,7 @@ from sqlalchemy import text
 from api.core.config import settings
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
+from api.version import __version__
 from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
                          roles, signing, tasks, templates, api_tokens, webhooks)
@@ -169,7 +170,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="Auditrail API",
     description="Compliance & audit portal backend — powered by SR",
-    version="0.1.0",
+    version=__version__,
     lifespan=lifespan,
 )
 
@@ -182,6 +183,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Password-Change-Required"],
 )
 
 # Auth router stays open (login must be reachable). Everything else is
@@ -225,4 +227,4 @@ if os.environ.get("E2E_TEST_HOOKS") == "1":
 
 @app.get("/")
 def root():
-    return {"status": "ok", "service": "Auditrail API", "version": "0.1.0"}
+    return {"status": "ok", "service": "Auditrail API", "version": __version__}
