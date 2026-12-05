@@ -1,7 +1,8 @@
 -- #25 — row-level security: the app connects as a NON-OWNER role, `app_rw`.
 --
 -- Hand-applied; there is no migration tool. Idempotent: every statement can run twice.
--- Run it as the schema OWNER (or a superuser), against each live database that needs it:
+-- Run it as the schema OWNER (or a superuser), against each live database that needs it, AFTER
+-- the table-creating migrations (20, 26, 27, 30) so the new tables are covered:
 --
 --     psql "$OWNER_URL" -f db/migrations/25-row-level-security.sql
 --
@@ -59,5 +60,31 @@ CREATE OR REPLACE FUNCTION api_token_tenant(p_prefix text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT at.tenant_id FROM api_tokens at WHERE at.token_prefix = p_prefix $$;
 
+-- A new function is executable by PUBLIC by default. These four are SECURITY DEFINER and read
+-- RLS-protected tables, so only app_rw may call them (the owner always can).
+REVOKE EXECUTE ON FUNCTION auth_memberships(text), signing_token_tenant(text),
+                           invite_token_tenant(text), api_token_tenant(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION auth_memberships(text), signing_token_tenant(text),
                           invite_token_tenant(text), api_token_tenant(text) TO app_rw;
+
+-- Row-level security on EVERY table that has a tenant_id, including tables added after
+-- db/schema.sql was first loaded (email_deliveries, api_tokens, webhooks, ...). schema.sql does
+-- this for a fresh build; a long-lived database needs it here, or main.py's startup check
+-- refuses to start ("tenant tables have no row-level security"). ENABLE, never FORCE (see top).
+-- Idempotent. Run this file AFTER the migrations that create tables (20, 26, 27, 30).
+DO $$ DECLARE r record; BEGIN
+  FOR r IN
+    SELECT c.relname FROM pg_class c
+      JOIN pg_namespace n ON n.oid = c.relnamespace
+      JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' AND NOT a.attisdropped
+     WHERE n.nspname = 'public' AND c.relkind = 'r'
+  LOOP
+    EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY', r.relname);
+    IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public'
+                      AND tablename = r.relname AND policyname = 'tenant_isolation') THEN
+      EXECUTE format($f$CREATE POLICY tenant_isolation ON %I
+                        USING (tenant_id = current_tenant())
+                        WITH CHECK (tenant_id = current_tenant())$f$, r.relname);
+    END IF;
+  END LOOP;
+END $$;
