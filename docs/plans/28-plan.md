@@ -95,3 +95,38 @@ old branch is not pushed.
 2. Browser cases on 18580/18581. 3. Full pytest (rebuilds the DB from schema.sql — runs last-ish,
    then the DB is restored from the backup and migrated again so the dev stack shows real-shaped data).
 4. `npx tsc --noEmit`. 5. Commit, push, PR, Development link.
+
+## Final summary
+
+- **PR:** https://github.com/CodeColla/audit_rail/pull/50 (`28-questionnaire-answer-library` → `staging`, "Closes #28"). Not merged.
+- **What shipped:** the whole plan above. Re-ported by hand on top of staging 33f2832 instead of
+  rebasing `old-1.1-local-28` (never pushed). Migration `db/migrations/28-answer-library.sql`
+  (tables, RLS, grants, role backfill), new RBAC module `answer_library`, API router, workspace
+  suggest/apply/save, library page, webhook `answer_library.approved`.
+- **Tests:**
+  - pytest full suite: **681 passed, 1 skipped** (26 new in `tests/test_answer_library.py`).
+  - `npx tsc --noEmit`: clean.
+  - Playwright standalone `73-answer-library.standalone.spec.ts`: 15/15. Whole standalone project 20/20 (UI 18582 / API 18583).
+  - Browser pass on the dev stack (UI 18580 / API 18581): TC-01..TC-15 PASS; TC-16 (migration by hand) PASS. Details at the bottom of `docs/testcases/28.md`.
+  - Not run: the seeded `chromium` Playwright project (needs `audit_rail_e2e`).
+- **Bugs found and fixed while testing:** drawer showed stale text after Save + Apply in the same
+  second; stop-word-only rewordings labelled "Exact question match"; control chips wrapping.
+- **Database:** only `sr_auditrail_test_v120_28`. pytest rebuilt it; it was then restored from a
+  pre-#28 dump and upgraded with migration 28 again. It now holds the 1.1.0 data plus #28 and the
+  test organisations the browser runs signed up.
+- **Development link:** **NOT linked.** `closedByPullRequestsReferences` is empty and there is no
+  `CONNECTED_EVENT` ("Closes" does not auto-link for a non-default base). The branch is linked
+  (`linkedBranches`) and PR #50 appears only as a cross-reference. GitHub has no public API to
+  connect a PR to an issue, so **Sumit: please link PR #50 in the issue's Development sidebar.**
+- **Left for Sumit:**
+  1. Link PR #50 to #28 in the UI (above).
+  2. Open questions in the PR: custom roles not backfilled; Retired is terminal; only `approved`
+     emits a webhook; migration 28 goes after 43 in the future 1.2 deploy checklist.
+  3. Apply migration 28 by hand (as the owner) to dev, `audit_rail_e2e` and, separately, prod.
+  4. Two untracked files in this clone that I was not permitted to delete (never committed):
+     `webui/e2e/72-answer-library.spec.ts.old-1.1` (ported to `73-answer-library.standalone.spec.ts`)
+     and `webui/playwright.devstack.tmp.config.ts` (temporary config for the dev-stack browser pass).
+     Safe to delete.
+  5. Commit author is `Claude <noreply@anthropic.com>` (as on the old #28 branch). A per-commit
+     author as `sumit.t` was blocked by the permission system, and no git identity is configured
+     in this clone. The work went in as one commit instead of the planned four.
