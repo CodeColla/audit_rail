@@ -2186,6 +2186,8 @@ SELECT p.*,
   FROM people p;
 
 -- D-MOAT. 60 days matches api/util.evidence_status(soon_days=60) — keep them in step.
+-- `e.*` is expanded when the view is created: after adding a column to evidence, rebuild the
+-- view on live databases (db/migrations/48-evidence-freshness-view.sql; main.py checks it).
 CREATE VIEW v_evidence_freshness AS
 SELECT e.*,
        (e.valid_until::date - current_date) AS days_to_expiry,
