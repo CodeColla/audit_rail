@@ -13,6 +13,15 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+INSECURE_DEV_JWT_SECRET = "dev-only-insecure-secret-change-me"
+# Public placeholders shipped in this repo (the default, _docker/env/api.env.example and
+# .env.example). Anyone can read them, so api/main.py refuses to start with any of them.
+INSECURE_JWT_SECRETS = frozenset({
+    INSECURE_DEV_JWT_SECRET,
+    "CHANGE_ME",
+    "change-me-to-a-real-secret-at-least-32-bytes-long",
+})
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -39,7 +48,8 @@ class Settings(BaseSettings):
     cors_origins: List[str] = ["http://localhost:3002"]
 
     # ── Auth (M1) ───────────────────────────────────────────────────────────
-    jwt_secret: str = "dev-only-insecure-secret-change-me"
+    # Kept so tests and scripts can import settings without an env file; startup refuses it.
+    jwt_secret: str = INSECURE_DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_expiry_hours: int = 12
 
