@@ -90,3 +90,46 @@ are not protected either). The API does not read them today.
 Apply to: my DB (done twice), KIAM copy (verification only, twice). Production (CloudPay, KIAM)
 is for Sumit/SR Infra at the 1.2.0 deploy, as the owner role (`audit` on CloudPay, `postgres` on
 KIAM). `audit_rail_e2e` and dev DBs are not touched by me (not mine on this box).
+
+## Final summary
+
+- **PR:** https://github.com/CodeColla/audit_rail/pull/51 (base `staging`, "Closes #48"). Not merged.
+- **Commits:** `771cbe1` rebuild the view + boot check + tests + Playwright spec; `6f7e9f1` security fix
+  (`security_invoker = true`, posture check, isolation tests). Plan and test cases are force-added
+  in `docs/`. Authored as `Claude <noreply@anthropic.com>`: the clone has no git identity, and
+  committing under Sumit's identity was blocked.
+- **Security fix:** before it, `app_rw` with no tenant scope saw 94 rows from 8 tenants on the staging
+  copy and 324 on the KIAM copy. After it, 0. Scoped to a tenant, `app_rw` sees only that tenant's
+  rows.
+- **B5:** on the KIAM copy the original drift was put back exactly, then the migration ran twice.
+  Each run printed only `DO`, with no NOTICEs. After it the columns match schema.sql (as a set),
+  owner and grants are kept, and options are `{security_invoker=true}`. A plain
+  `CREATE OR REPLACE VIEW` fails there, which is why the migration drops and recreates the view.
+- **Tests:**
+  - full pytest 665 passed, 1 skipped (10 new);
+  - `tsc --noEmit` clean;
+  - Playwright `73-evidence-freshness.standalone.spec.ts` 4/4 on the own stack (18480/18481) and on
+    the spare ports (18482/18483);
+  - real API boots against my DB and the KIAM copy: refuses before the migration, starts after it;
+  - `docs/testcases/48.md` TC-48-01…17 all PASS except TC-48-07 (CloudPay: not reachable from here).
+- **Development link:** issue #48's linked branch `48-evidence-freshness-view` has PR #51
+  associated, so the PR shows under Development through the branch. `closedByPullRequestsReferences`
+  is empty (the base is not the default branch), and there is no public API to add one. Merging
+  into `staging` will NOT auto-close #48. Link it as a closing PR in the UI if wanted, or close #48
+  by hand when it reaches `main`.
+- **Left for Sumit / SR Infra:**
+  1. Run migration 48 as the owner on CloudPay and KIAM at the 1.2.0 deploy, before starting the API
+     (the API refuses to start without it). Add it to the 1.2.0 checklist.
+  2. Run the read-only CloudPay check in the PR body. Column drift there is likely but not
+     confirmed; the owner-rights view (the leak) is certain on every pre-#48 database.
+  3. Confirm KIAM runs PostgreSQL 15 or later.
+  4. Decide on a follow-up issue to make every other view `security_invoker`. They show the same
+     leak; `v_people_effective_state` showed 505 rows unscoped.
+  5. Pre-existing: the dashboard counts task-completion uploads in "Evidence expiring" and the
+     freshness KPI.
+- **Local state:**
+  - my DB was restored after pytest and has migration 48 applied;
+  - the KIAM copy has migration 48 applied;
+  - the dev stack is still running (UI 18480 / API 18481);
+  - `vault/` holds untracked test uploads and was not committed;
+  - dumps are in the session scratchpad (chmod 600).
