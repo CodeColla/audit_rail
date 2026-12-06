@@ -53,6 +53,11 @@ def _check_rls_posture() -> None:
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
             "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity"))]
+        owner_rights_views = [r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname = ANY(:v) "
+            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false)"),
+            {"v": [v for v, _fix in _INVOKER_VIEWS]})]
     who = f"{engine.url.username!r}"
     if role:
         raise RuntimeError(
@@ -69,6 +74,19 @@ def _check_rls_posture() -> None:
         raise RuntimeError(
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
             "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
+    if owner_rights_views:
+        fixes = "\n".join(f"  {v}: {fix}" for v, fix in _INVOKER_VIEWS if v in owner_rights_views)
+        raise RuntimeError(
+            "These views read their tables as the view owner, so row-level security does not "
+            "apply and every tenant's rows are visible through them: "
+            + ", ".join(owner_rights_views) + ".\n" + fixes)
+
+
+#: Views that must be `security_invoker` (issue #48). A plain view reads its tables as the
+#: view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+_INVOKER_VIEWS: list[tuple[str, str]] = [
+    ("v_evidence_freshness", "psql -f db/migrations/48-evidence-freshness-view.sql (as the owner)"),
+]
 
 
 #: Columns this codebase reads or writes that arrived AFTER a table first existed, and the

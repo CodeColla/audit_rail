@@ -63,6 +63,28 @@ So the migration drops and recreates the view.
 5. **CloudPay**: no CloudPay DB on this box; answer from the docs + read-only SQL for SR Infra.
 6. No UI change. Not in scope: `security_invoker` on views (see open questions).
 
+## Addendum (Sumit, same day): security fix in the same migration
+
+Found while testing: as `app_rw` with NO tenant scope, `SELECT … FROM v_evidence_freshness`
+returned 94 rows from 8 tenants on my DB (the `evidence` table itself returns 0). A plain view
+reads its tables as the view's owner, and the owner is exempt from RLS. Sumit's decision:
+
+- recreate the view `WITH (security_invoker = true)` in the same migration (and in
+  `db/schema.sql`), so it reads `evidence` as the caller and the `tenant_isolation` policy applies;
+- test: `app_rw` scoped to tenant A sees only A's rows, with no scope sees 0;
+- call it out as a security fix in the PR.
+
+Also done: the migration refuses on PostgreSQL < 15 (no `security_invoker` there; CloudPay is 16,
+KIAM's version is not in the docs), other view options are kept, and `_check_rls_posture()`
+refuses to start while `v_evidence_freshness` is not `security_invoker`. Full read/write testing
+on the KIAM copy is allowed now (no mail; no real names/emails in anything committed).
+
+Not done (out of scope, flagged in the PR): every other view in `db/schema.sql` has the same
+owner-rights behaviour; as `app_rw` with no scope on my DB: `v_people_effective_state` 505 rows,
+`v_work_queue` 4549, `v_document_expected_signers` 26, `v_document_coverage` 17,
+`v_document_missing_signature_rows` 2, `v_assessment_findings` 1 (the rest returned 0 here but
+are not protected either). The API does not read them today.
+
 ## Rollout
 
 Apply to: my DB (done twice), KIAM copy (verification only, twice). Production (CloudPay, KIAM)

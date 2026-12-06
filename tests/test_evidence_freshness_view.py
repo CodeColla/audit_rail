@@ -3,9 +3,13 @@
 The view selects `e.*`, which Postgres expands once, at CREATE VIEW. A database created before
 evidence.source_task_run_id existed kept the old column list. db/migrations/48 rebuilds the view;
 main.py refuses to start while any `*` view lacks a column of its base table.
+
+Security fix in the same migration: a plain view reads `evidence` as the view's owner, who is
+exempt from RLS, so app_rw saw every tenant's evidence through it. It is now security_invoker.
 """
 
 import re
+import uuid
 from pathlib import Path
 
 import pytest
@@ -18,6 +22,8 @@ REPO = Path(__file__).resolve().parent.parent
 MIG = REPO / "db" / "migrations" / "48-evidence-freshness-view.sql"
 SCHEMA = REPO / "db" / "schema.sql"
 COMPUTED = ["days_to_expiry", "is_expired", "is_expiring"]
+INVOKER = ["security_invoker=true"]
+NO_INVOKER = "WITH (security_invoker = true) "
 
 
 def _apply(conn) -> list[str]:
@@ -57,7 +63,7 @@ def _present(conn) -> set[tuple[str, str]]:
 
 
 def _view_body(sql: str, name: str) -> str:
-    m = re.search(rf"CREATE VIEW (?:public\.)?{name} AS(.*?);", sql, re.S)
+    m = re.search(rf"CREATE VIEW (?:public\.)?{name}\b(.*?);", sql, re.S)
     assert m, f"no CREATE VIEW {name} found"
     body = re.sub(r"--[^\n]*", "", m.group(1))
     return " ".join(body.split())
@@ -79,7 +85,7 @@ def test_every_star_view_in_schema_sql_is_checked_at_boot():
     from api.main import _STAR_VIEWS
     found = set()
     for stmt in split_sql(SCHEMA.read_text()):
-        m = re.match(r"\s*CREATE (?:OR REPLACE )?VIEW (\w+) AS", stmt, re.I)
+        m = re.match(r"\s*CREATE (?:OR REPLACE )?VIEW (\w+)\b", stmt, re.I)
         if not m:
             continue
         assert not re.search(r"SELECT\s+\*", stmt, re.I), f"{m.group(1)}: name the alias.* source"
@@ -112,10 +118,12 @@ def test_migration_repairs_the_kiam_drift_and_is_rerunnable(app_client):
             before = _state(c)
             c.execute(sqltext("DROP VIEW v_evidence_freshness"))
             c.execute(sqltext("ALTER TABLE evidence DROP COLUMN source_task_run_id"))
-            old_view = re.search(r"CREATE VIEW v_evidence_freshness AS.*?;", SCHEMA.read_text(),
-                                 re.S).group(0)
+            # The old view: a plain (owner-rights) view. An unrelated option must survive.
+            old_view = re.search(r"CREATE VIEW v_evidence_freshness .*?;", SCHEMA.read_text(),
+                                 re.S).group(0).replace(NO_INVOKER, "")
             c.execute(sqltext(old_view))
             c.execute(sqltext("GRANT SELECT, INSERT, UPDATE, DELETE ON v_evidence_freshness TO app_rw"))
+            c.execute(sqltext("ALTER VIEW v_evidence_freshness SET (security_barrier = true)"))
             c.execute(sqltext("ALTER TABLE evidence ADD COLUMN source_task_run_id text"))
             assert "source_task_run_id" not in _cols(c, "public.v_evidence_freshness")
             assert [(v, cols) for v, cols, _f in _lagging_star_views(_present(c))] == \
@@ -131,7 +139,9 @@ def test_migration_repairs_the_kiam_drift_and_is_rerunnable(app_client):
                 assert _cols(c, "public.v_evidence_freshness") == \
                     _cols(c, "public.evidence") + COMPUTED
                 assert _lagging_star_views(_present(c)) == []
-                assert _state(c) == before
+                owner, acl, options = _state(c)
+                assert (owner, acl) == before[:2]
+                assert sorted(options) == ["security_barrier=true", "security_invoker=true"]
         finally:
             tx.rollback()
 
@@ -169,3 +179,59 @@ def test_app_role_reads_the_view_after_the_migration(app_client):
     with engine.connect() as c:
         c.execute(sqltext("SELECT source_task_run_id, days_to_expiry FROM v_evidence_freshness "
                           "LIMIT 1")).all()
+
+
+def test_fresh_database_view_is_security_invoker(app_client):
+    from api.core.database import owner_engine
+    with owner_engine.connect() as c:
+        assert _state(c)[2] == INVOKER
+
+
+def _org_with_evidence(client, n: int) -> str:
+    from api.core.database import owner_engine
+    from tests.test_rbac import _signup
+    tid = _signup(client)[0]["tenant_id"]
+    with owner_engine.begin() as c:
+        for i in range(n):
+            c.execute(sqltext(
+                "INSERT INTO evidence (id, tenant_id, title, evidence_type, medium, external_url) "
+                "VALUES (:i, :t, :ti, 'report', 'LINK', 'https://example.com/proof')"),
+                {"i": str(uuid.uuid4()), "t": tid, "ti": f"iso-{i}"})
+    return tid
+
+
+def _visible(tenant_id):
+    """Tenant ids app_rw sees through the view, in `tenant_id`'s scope (None = no scope)."""
+    from api.core.database import engine, tenant_scope
+    with tenant_scope(tenant_id), engine.begin() as c:
+        return c.execute(sqltext("SELECT tenant_id FROM v_evidence_freshness")).scalars().all()
+
+
+def test_app_role_sees_only_its_own_tenant_through_the_view(app_client):
+    a, b = _org_with_evidence(app_client, 2), _org_with_evidence(app_client, 1)
+    assert _visible(a) == [a, a]
+    assert _visible(b) == [b]
+    assert _visible(None) == []
+
+
+def test_boot_check_refuses_an_owner_rights_view_until_migration_48_runs(app_client):
+    """Reproduces the leak on a committed database, then fixes it with the migration."""
+    from api.core.database import owner_engine
+    from api.main import _check_rls_posture
+    a, _b = _org_with_evidence(app_client, 1), _org_with_evidence(app_client, 1)
+    with owner_engine.begin() as c:
+        before = _state(c)
+        c.execute(sqltext("ALTER VIEW v_evidence_freshness RESET (security_invoker)"))
+    try:
+        assert len(set(_visible(None))) > 1            # the leak: every tenant, no scope at all
+        with pytest.raises(RuntimeError, match=r"(?s)row-level security does not apply.*"
+                                               r"v_evidence_freshness.*48-evidence-freshness-view"):
+            _check_rls_posture()
+    finally:
+        with owner_engine.begin() as c:
+            assert _apply(c) == []
+    with owner_engine.connect() as c:
+        assert _state(c) == before
+    _check_rls_posture()
+    assert _visible(None) == []
+    assert _visible(a) == [a]
