@@ -70,3 +70,38 @@ and the check moved from a helper argument to the constant set.
 - `npx tsc --noEmit` in `webui/`.
 - Playwright standalone project on the spare ports 18522/18523 against my DB.
 - Each TC in `docs/testcases/23.md` against my stack on 18520/18521, with results recorded.
+
+## Final summary
+
+- **PR:** https://github.com/CodeColla/audit_rail/pull/49 (`23-jwt-secret-enforcement` → `staging`,
+  body has "Closes #23"). Not merged.
+- **Commits:** 40b9e5e enforcement and pytest, 4d0eed5 docs, a0c1f6a standalone Playwright spec,
+  then the plan and test cases commit, and this summary.
+- **Tests:**
+  - Full pytest against `sr_auditrail_test_v120_23`: **668 passed, 1 skipped** (13 new in
+    `tests/test_jwt_secret.py`).
+  - `npx tsc --noEmit`: clean.
+  - Playwright `standalone` project on 18522/18523: **9 passed** (4 new in
+    `webui/e2e/23-jwt-secret.standalone.spec.ts`).
+  - Manual TCs in `docs/testcases/23.md` against my stack on 18520/18521: **13/13 PASS**. The
+    first run of TC-B6 and TC-B7 failed on test-side expectations; both were fixed and re-run, see
+    the results table.
+- **Development link:** the branch is linked to #23, but **PR #49 is not**.
+  `closedByPullRequestsReferences` is empty and #49 shows only as a cross-reference, because
+  "Closes" doesn't auto-link for a non-default base and gh/GraphQL has no mutation to link a PR.
+  **Sumit: link #49 in the issue's Development sidebar in the UI.**
+- **Left for Sumit:**
+  1. Approve or drop refusing `CHANGE_ME` and the `.env.example` sample (beyond the issue's
+     "default").
+  2. Whether to add a minimum-length rule (not done).
+  3. The full Playwright `chromium` project was not run. It needs `seed_e2e.py` to re-seed the
+     shared `sr_auditrail_e2e`, which the parallel 1.2.0 clones may be using. That's a
+     shared-state risk, not a permission limit.
+  4. Pre-existing: a bad guest link lands on `/login` instead of "invalid or expired" (axios 401
+     interceptor). A candidate for a small separate issue.
+  5. Before deploying: check that `JWT_SECRET` on dev, staging and rehearsal is not the default
+     or `CHANGE_ME`, or those APIs will stop starting.
+- No git identity is configured in this clone. Commits were authored per command as
+  `sumit.t`, matching the earlier #23 work. Nothing was written to git config.
+- My dev stack (API 18521, UI 18520) is still running for inspection. The dev login password is in
+  `/tmp/claude-1000/s/022139083808/scratchpad/login.pw` (chmod 600).
