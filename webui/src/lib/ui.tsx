@@ -42,7 +42,7 @@ export const STICKY_BELOW_HEADER = "sticky top-[57px]";
 const PILL: Record<string, string> = {
   ok: "text-ok bg-ok-bg", yes: "text-ok bg-ok-bg", valid: "text-ok bg-ok-bg",
   compliant: "text-ok bg-ok-bg", answered: "text-ok bg-ok-bg", validated: "text-ok bg-ok-bg",
-  active: "text-ok bg-ok-bg",
+  active: "text-ok bg-ok-bg", approved: "text-ok bg-ok-bg",
   warn: "text-warn bg-warn-bg", partial: "text-warn bg-warn-bg", expiring: "text-warn bg-warn-bg",
   due_soon: "text-warn bg-warn-bg", conditional: "text-warn bg-warn-bg", ask_pending: "text-warn bg-warn-bg",
   bad: "text-bad bg-bad-bg", no: "text-bad bg-bad-bg", expired: "text-bad bg-bad-bg",
@@ -51,6 +51,7 @@ const PILL: Record<string, string> = {
   applicable: "text-info bg-info-bg", auditor: "text-info bg-info-bg", medium: "text-warn bg-warn-bg",
   na: "text-na bg-na-bg", draft: "text-na bg-na-bg", open: "text-na bg-na-bg",
   not_applicable: "text-na bg-na-bg", pending: "text-na bg-na-bg", low: "text-na bg-na-bg",
+  retired: "text-na bg-na-bg",
 };
 
 export function Pill({ tone, children }: { tone?: string; children: ReactNode }) {

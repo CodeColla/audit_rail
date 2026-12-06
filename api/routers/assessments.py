@@ -512,7 +512,13 @@ def upsert_response(assessment_id: str, question_id: str, body: ResponseIn,
             rev_no = 1
         else:
             rid = cur["id"]
+            # #28: a library answer stays attributed to the library until a human actually
+            # changes it; re-saving it unchanged must not erase where it came from.
+            edited = (cur["response_value"], cur["comment"] or None,
+                      cur["na_justification"] or None) != (
+                body.response_value, body.comment or None, body.na_justification or None)
             conn.execute(update(resp).where(resp.c.id == rid).values(
+                answer_library_entry_id=None if edited else cur["answer_library_entry_id"],
                 response_value=body.response_value, comment=body.comment,
                 na_justification=body.na_justification, workflow_status="answered",
                 # A human editing the answer is no longer "the stock answer" — leaving
@@ -615,8 +621,27 @@ def response_detail(assessment_id: str, question_id: str,
             select(ast.c.id, ast.c.name, ast.c.asset_type)
             .join(ra, ra.c.asset_id == ast.c.id)
             .where(ra.c.response_id == rr["id"])).mappings()]
+    # #28: which library entry this answer was applied from. Members and tokens only — the
+    # library is internal working material, not something a guest auditor is shown.
+    library_entry = None
+    if rr and rr.get("answer_library_entry_id") and caller.kind in ("member", "machine"):
+        ale, ale_ev, u = t("answer_library_entries"), t("answer_library_evidence"), t("users")
+        ent = conn.execute(select(ale.c.id, ale.c.title, ale.c.status).where(
+            ale.c.id == rr["answer_library_entry_id"], ale.c.tenant_id == row["tenant_id"])
+        ).mappings().first()
+        if ent:
+            by = conn.execute(select(u.c.full_name, u.c.email).where(
+                u.c.id == rr["updated_by_user_id"])).mappings().first() \
+                if rr["updated_by_user_id"] else None
+            library_entry = {
+                **dict(ent),
+                "evidence_ids": list(conn.execute(select(ale_ev.c.evidence_id).where(
+                    ale_ev.c.entry_id == ent["id"])).scalars()),
+                "applied_by_name": (by["full_name"] or by["email"]) if by else None,
+                "applied_at": rr["updated_at"]}
     return {
         "question": {"id": ques["id"], "number": ques["number"], "text": ques["text"]},
+        "library_entry": library_entry,
         "mapped_control": {"id": best["cid"], "code": best["code"], "statement": best["statement"]} if best else None,
         "response": dict(rr) if rr else None,
         "revisions": revisions, "evidence": evidence, "inherited_evidence": inherited_evidence,

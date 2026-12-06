@@ -9,9 +9,10 @@ from api.core.config import settings
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
-from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
-                         library, lookups, notifications, org, people, policies, registers,
-                         roles, signing, tasks, templates, api_tokens, webhooks)
+from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
+                         evidence, frameworks, library, lookups, notifications, org, people,
+                         policies, registers, roles, signing, tasks, templates, api_tokens,
+                         webhooks)
 
 
 def _preflight() -> None:
@@ -106,6 +107,14 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
     ("webhook_endpoints", "signing_secret",
      "-- create the tables by hand: psql -f db/migrations/30-outbound-webhooks.sql"),
+    ("answer_library_entries", "question_norm",
+     "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("answer_library_controls", "entry_id",
+     "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("answer_library_evidence", "entry_id",
+     "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("responses", "answer_library_entry_id",
+     "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
 ]
 
 
@@ -198,6 +207,8 @@ app.include_router(org.router, prefix="/api")
 app.include_router(evidence.router, prefix="/api")
 app.include_router(policies.router, prefix="/api")
 app.include_router(assessments.router, prefix="/api")
+app.include_router(answer_library.router, prefix="/api")
+app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
