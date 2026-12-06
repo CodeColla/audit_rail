@@ -5,13 +5,30 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from api.core.config import settings
+from api.core.config import INSECURE_JWT_SECRETS, settings
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
 from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
                          library, lookups, notifications, org, people, policies, registers,
                          roles, signing, tasks, templates, api_tokens, webhooks)
+
+
+def _check_jwt_secret(secret: str) -> None:
+    """Refuse to start without a real JWT secret (issue #23).
+
+    Every session, guest-auditor and magic-link token is signed with it, so a known value lets
+    anyone mint a token for any user in any tenant. Never echo the value in the error.
+    """
+    value = (secret or "").strip()
+    if value and value not in INSECURE_JWT_SECRETS:
+        return
+    problem = "empty" if not value else "a public placeholder from this repo"
+    raise RuntimeError(
+        f"JWT_SECRET is {problem}, so the API will not start.\n"
+        "  Set a real secret in the API env file (.env locally, _docker/env/api.env in Docker):\n"
+        "    JWT_SECRET=$(openssl rand -hex 32)"
+    )
 
 
 def _preflight() -> None:
@@ -138,17 +155,13 @@ def _check_schema_drift() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
+    _check_jwt_secret(settings.jwt_secret)
     _preflight()
     reflect_schema()
     from api.core import mailer
     if not mailer.is_configured():
         logger.info("Outbound email is disabled (SMTP_HOST not set). Actions still succeed; "
                     "no reminder or approval mail is sent.")
-    if settings.jwt_secret == "dev-only-insecure-secret-change-me":
-        logger.warning(
-            "JWT_SECRET is the insecure dev default. "
-            "Set a real secret in .env before putting any real data here."
-        )
     scheduler = None
     if settings.scheduler_enabled:
         from apscheduler.schedulers.background import BackgroundScheduler
