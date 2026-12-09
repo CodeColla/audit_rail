@@ -126,6 +126,7 @@ git clone https://github.com/CodeColla/audit_rail.git
 cd audit_rail
 
 bash setup.sh      # venv + deps, starts Postgres, applies the schema, installs npm packages
+echo "JWT_SECRET=$(openssl rand -hex 32)" >> .env   # the API refuses to start without one
 bash start.sh      # API on :5007, UI on :3002
 ```
 
@@ -198,7 +199,9 @@ Four things that fail quietly if you skip them — all covered in `_docker/READM
 - **A volume for the file vault.** The compose file ships without one, so `/data/vault` lands
   in an anonymous volume and the next container recreate starts empty while the database rows
   survive. Uncomment a named volume or host path in `audit-rail-api.compose.yml`.
-- **`JWT_SECRET`.** The default is a public string in this repo and the app only warns.
+- **`JWT_SECRET`.** The API refuses to start while it is empty or still one of the public
+  placeholders in this repo (the default, `CHANGE_ME`), so set a real value before the first
+  start: `openssl rand -hex 32`.
 - **HTTPS.** `navigator.clipboard` is undefined outside a secure context, so the "copy
   attestation link" buttons silently do nothing on plain HTTP.
 
