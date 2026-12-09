@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut,
+  Flame, Database, Truck, Siren, KeyRound, LogOut, Library,
 } from "lucide-react";
 import { Avatar, OrgLogo } from "./Avatar";
 import { GlobalSearch } from "./GlobalSearch";
@@ -15,12 +15,13 @@ import { PoweredBy, Wordmark } from "./Brand";
 // P4-S3: grouped, because the five registers became separate menus and a flat list of
 // fourteen items is unreadable. Obligations is deliberately absent — hidden, not deleted.
 const NAV: { section: string; items: {
-  to: string; label: string; icon: any; module: string; end?: boolean }[] }[] = [
+  to: string; label: string; icon: any; module: string; end?: boolean; badge?: string }[] }[] = [
   { section: "", items: [
     { to: "/", label: "Dashboard", icon: LayoutGrid, end: true, module: "dashboard" },
   ]},
   { section: "Compliance", items: [
     { to: "/audits", label: "Audits", icon: ClipboardCheck, module: "audits" },
+    { to: "/answer-library", label: "Answer library", icon: Library, module: "answer_library", badge: "New" },
     { to: "/controls", label: "Controls", icon: Diamond, module: "controls" },
     { to: "/documents", label: "Documents", icon: FileText, module: "documents" },
     { to: "/evidence", label: "Evidence", icon: FolderCheck, module: "evidence" },
@@ -40,7 +41,7 @@ const NAV: { section: string; items: {
 ];
 
 const TITLES: Record<string, string> = {
-  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/controls": "Controls",
+  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
@@ -219,6 +220,9 @@ export function Shell({ children }: { children: ReactNode }) {
                   {isActive && <span className="absolute -left-4 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r bg-accent" />}
                   <n.icon size={17} strokeWidth={1.7} className={isActive ? "text-accent" : "opacity-70"} />
                   {n.label}
+                  {n.badge && (
+                    <span className="ml-auto rounded bg-accent px-1.5 py-px text-micro font-bold uppercase tracking-wide text-white">{n.badge}</span>
+                  )}
                 </>
               )}
             </NavLink>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Plus, FileText, Siren, Boxes } from "lucide-react";
+import { Plus, FileText, Siren, Boxes, Library } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, downloadFile, errText, get } from "../../lib/api";
@@ -8,6 +8,7 @@ import { AttachmentLink } from "../../components/AttachmentLink";
 import { uploadEvidence, UploadTooLarge } from "../../lib/evidence";
 import { ControlPicker } from "../../components/ControlPicker";
 import { Card, cn, Drawer, inputCls, Loading, Modal, Pill, Segment, Table, Td } from "../../lib/ui";
+import { fmtDay, LibrarySuggestion, VALUE_LABEL } from "../../lib/answerLibrary";
 
 type Detail = {
   id: string; title: string; bank_name: string; status: string; predicted_verdict: string;
@@ -23,7 +24,11 @@ type Row = {
 type RespDetail = {
   question: { id: string; number: string; text: string };
   mapped_control: { id: string; code: string; statement: string } | null;
-  response: { id: string; response_value: string; comment: string | null; na_justification: string | null; workflow_status: string } | null;
+  response: { id: string; response_value: string; comment: string | null; na_justification: string | null; workflow_status: string;
+    updated_at: string; answer_library_entry_id: string | null } | null;
+  // #28: set when the saved answer was applied from the answer library (members only).
+  library_entry: { id: string; title: string; status: string; evidence_ids: string[];
+    applied_by_name: string | null; applied_at: string } | null;
   evidence: { id: string; title: string; evidence_type: string }[];
   inherited_evidence: { id: string; title: string; evidence_type: string; valid_until: string | null }[];
   // P7-S1: Document / Incident / Asset, alongside Evidence — same "attach, optional,
@@ -191,7 +196,9 @@ function QuestionDrawer({ aid, qid, templateId, onClose }: { aid: string; qid: s
   useEffect(() => {
     if (data?.response) { setVal(data.response.response_value ?? ""); setComment(data.response.comment ?? ""); setJust(data.response.na_justification ?? ""); }
     setRemapping(false); setRemapNotice("");
-  }, [data?.question.id]); // reset when a different question loads
+    // Keyed on the newest revision, not updated_at: that has one-second resolution, so a Save
+    // followed by an Apply in the same second would leave the form showing the old answer.
+  }, [data?.question.id, data?.revisions?.[0]?.rev_no]); // reset on a new question, or when a save/apply lands
 
   const refresh = () => {
     qc.invalidateQueries({ queryKey: ["resp", aid, qid] });
@@ -263,9 +270,39 @@ function QuestionDrawer({ aid, qid, templateId, onClose }: { aid: string; qid: s
   });
   const evList = useQuery({ queryKey: ["evidence", ""], queryFn: () => get<Ev[]>("/evidence"), enabled: pickEv });
 
+  // #28 — answer library. Applying writes an audit answer from an entry, so it needs both
+  // audits.edit and answer_library.view; saving needs answer_library.edit. The API checks the same.
+  const canApply = can("audits", "edit") && can("answer_library", "view");
+  const canSaveToLibrary = can("audits", "view") && can("answer_library", "edit");
+  const suggestions = useQuery({
+    queryKey: ["library-suggest", data?.question.text],
+    queryFn: () => get<LibrarySuggestion[]>(`/answer-library/suggest?question=${encodeURIComponent(data!.question.text)}`),
+    enabled: !!data && canApply,
+  });
+  const [libNotice, setLibNotice] = useState("");
+  const [libErr, setLibErr] = useState("");
+  useEffect(() => { setLibNotice(""); setLibErr(""); }, [qid]);
+  const saveToLibrary = useMutation({
+    mutationFn: () => api.post(`/assessments/${aid}/responses/${qid}/save-to-library`),
+    onSuccess: () => {
+      setLibErr(""); setLibNotice("Saved to the answer library as a draft. Approve it there before it is suggested.");
+      qc.invalidateQueries({ queryKey: ["answer-library"] });
+    },
+    onError: (e) => { setLibNotice(""); setLibErr(errText(e, "Could not save this answer to the library.")); },
+  });
+  // Sumit, 6 Dec 2026: Apply overwrites the current answer with no confirmation prompt.
+  const applyLibrary = useMutation({
+    mutationFn: (entryId: string) => api.post(`/assessments/${aid}/responses/${qid}/apply-library`, { entry_id: entryId }),
+    onSuccess: () => { setLibErr(""); setLibNotice("Library answer applied to this question."); refresh(); },
+    onError: (e) => { setLibNotice(""); setLibErr(errText(e, "Could not apply that library answer.")); },
+  });
+
   if (!data) return <Drawer open onClose={onClose} title="Loading…"><div /></Drawer>;
   const naNoJust = val === "na" && !just.trim();
   const canEdit = can("audits", "edit");
+  const appliedId = data.response?.answer_library_entry_id;
+  const hits = (suggestions.data ?? []).filter((sg) => sg.id !== appliedId);
+  const libEvidence = new Set(data.library_entry?.evidence_ids ?? []);
 
   return (
     <Drawer open onClose={onClose} title={data.question.text} sub={
@@ -296,6 +333,34 @@ function QuestionDrawer({ aid, qid, templateId, onClose }: { aid: string; qid: s
         )}
       </Card>
 
+      {/* #28 — approved library answers for this wording; shown only when there are hits. */}
+      {canApply && hits.length > 0 && (
+        <Card>
+          <div className="eyebrow mb-2.5 flex items-center gap-2">Suggested answers
+            <span className="rounded bg-accent px-1.5 py-px text-micro font-bold tracking-wide text-white">NEW</span></div>
+          <ul className="flex flex-col gap-2" data-testid="library-suggestions">
+            {hits.map((sg) => (
+              <li key={sg.id} data-testid="library-suggestion" className="flex items-start gap-3 rounded-md border border-bd p-2.5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-label font-medium">{sg.title}</div>
+                  <div className="mt-0.5 text-caption text-txt2">
+                    <span className="font-semibold">{VALUE_LABEL[sg.response_value] ?? sg.response_value}</span>
+                    {sg.answer_text ? ` — ${sg.answer_text}` : ""}
+                  </div>
+                  <div className="mt-0.5 text-caption text-txt3">
+                    {sg.match === "exact" ? "Exact question match" : `Close match (${Math.round(sg.score * 100)}%)`}
+                    {sg.approved_at && ` · approved ${fmtDay(sg.approved_at)}`}
+                    {sg.evidence_count > 0 && ` · links ${sg.evidence_count} evidence file${sg.evidence_count === 1 ? "" : "s"}`}
+                  </div>
+                </div>
+                <button onClick={() => applyLibrary.mutate(sg.id)} disabled={applyLibrary.isPending}
+                  className="btn shrink-0 py-1 disabled:opacity-50">Apply</button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+
       {/* answer / edit — read-only for anyone without audits.edit */}
       <Card>
         <div className="eyebrow mb-2.5">Your answer</div>
@@ -313,6 +378,11 @@ function QuestionDrawer({ aid, qid, templateId, onClose }: { aid: string; qid: s
                 className="btn btn-primary disabled:opacity-50">{saveAnswer.isPending ? "Saving…" : "Save answer"}</button>
               {data.response && <Pill tone={data.response.workflow_status}>{data.response.workflow_status.replace(/_/g, " ")}</Pill>}
               {naNoJust && <span className="text-caption text-bad">N/A needs a justification</span>}
+              {canSaveToLibrary && data.response?.response_value && (
+                <button onClick={() => saveToLibrary.mutate()} disabled={saveToLibrary.isPending}
+                  className="ml-auto text-label font-medium text-accent disabled:opacity-50">
+                  {saveToLibrary.isPending ? "Saving…" : "Save to library"}</button>
+              )}
             </div>
           </>
         ) : (
@@ -324,6 +394,16 @@ function QuestionDrawer({ aid, qid, templateId, onClose }: { aid: string; qid: s
             {comment && <p className="text-sm text-txt2">{comment}</p>}
             {just && <p className="border-l-[3px] border-l-warn pl-2 text-label text-txt2">{just}</p>}
             <span className="text-caption text-txt3">Read-only — you don't have permission to answer audit points.</span>
+          </div>
+        )}
+        {libNotice && <div role="status" className="mt-2 rounded-md bg-[rgba(249,115,22,0.09)] px-2.5 py-1.5 text-caption text-txt2">{libNotice}</div>}
+        {libErr && <div role="alert" className="mt-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-caption text-bad">{libErr}</div>}
+        {data.library_entry && (
+          <div data-testid="library-provenance" className="mt-2 flex items-start gap-1.5 text-caption text-txt3">
+            <Library size={13} className="mt-0.5 shrink-0" />
+            <span>From library: <span className="font-semibold text-txt2">{data.library_entry.title}</span>
+              {data.library_entry.applied_by_name && ` · applied by ${data.library_entry.applied_by_name}`}
+              {` on ${fmtDay(data.library_entry.applied_at)}`}. Later edits to the library entry will not change this answer.</span>
           </div>
         )}
       </Card>
@@ -344,7 +424,7 @@ function QuestionDrawer({ aid, qid, templateId, onClose }: { aid: string; qid: s
           <div key={e.id} className="flex items-start gap-2 border-t border-bd py-2 first:border-t-0">
             <div className="min-w-0 flex-1">
               <AttachmentLink id={e.id} title={e.title} />
-              <div className="pl-8 text-caption text-txt3">{e.evidence_type}</div>
+              <div className="pl-8 text-caption text-txt3">{e.evidence_type}{libEvidence.has(e.id) && " · linked by library"}</div>
             </div>
             {canEdit && (
               <button onClick={() => unlinkEv.mutate(e.id)} className="shrink-0 text-caption text-bad hover:underline">remove</button>
