@@ -71,6 +71,11 @@ def _check_rls_posture() -> None:
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
             "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity"))]
+        owner_rights_views = [r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname = ANY(:v) "
+            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false)"),
+            {"v": [v for v, _fix in _INVOKER_VIEWS]})]
     who = f"{engine.url.username!r}"
     if role:
         raise RuntimeError(
@@ -87,6 +92,19 @@ def _check_rls_posture() -> None:
         raise RuntimeError(
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
             "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
+    if owner_rights_views:
+        fixes = "\n".join(f"  {v}: {fix}" for v, fix in _INVOKER_VIEWS if v in owner_rights_views)
+        raise RuntimeError(
+            "These views read their tables as the view owner, so row-level security does not "
+            "apply and every tenant's rows are visible through them: "
+            + ", ".join(owner_rights_views) + ".\n" + fixes)
+
+
+#: Views that must be `security_invoker` (issue #48). A plain view reads its tables as the
+#: view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+_INVOKER_VIEWS: list[tuple[str, str]] = [
+    ("v_evidence_freshness", "psql -f db/migrations/48-evidence-freshness-view.sql (as the owner)"),
+]
 
 
 #: Columns this codebase reads or writes that arrived AFTER a table first existed, and the
@@ -135,6 +153,31 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
 ]
 
 
+#: Views in db/schema.sql that select `alias.*` from a table, with the fix for each (issue #48).
+#: Postgres expands `*` once, when the view is created, so a column added to the table later
+#: never reaches the view unless the view is rebuilt. tests/test_evidence_freshness_view.py
+#: fails if a `*` view in db/schema.sql is missing here.
+_STAR_VIEWS: list[tuple[str, str, str]] = [
+    ("v_evidence_freshness", "evidence",
+     "psql -f db/migrations/48-evidence-freshness-view.sql"),
+    ("v_people_effective_state", "people",
+     "-- rebuild it: DROP VIEW, then its CREATE VIEW from db/schema.sql"),
+    ("v_assessment_findings", "findings",
+     "-- rebuild it: DROP VIEW, then its CREATE VIEW from db/schema.sql"),
+]
+
+
+def _lagging_star_views(present: set[tuple[str, str]]) -> list[tuple[str, list[str], str]]:
+    """`(view, base columns the view lacks, fix)` for each `*` view behind its table."""
+    out = []
+    for view, base, fix in _STAR_VIEWS:
+        missing = sorted(col for tbl, col in present
+                         if tbl == base and (view, col) not in present)
+        if missing and any(tbl == view for tbl, _c in present):
+            out.append((view, missing, fix))
+    return out
+
+
 def _check_schema_drift() -> None:
     """Refuse to start against a database older than the code, and say how to fix it."""
     with engine.connect() as conn:
@@ -159,6 +202,13 @@ def _check_schema_drift() -> None:
             f"Apply them (psql, or scripts/init_db.py --force to rebuild from scratch):\n"
             f"{lines}"
         )
+    lagging = _lagging_star_views(present)
+    if lagging:
+        lines = "\n".join(f"  {view} lacks {', '.join(cols)}. Fix: {fix}"
+                          for view, cols, fix in lagging)
+        raise RuntimeError(
+            "These views were created before columns were added to their tables, so they "
+            "do not show them (as the schema owner):\n" + lines)
 
 
 @asynccontextmanager

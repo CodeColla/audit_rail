@@ -2240,7 +2240,11 @@ SELECT p.*,
   FROM people p;
 
 -- D-MOAT. 60 days matches api/util.evidence_status(soon_days=60) — keep them in step.
-CREATE VIEW v_evidence_freshness AS
+-- `e.*` is expanded when the view is created: after adding a column to evidence, rebuild the
+-- view on live databases (db/migrations/48-evidence-freshness-view.sql; main.py checks it).
+-- security_invoker: a plain view reads `evidence` as its OWNER, who is exempt from RLS, so
+-- app_rw saw every tenant's rows through it (#48). Needs PostgreSQL 15+.
+CREATE VIEW v_evidence_freshness WITH (security_invoker = true) AS
 SELECT e.*,
        (e.valid_until::date - current_date) AS days_to_expiry,
        (e.state = 'FULFILLED' AND e.valid_until IS NOT NULL
