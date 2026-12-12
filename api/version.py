@@ -1,4 +1,4 @@
 """The release this build is. One place: the API reports it at `/`, and
 tests/test_version.py checks webui/package.json agrees. Bump both when cutting a release."""
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
