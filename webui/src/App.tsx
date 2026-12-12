@@ -23,6 +23,7 @@ import People from "./pages/people/People";
 import Documents from "./pages/documents/Documents";
 import DocumentDetail from "./pages/documents/DocumentDetail";
 import Audits from "./pages/audits/Audits";
+import AnswerLibrary from "./pages/audits/AnswerLibrary";
 import Import from "./pages/documents/Import";
 import Workspace from "./pages/audits/Workspace";
 import Evidence from "./pages/admin/Evidence";
@@ -79,6 +80,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<Dashboard />} />
         <Route path="/audits" element={<Audits />} />
+        <Route path="/answer-library" element={<RequireCan module="answer_library" what="the answer library"><AnswerLibrary /></RequireCan>} />
         <Route path="/audits/import" element={<Import />} />
         <Route path="/mappings" element={<Mappings />} />
         <Route path="/mappings/:id" element={<Mappings />} />

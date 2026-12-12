@@ -1466,6 +1466,55 @@ CREATE TABLE assessment_guests (
     FOREIGN KEY (assessment_id, tenant_id) REFERENCES assessments (id, tenant_id) ON DELETE CASCADE
 );
 
+-- #28 — questionnaire answer library: approved answers that can be applied to any audit
+-- question. Separate from a control's stock_response (which stays as it is): this keys on the
+-- question's wording and carries a paragraph, a source and evidence links.
+-- Mirrored in db/migrations/28-answer-library.sql. If you change one, change the other.
+CREATE TABLE answer_library_entries (
+    id                    text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id             text NOT NULL REFERENCES tenants(id),
+    title                 text NOT NULL,
+    question_text         text NOT NULL,
+    question_norm         text NOT NULL,          -- lower-cased, punctuation stripped, spaces collapsed
+    response_value        text NOT NULL CHECK (response_value IN ('yes', 'partial', 'no', 'na')),
+    answer_text           text,
+    na_justification      text,
+    status                text NOT NULL DEFAULT 'DRAFT'
+                              CHECK (status IN ('DRAFT', 'APPROVED', 'RETIRED')),
+    source_assessment_id  text,
+    source_question_id    text,
+    source_note           text,
+    approved_by_user_id   text REFERENCES users(id),
+    approved_at           iso_ts,
+    retired_at            iso_ts,
+    created_by_user_id    text REFERENCES users(id),
+    created_at            iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at            iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ale_na_needs_justification CHECK (response_value <> 'na' OR na_justification IS NOT NULL),
+    FOREIGN KEY (source_assessment_id, tenant_id) REFERENCES assessments (id, tenant_id)
+        ON DELETE SET NULL (source_assessment_id)
+);
+CREATE INDEX idx_ale_tenant_norm ON answer_library_entries (tenant_id, question_norm);
+
+CREATE TABLE answer_library_controls (
+    tenant_id  text NOT NULL REFERENCES tenants(id),
+    entry_id   text NOT NULL,
+    control_id text NOT NULL,
+    PRIMARY KEY (entry_id, control_id),
+    FOREIGN KEY (entry_id, tenant_id)   REFERENCES answer_library_entries (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (control_id, tenant_id) REFERENCES controls (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE answer_library_evidence (
+    tenant_id   text NOT NULL REFERENCES tenants(id),
+    entry_id    text NOT NULL,
+    evidence_id text NOT NULL,
+    PRIMARY KEY (entry_id, evidence_id),
+    FOREIGN KEY (entry_id, tenant_id)    REFERENCES answer_library_entries (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+
 CREATE TABLE responses (
     id                        text PRIMARY KEY DEFAULT gen_random_uuid()::text,
     tenant_id                 text NOT NULL REFERENCES tenants(id),
@@ -1481,6 +1530,8 @@ CREATE TABLE responses (
                                                            'non_compliant', 'not_applicable',
                                                            'clarification')),
     prefilled_from_control_id text,
+    -- #28: set when this answer was applied from an answer-library entry (NULL otherwise).
+    answer_library_entry_id   text,
     updated_by_user_id        text REFERENCES users(id),
     updated_at                iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (assessment_id, question_id),
@@ -1488,7 +1539,10 @@ CREATE TABLE responses (
     UNIQUE (id, assessment_id),                     -- lets finding links prove the response
     FOREIGN KEY (assessment_id, tenant_id)             REFERENCES assessments (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (question_id, tenant_id)               REFERENCES questions   (id, tenant_id),
-    FOREIGN KEY (prefilled_from_control_id, tenant_id) REFERENCES controls    (id, tenant_id)
+    FOREIGN KEY (prefilled_from_control_id, tenant_id) REFERENCES controls    (id, tenant_id),
+    CONSTRAINT responses_answer_library_entry_fk
+        FOREIGN KEY (answer_library_entry_id, tenant_id) REFERENCES answer_library_entries (id, tenant_id)
+        ON DELETE SET NULL (answer_library_entry_id)
 );
 
 -- Append-only answer history: what we told ICICI in 2025 vs 2026.
@@ -2186,7 +2240,11 @@ SELECT p.*,
   FROM people p;
 
 -- D-MOAT. 60 days matches api/util.evidence_status(soon_days=60) — keep them in step.
-CREATE VIEW v_evidence_freshness AS
+-- `e.*` is expanded when the view is created: after adding a column to evidence, rebuild the
+-- view on live databases (db/migrations/48-evidence-freshness-view.sql; main.py checks it).
+-- security_invoker: a plain view reads `evidence` as its OWNER, who is exempt from RLS, so
+-- app_rw saw every tenant's rows through it (#48). Needs PostgreSQL 15+.
+CREATE VIEW v_evidence_freshness WITH (security_invoker = true) AS
 SELECT e.*,
        (e.valid_until::date - current_date) AS days_to_expiry,
        (e.state = 'FULFILLED' AND e.valid_until IS NOT NULL

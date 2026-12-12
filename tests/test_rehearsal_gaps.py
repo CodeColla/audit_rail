@@ -157,7 +157,7 @@ def test_a_viewer_cannot_complete_pause_or_edit_a_task_on_the_server(app_client)
 
 def test_the_api_reports_one_version_and_the_ui_package_agrees(app_client):
     from api.version import __version__
-    assert __version__ == "1.1.0"
+    assert __version__ == "1.2.0"
     assert app_client.get("/").json()["version"] == __version__
     assert app_client.get("/openapi.json").json()["info"]["version"] == __version__
     pkg = json.loads((REPO / "webui" / "package.json").read_text())

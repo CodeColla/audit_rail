@@ -188,8 +188,12 @@ goes in, and back it up.
 app. It must be `["https://ar.iam-kiam.com"]`. (With one origin, CORS is never used — but the
 value still has to parse.)
 
-**`JWT_SECRET` must be set.** The default is a public string in the repo and the app only prints
-a warning before starting. Anyone with it can mint a token for any user in any tenant.
+**`JWT_SECRET` must be set.** The default and the `CHANGE_ME` in `env/api.env.example` are public
+strings, and anyone who has one can mint a token for any user in any tenant. The API refuses to
+start while `JWT_SECRET` is empty or one of them: the log says `JWT_SECRET is ... so the API will
+not start`, and the container exits (code 3) without ever accepting a connection on 5007. With
+`WEB_CONCURRENCY` above 1, uvicorn's supervisor restarts each refusing worker instead of exiting,
+so the container stays up, unhealthy, repeating that line. It still never serves a request.
 
 **One scheduler.** `SCHEDULER_ENABLED` starts an in-process job runner with no shared lock that
 *creates* task rows. Exactly one container may have it true, and keep `WEB_CONCURRENCY=1` while

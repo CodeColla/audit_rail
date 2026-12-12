@@ -5,13 +5,31 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from api.core.config import settings
+from api.core.config import INSECURE_JWT_SECRETS, settings
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
-from api.routers import (activity, assessments, auth, dashboard, documents, evidence, frameworks,
-                         library, lookups, notifications, org, people, policies, registers,
-                         roles, signing, tasks, templates, api_tokens, webhooks)
+from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
+                         evidence, frameworks, library, lookups, notifications, org, people,
+                         policies, registers, roles, signing, tasks, templates, api_tokens,
+                         webhooks)
+
+
+def _check_jwt_secret(secret: str) -> None:
+    """Refuse to start without a real JWT secret (issue #23).
+
+    Every session, guest-auditor and magic-link token is signed with it, so a known value lets
+    anyone mint a token for any user in any tenant. Never echo the value in the error.
+    """
+    value = (secret or "").strip()
+    if value and value not in INSECURE_JWT_SECRETS:
+        return
+    problem = "empty" if not value else "a public placeholder from this repo"
+    raise RuntimeError(
+        f"JWT_SECRET is {problem}, so the API will not start.\n"
+        "  Set a real secret in the API env file (.env locally, _docker/env/api.env in Docker):\n"
+        "    JWT_SECRET=$(openssl rand -hex 32)"
+    )
 
 
 def _preflight() -> None:
@@ -53,6 +71,11 @@ def _check_rls_posture() -> None:
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "JOIN pg_attribute a ON a.attrelid = c.oid AND a.attname = 'tenant_id' "
             "WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity"))]
+        owner_rights_views = [r[0] for r in conn.execute(text(
+            "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
+            "WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname = ANY(:v) "
+            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false)"),
+            {"v": [v for v, _fix in _INVOKER_VIEWS]})]
     who = f"{engine.url.username!r}"
     if role:
         raise RuntimeError(
@@ -69,6 +92,19 @@ def _check_rls_posture() -> None:
         raise RuntimeError(
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
             "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
+    if owner_rights_views:
+        fixes = "\n".join(f"  {v}: {fix}" for v, fix in _INVOKER_VIEWS if v in owner_rights_views)
+        raise RuntimeError(
+            "These views read their tables as the view owner, so row-level security does not "
+            "apply and every tenant's rows are visible through them: "
+            + ", ".join(owner_rights_views) + ".\n" + fixes)
+
+
+#: Views that must be `security_invoker` (issue #48). A plain view reads its tables as the
+#: view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+_INVOKER_VIEWS: list[tuple[str, str]] = [
+    ("v_evidence_freshness", "psql -f db/migrations/48-evidence-freshness-view.sql (as the owner)"),
+]
 
 
 #: Columns this codebase reads or writes that arrived AFTER a table first existed, and the
@@ -106,7 +142,40 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/27-api-tokens.sql"),
     ("webhook_endpoints", "signing_secret",
      "-- create the tables by hand: psql -f db/migrations/30-outbound-webhooks.sql"),
+    ("answer_library_entries", "question_norm",
+     "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("answer_library_controls", "entry_id",
+     "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("answer_library_evidence", "entry_id",
+     "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("responses", "answer_library_entry_id",
+     "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
 ]
+
+
+#: Views in db/schema.sql that select `alias.*` from a table, with the fix for each (issue #48).
+#: Postgres expands `*` once, when the view is created, so a column added to the table later
+#: never reaches the view unless the view is rebuilt. tests/test_evidence_freshness_view.py
+#: fails if a `*` view in db/schema.sql is missing here.
+_STAR_VIEWS: list[tuple[str, str, str]] = [
+    ("v_evidence_freshness", "evidence",
+     "psql -f db/migrations/48-evidence-freshness-view.sql"),
+    ("v_people_effective_state", "people",
+     "-- rebuild it: DROP VIEW, then its CREATE VIEW from db/schema.sql"),
+    ("v_assessment_findings", "findings",
+     "-- rebuild it: DROP VIEW, then its CREATE VIEW from db/schema.sql"),
+]
+
+
+def _lagging_star_views(present: set[tuple[str, str]]) -> list[tuple[str, list[str], str]]:
+    """`(view, base columns the view lacks, fix)` for each `*` view behind its table."""
+    out = []
+    for view, base, fix in _STAR_VIEWS:
+        missing = sorted(col for tbl, col in present
+                         if tbl == base and (view, col) not in present)
+        if missing and any(tbl == view for tbl, _c in present):
+            out.append((view, missing, fix))
+    return out
 
 
 def _check_schema_drift() -> None:
@@ -133,22 +202,25 @@ def _check_schema_drift() -> None:
             f"Apply them (psql, or scripts/init_db.py --force to rebuild from scratch):\n"
             f"{lines}"
         )
+    lagging = _lagging_star_views(present)
+    if lagging:
+        lines = "\n".join(f"  {view} lacks {', '.join(cols)}. Fix: {fix}"
+                          for view, cols, fix in lagging)
+        raise RuntimeError(
+            "These views were created before columns were added to their tables, so they "
+            "do not show them (as the schema owner):\n" + lines)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
+    _check_jwt_secret(settings.jwt_secret)
     _preflight()
     reflect_schema()
     from api.core import mailer
     if not mailer.is_configured():
         logger.info("Outbound email is disabled (SMTP_HOST not set). Actions still succeed; "
                     "no reminder or approval mail is sent.")
-    if settings.jwt_secret == "dev-only-insecure-secret-change-me":
-        logger.warning(
-            "JWT_SECRET is the insecure dev default. "
-            "Set a real secret in .env before putting any real data here."
-        )
     scheduler = None
     if settings.scheduler_enabled:
         from apscheduler.schedulers.background import BackgroundScheduler
@@ -198,6 +270,8 @@ app.include_router(org.router, prefix="/api")
 app.include_router(evidence.router, prefix="/api")
 app.include_router(policies.router, prefix="/api")
 app.include_router(assessments.router, prefix="/api")
+app.include_router(answer_library.router, prefix="/api")
+app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")

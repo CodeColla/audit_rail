@@ -39,6 +39,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     "roles":         CRUD,                      # the RBAC screen itself
     "org":           (VIEW, EDIT, ADD),         # organisation settings; ADD = create another
     "audits":        CRUD,
+    # #28: approved questionnaire answers. EDIT covers create, edit, approve and retire (anyone
+    # who may edit may approve, their own entries included); entries are retired, not deleted.
+    "answer_library": (VIEW, EDIT),
     "controls":      CRUD,
     "evidence":      CRUD,
     "documents":     CRUD + (APPROVE, PUBLISH),
@@ -56,6 +59,7 @@ MODULES: dict[str, tuple[str, ...]] = {
 MODULE_LABELS = {
     "dashboard": "Dashboard", "people": "People", "users": "Users & logins",
     "roles": "Roles & permissions", "org": "Organisation", "audits": "Audits",
+    "answer_library": "Answer library",
     "controls": "Controls", "evidence": "Evidence", "documents": "Documents",
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
     "third_parties": "Third parties", "incidents": "Incidents",
