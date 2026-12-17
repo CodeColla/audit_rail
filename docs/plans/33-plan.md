@@ -113,3 +113,25 @@ Run `33-trust-center.sql` as the schema owner, after 55 (recommended order: 55, 
 ## Merge order
 
 After #55 (defence in depth for the public routes). Shares `api/core/permissions.py`, `api/main.py`, `Shell.tsx`, `App.tsx`, `db/schema.sql`, `api/core/webhooks.py` with #29/#31/#32: expect small textual conflicts there.
+
+## Final summary
+
+- **PR**: https://github.com/CodeColla/audit_rail/pull/58 (`33-public-trust-page` → `staging`, "Closes #33"). Not merged.
+- **Development link**: **PR not linked as closing.** GraphQL `closedByPullRequestsReferences` for #33 is empty and PR #58's `closingIssuesReferences` is empty: GitHub only honours closing keywords on PRs into the default branch (`main`), and this PR targets `staging`. The branch *is* linked: `linkedBranches` on #33 lists `33-public-trust-page`. Merging into staging will not close #33; it closes when staging → main carries the keyword, or by hand.
+- **Tests**:
+  - pytest full suite: 738 passed, 1 skipped (34 new in `tests/test_trust_center.py`).
+  - `npx tsc --noEmit`: clean.
+  - Playwright `74-trust-page.standalone.spec.ts`: 20/20 on the dev stack (18700/18701) and in the standalone project (18702/18703). Standalone project total: 48/48.
+  - Full Playwright: the `chromium` project's 282 tests did not run. Its `auth.setup.ts` needs the seeded e2e user, `seed_e2e.py` refuses databases without "e2e" in the name, and hooks are off. This is environmental, not caused by #33.
+- **Per role (browser)**: Super Admin, Admin, Editor, Viewer and Anonymous all pass (details in `docs/testcases/33.md`).
+- **Migration**: `33-trust-center.sql` ran three times on `sr_auditrail_test_v130_33` and on the KIAM 1.2.0 copy (no change after the first run) and is refused as `app_rw`. The API boots on KIAM after it. Migration 25 is untouched.
+- **Merge order**: after #57 (#55). A trial merge with #57 is clean (shared `.gitignore` line, `api/main.py`, `db/schema.sql`). Migration run order: 55, 29, 31, 33, 32.
+- **Release owner's mid-sprint instructions**: migration 25 reverted, every DB change moved into 33 + `schema.sql`; `/vault/` added to `.gitignore` as in #57.
+- **Left for Sumit**: the open questions in the PR. They cover:
+  - per-process rate limits
+  - silent rejections
+  - the "Ready" bar for certifications
+  - NDA link lifetime and revocation behaviour
+  - date-based expiry (end of day UTC)
+
+  Also run `bash e2e.sh` on the usual e2e stack before release, and decide how #33 gets closed, since the PR targets staging.
