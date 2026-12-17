@@ -3,8 +3,10 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut, Library,
+  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap,
 } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { get } from "../lib/api";
 import { Avatar, OrgLogo } from "./Avatar";
 import { GlobalSearch } from "./GlobalSearch";
 import { useAuth, useCan } from "../lib/auth";
@@ -36,12 +38,14 @@ const NAV: { section: string; items: {
   ]},
   { section: "Organisation", items: [
     { to: "/people", label: "People", icon: Users, module: "people" },
+    // #31: also shown without training.view to anyone linked to a person, for My training.
+    { to: "/training", label: "Training", icon: GraduationCap, module: "training", badge: "New" },
     { to: "/reports", label: "Reports", icon: BarChart3, module: "reports" },
   ]},
 ];
 
 const TITLES: Record<string, string> = {
-  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls",
+  "/": "Dashboard", "/people": "People", "/training": "Training", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
@@ -181,6 +185,14 @@ export function Shell({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const can = useCan();
   const loc = useLocation();
+  // Only asked when the role lacks training.view: then the menu entry exists for My training,
+  // and only for someone whose login is linked to a person who can be assigned training.
+  const trainingMe = useQuery({
+    queryKey: ["training", "me"], queryFn: () => get<{ person: unknown }>("/training/me"),
+    enabled: !!user && !can("training", "view"), staleTime: 60_000,
+  });
+  const visible = (module: string) =>
+    can(module, "view") || (module === "training" && !!trainingMe.data?.person);
   const title = titleFor(loc.pathname);
   const orgName = user?.organisations?.find((o) => o.tenant_id === user?.tenant_id)?.name
     ?? "Your organisation";
@@ -201,7 +213,7 @@ export function Shell({ children }: { children: ReactNode }) {
         <div className="shrink-0"><OrgSwitcher /></div>
         <nav className="-mr-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pr-2">
           {NAV.map((group) => {
-            const items = group.items.filter((n) => can(n.module, "view"));
+            const items = group.items.filter((n) => visible(n.module));
             if (!items.length) return null;
             return (
               <div key={group.section || "top"} className="flex flex-col gap-0.5">

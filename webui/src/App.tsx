@@ -20,6 +20,7 @@ import ThirdParties from "./pages/registers/ThirdParties";
 import Incidents from "./pages/registers/Incidents";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
+import Training from "./pages/people/Training";
 import Documents from "./pages/documents/Documents";
 import DocumentDetail from "./pages/documents/DocumentDetail";
 import Audits from "./pages/audits/Audits";
@@ -86,6 +87,7 @@ export default function App() {
         <Route path="/mappings/:id" element={<Mappings />} />
         <Route path="/audits/:id" element={<Workspace />} />
         <Route path="/people" element={<People />} />
+        <Route path="/training" element={<Training />} />
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />
