@@ -62,7 +62,7 @@ type Detail = {
   id: string; title: string; document_type: string; classification: string;
   owner: { id: string; full_name: string } | null; review_status: string; next_review_at: string | null;
   current_published_version_id: string | null; review_cadence_months: number | null;
-  status: string;
+  status: string; trust_visibility: "NONE" | "PRIVATE" | "PUBLIC";
   versions: Version[]; open_version: Version | null; approval: Approval | null;
 };
 type Person = { id: string; full_name: string; department: string | null; effective_state: string };
@@ -585,14 +585,22 @@ function DetailsEditForm({ doc, onDone }: { doc: Detail; onDone: () => void }) {
     owner_person_id: doc.owner?.id ?? "",
     review_cadence_months: doc.review_cadence_months ? String(doc.review_cadence_months) : "",
     next_review_at: doc.next_review_at?.slice(0, 10) ?? "",
+    trust_visibility: doc.trust_visibility ?? "NONE",
   });
   const [err, setErr] = useState("");
+  const can = useCan();
   const set = (k: string) => (v: string) => setF({ ...f, [k]: v });
   const save = useMutation({
-    mutationFn: () => api.patch(`/documents/${doc.id}`, {
-      ...f, review_cadence_months: f.review_cadence_months ? +f.review_cadence_months : null,
-      next_review_at: f.next_review_at || null,
-    }),
+    mutationFn: () => {
+      // #33: sent only when changed — PUBLIC needs documents.publish, and an untouched PUBLIC
+      // value must not stop someone without it from saving the other details.
+      const { trust_visibility, ...rest } = f;
+      return api.patch(`/documents/${doc.id}`, {
+        ...rest, review_cadence_months: f.review_cadence_months ? +f.review_cadence_months : null,
+        next_review_at: f.next_review_at || null,
+        ...(trust_visibility !== (doc.trust_visibility ?? "NONE") ? { trust_visibility } : {}),
+      });
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["document", doc.id] });
       qc.invalidateQueries({ queryKey: ["documents"] });
@@ -626,6 +634,15 @@ function DetailsEditForm({ doc, onDone }: { doc: Detail; onDone: () => void }) {
       <label className="text-label font-medium">Next review
         <input type="date" value={f.next_review_at}
           onChange={(e) => set("next_review_at")(e.target.value)} className={inputCls + " mt-1"} /></label>
+      <label className="text-label font-medium">Trust page
+        <select aria-label="Trust page visibility" value={f.trust_visibility}
+          onChange={(e) => set("trust_visibility")(e.target.value)} className={inputCls + " mt-1"}>
+          <option value="NONE">Not shown</option>
+          <option value="PRIVATE">Private (on request)</option>
+          <option value="PUBLIC" disabled={!can("documents", "publish") && doc.trust_visibility !== "PUBLIC"}>Public</option>
+        </select>
+        <span className="mt-1 block text-caption font-normal text-txt3">
+          Only the published version is ever shown on the public trust page.</span></label>
       {err && <div className="rounded-md bg-bad-bg px-2.5 py-1.5 text-caption text-bad">{err}</div>}
       <div className="flex gap-2">
         <button disabled={!f.owner_person_id || save.isPending}
@@ -868,7 +885,9 @@ function ComplianceRail({ doc, onClose, onDiff }:
                   ["Classification", doc.classification.toLowerCase()],
                   ["Owner", doc.owner?.full_name],
                   ["Review every", doc.review_cadence_months ? `${doc.review_cadence_months} mo` : "—"],
-                  ["Next review", doc.next_review_at?.slice(0, 10)]].map(([k, v]) => (
+                  ["Next review", doc.next_review_at?.slice(0, 10)],
+                  ["Trust page", ({ NONE: "not shown", PRIVATE: "private (on request)", PUBLIC: "public" } as Record<string, string>)[doc.trust_visibility ?? "NONE"]],
+                ].map(([k, v]) => (
                   <div key={k as string} className="flex justify-between gap-3 py-1.5 text-label">
                     <span className="shrink-0 text-txt3">{k}</span>
                     <span className="truncate font-medium capitalize">{(v as string) || "—"}</span>

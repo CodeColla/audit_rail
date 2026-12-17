@@ -32,6 +32,9 @@ import Tasks from "./pages/admin/Tasks";
 import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
+import TrustSettings from "./pages/admin/TrustSettings";
+import TrustPage from "./pages/trust/TrustPage";
+import TrustAccess from "./pages/trust/TrustAccess";
 import { RequireCan } from "./components/RequireCan";
 
 export default function App() {
@@ -43,6 +46,17 @@ export default function App() {
     return (
       <Routes>
         <Route path="/sign/:token" element={<Sign />} />
+      </Routes>
+    );
+  // #33: the public trust page and a granted visitor's access link. Public and standalone in
+  // every auth state, like /sign/ — a signed-in member previewing their own page must see what
+  // a visitor sees, not be routed into the app.
+  if (window.location.pathname.startsWith("/trust/"))
+    return (
+      <Routes>
+        <Route path="/trust/:slug" element={<TrustPage />} />
+        <Route path="/trust/:slug/access/:token" element={<TrustAccess />} />
+        <Route path="*" element={<TrustPage />} />
       </Routes>
     );
   // The auditor invite link must work in ANY auth state. It used to be routed only in the
@@ -118,6 +132,7 @@ export default function App() {
         <Route path="/roles" element={<RequireCan module="roles" what="Roles & permissions"><Roles /></RequireCan>} />
         <Route path="/admin" element={<RequireCan module="users" what="Administration"><Admin /></RequireCan>} />
         <Route path="/admin/api-tokens" element={<RequireCan module="org" what="API tokens"><ApiTokens /></RequireCan>} />
+        <Route path="/admin/trust" element={<RequireCan module="trust_center" what="the trust page"><TrustSettings /></RequireCan>} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />
