@@ -971,6 +971,9 @@ def test_public_routes_answer_404_without_a_usable_trust_link_secret(app_client,
                                         json={}).json()["access_path"])
     unknown = app_client.get("/api/trust/no-such-page-here")
 
+    # Whatever the run configured (conftest default, the environment or api/.env): put back
+    # exactly that, not a hard-coded value, or every ref computed above would change.
+    original = settings.trust_link_secret
     monkeypatch.setattr(settings, "trust_link_secret", "")
     page = app_client.get(f"/api/trust/{o.slug}")
     assert page.status_code == 404 and page.json() == unknown.json()
@@ -982,7 +985,7 @@ def test_public_routes_answer_404_without_a_usable_trust_link_secret(app_client,
     with pytest.raises(RuntimeError):
         trust_center.doc_ref(o.tid, pub)
     # Restored: the same links work again, nothing was lost.
-    monkeypatch.setattr(settings, "trust_link_secret", "test-trust-link-secret-not-for-production-0001")
+    monkeypatch.setattr(settings, "trust_link_secret", original)
     assert app_client.get(f"/api/trust/{o.slug}/documents/{pub_ref}/download").status_code == 200
     assert app_client.get(f"/api/trust/access/{token}").status_code == 200
 
