@@ -906,6 +906,48 @@ def test_client_ip_rules():
     assert client_ip(_fake_request(("203.0.113.9", 5000), "1.2.3.4"), "*") == "203.0.113.9"
 
 
+def _nda_sign_link(app_client, email):
+    """An organisation with an NDA and a PRIVATE document, and a live NDA signing token."""
+    o = Org(app_client)
+    o.doc("SOC 2 summary", "PRIVATE")
+    o.settings(nda_document_id=o.doc("Mutual NDA"))
+    req = o.ask("SOC 2 summary", email=email)
+    link = app_client.post(f"/api/org/trust/requests/{req['id']}/nda-link", headers=o.h)
+    assert link.status_code == 200, link.text
+    return req, _token_from(link.json()["sign_path"])
+
+
+def _nda_signer_ip(request_id):
+    with _owner().connect() as c:
+        ip = c.execute(sqltext(
+            "SELECT es.signer_ip FROM trust_center_document_access a "
+            "JOIN electronic_signatures es ON es.id = a.nda_signature_id WHERE a.id = :i"),
+            {"i": request_id}).scalar()
+    return None if ip is None else str(ip)
+
+
+def test_nda_signature_ignores_a_spoofed_forwarded_for_from_an_untrusted_peer(app_client, monkeypatch):
+    from api.core.config import settings
+    monkeypatch.setattr(settings, "forwarded_allow_ips", "127.0.0.1")
+    req, raw = _nda_sign_link(app_client, "ip-untrusted@bank.example")
+    signer = _peer_client(("203.0.113.50", 52000))
+    r = signer.post(f"/api/sign/{raw}", headers={"X-Forwarded-For": "198.51.100.9"},
+                    json={"signer_name": "Sam Patel", "agree": True})
+    assert r.status_code == 200, r.text
+    assert _nda_signer_ip(req["id"]) == "203.0.113.50"
+
+
+def test_nda_signature_through_a_trusted_proxy_records_the_real_client_hop(app_client, monkeypatch):
+    from api.core.config import settings
+    monkeypatch.setattr(settings, "forwarded_allow_ips", "10.0.0.0/24")
+    req, raw = _nda_sign_link(app_client, "ip-proxied@bank.example")
+    nginx = _peer_client(("10.0.0.5", 40000))
+    r = nginx.post(f"/api/sign/{raw}", headers={"X-Forwarded-For": "6.6.6.6, 198.51.100.20, 10.0.0.9"},
+                   json={"signer_name": "Sam Patel", "agree": True})
+    assert r.status_code == 200, r.text
+    assert _nda_signer_ip(req["id"]) == "198.51.100.20"
+
+
 def test_forwarded_allow_ips_defaults_to_loopback_and_deploy_files_never_trust_everyone():
     from api.core.config import Settings
     root = Path(__file__).resolve().parent.parent

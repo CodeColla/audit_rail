@@ -184,13 +184,19 @@ def test_only_the_hash_is_stored(app_client):
 
 # ---------------------------------------------------------------- DoD #3 (evidence chain)
 
-def test_signature_captures_the_evidence_chain(app_client):
-    """DoD #3: consent_text, signer_ip, signer_user_agent, file_sha256, signed_at."""
+def test_signature_captures_the_evidence_chain(app_client, monkeypatch):
+    """DoD #3: consent_text, signer_ip, signer_user_agent, file_sha256, signed_at.
+
+    Signed through a trusted proxy on loopback, as in production behind nginx: the forwarded
+    address is evidence only when FORWARDED_ALLOW_IPS vouches for the hop (#33 follow-up)."""
+    from api.core.config import settings
     from api.core.database import owner_engine as engine
+    from tests.test_trust_center import _peer_client
+    monkeypatch.setattr(settings, "forwarded_allow_ips", "127.0.0.1")
     h, tid = _h(app_client), _tid(engine)
     doc_id, vid, tokens = _campaign(app_client, h, engine, tid, f"Chain-{uuid.uuid4().hex[:8]}", n=1)
     pid, raw = next(iter(tokens.items()))
-    r = _sign(app_client, raw, name="Priya Field",
+    r = _sign(_peer_client(("127.0.0.1", 41000)), raw, name="Priya Field",
               **{"X-Forwarded-For": "203.0.113.7", "User-Agent": "KIAM-Test/9.9"})
     assert r.status_code == 200, r.text
     with engine.connect() as c:
@@ -350,3 +356,59 @@ def test_hostile_signer_name_does_not_crash(app_client):
 def test_signing_routes_take_no_auth(app_client):
     # 404 (unknown token), never 401 — the route is deliberately public
     assert app_client.get("/api/sign/whatever").status_code == 404
+
+
+# ---------------------------------------------------------------- signer IP (#33 follow-up)
+
+def _attest_signer_ip(engine, pid):
+    with engine.connect() as c:
+        ip = c.execute(sqltext("SELECT signer_ip FROM electronic_signatures WHERE signer_person_id=:p "
+                               "ORDER BY signed_at DESC LIMIT 1"), {"p": pid}).scalar()
+    return None if ip is None else str(ip)
+
+
+def test_attestation_ignores_a_spoofed_forwarded_for_from_an_untrusted_peer(app_client, monkeypatch):
+    """The left-most X-Forwarded-For is written by the client: from a peer that is not a
+    configured proxy it is ignored and the direct peer is the recorded signer IP."""
+    from api.core.config import settings
+    from api.core.database import owner_engine as engine
+    from tests.test_trust_center import _peer_client
+    monkeypatch.setattr(settings, "forwarded_allow_ips", "127.0.0.1")
+    h, tid = _h(app_client), _tid(engine)
+    _doc, _vid, tokens = _campaign(app_client, h, engine, tid, f"IpA-{uuid.uuid4().hex[:8]}", n=1)
+    pid, raw = next(iter(tokens.items()))
+    r = _sign(_peer_client(("203.0.113.50", 52000)), raw,
+              **{"X-Forwarded-For": "198.51.100.9", "X-Real-IP": "198.51.100.9"})
+    assert r.status_code == 200, r.text
+    assert _attest_signer_ip(engine, pid) == "203.0.113.50"
+
+
+def test_attestation_through_a_trusted_proxy_records_the_real_client_hop(app_client, monkeypatch):
+    """Through FORWARDED_ALLOW_IPS proxies the right-most non-proxy hop is the signer; a spoofed
+    left-most value and a trusted hop between nginx and the visitor are both skipped."""
+    from api.core.config import settings
+    from api.core.database import owner_engine as engine
+    from tests.test_trust_center import _peer_client
+    monkeypatch.setattr(settings, "forwarded_allow_ips", "10.0.0.0/24")
+    h, tid = _h(app_client), _tid(engine)
+    _doc, _vid, tokens = _campaign(app_client, h, engine, tid, f"IpB-{uuid.uuid4().hex[:8]}", n=1)
+    pid, raw = next(iter(tokens.items()))
+    r = _sign(_peer_client(("10.0.0.5", 40000)), raw,
+              **{"X-Forwarded-For": "6.6.6.6, 198.51.100.20, 10.0.0.9"})
+    assert r.status_code == 200, r.text
+    assert _attest_signer_ip(engine, pid) == "198.51.100.20"
+
+
+def test_attestation_with_a_non_ip_peer_records_no_ip_instead_of_failing(app_client, monkeypatch):
+    """TestClient's peer is the string 'testclient': still a 200, signer_ip NULL — and a
+    forged header from that untrusted peer does not get recorded in its place."""
+    from api.core.config import settings
+    from api.core.database import owner_engine as engine
+    monkeypatch.setattr(settings, "forwarded_allow_ips", "127.0.0.1")
+    h, tid = _h(app_client), _tid(engine)
+    _doc, _vid, tokens = _campaign(app_client, h, engine, tid, f"IpC-{uuid.uuid4().hex[:8]}", n=1)
+    pid, raw = next(iter(tokens.items()))
+    r = _sign(app_client, raw, **{"X-Forwarded-For": "198.51.100.30"})
+    assert r.status_code == 200, r.text
+    assert _attest_signer_ip(engine, pid) is None
+
