@@ -4,7 +4,6 @@ __pycache__/
 .env
 db/*.db
 data/vault/
-# Blob vault the API and tests write uploads to when run from the repo root (as in PR #57).
 /vault/
 node_modules/
 webui/dist/
