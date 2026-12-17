@@ -125,7 +125,8 @@ test("TC-01 Super Admin: nav under Organisation after People, empty list", async
   const labels = (await group.getByRole("link").allTextContents()).map((s) => s.trim());
   const i = labels.findIndex((l) => l.startsWith("People"));
   expect(i).toBeGreaterThanOrEqual(0);
-  expect(labels[i + 1]).toMatch(/^Access reviews/);
+  // Training (#31) may also sit right after People; only require Access reviews somewhere after it.
+  expect(labels.slice(i + 1).some((l) => /^Access reviews/.test(l))).toBe(true);
   const nav = page.getByRole("link", { name: /Access reviews/ });
   await expect(nav).toContainText("New");
   await nav.click();
