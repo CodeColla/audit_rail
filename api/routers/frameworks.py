@@ -20,13 +20,16 @@ from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
 from api.core import activity
-from api.domain import importer
-from api.rendering import xlsx_io
+from api.core.logging import logger
+from api.domain import importer, reports
+from api.domain import readiness as readiness_domain
+from api.rendering import branding, docx_export, render, xlsx_io
+from api.rendering.filenames import attachment
 from api.core.config import settings
 from api.core.auth import Principal
 from api.core.database import engine, get_conn, t
 from api.core.permissions import require
-from api.core.util import StrictModel, evidence_status, natural_key, now_iso, today_iso
+from api.core.util import StrictModel, natural_key, now_iso, today_iso
 
 router = APIRouter(prefix="/frameworks", tags=["frameworks"])
 
@@ -137,6 +140,11 @@ def delete_framework(framework_id: str,
     """
     with engine.begin() as conn:
         f = _framework(conn, user.tenant_id, framework_id)
+        # The SoA's framework FK is RESTRICT, so its header goes first (its clause rows
+        # cascade). A stored SoA document is a record in its own right and stays in Documents.
+        conn.execute(delete(t("statements_of_applicability")).where(
+            t("statements_of_applicability").c.framework_id == framework_id,
+            t("statements_of_applicability").c.tenant_id == user.tenant_id))
         conn.execute(delete(t("frameworks")).where(
             t("frameworks").c.id == framework_id,
             t("frameworks").c.tenant_id == user.tenant_id))
@@ -204,64 +212,61 @@ def readiness(framework_id: str, user: Principal = Depends(require("controls", "
               conn=Depends(get_conn)):
     """Per clause: is it covered, and is the proof behind it still current?
 
-    Three states, deliberately distinct — collapsing them is how a compliance dashboard tells
-    a comfortable lie:
-
-      * `uncovered`  — no applicable control is mapped. Real gap.
-      * `stale`      — a control is mapped, but it has no evidence at all, or the newest has
-                       expired. Answered on paper, unprovable in an audit.
-      * `covered`    — mapped, applicable, and backed by evidence that has not expired.
-
-    Evidence freshness reuses `api.util.evidence_status` (`valid | expiring | expired |
-    no_expiry`), the same helper the control list and the evidence-gap view already use, so
-    freshness means one thing across the product. `expiring` still counts as covered — it is a
-    warning, not a gap — and `no_expiry` counts too, because plenty of real evidence (a signed
-    NDA, a certificate of incorporation) legitimately never expires.
+    The three states and how they are decided live in `api/domain/readiness.py`, shared with the
+    downloadable report below so the two can never disagree (#29). Each clause also carries its
+    newest evidence and the policy templates tagged to it — additive fields; the states are
+    unchanged.
     """
     _framework(conn, user.tenant_id, framework_id)
-    fc, ccm, c, ec, ev = (t("framework_clauses"), t("control_clause_map"), t("controls"),
-                          t("evidence_controls"), t("evidence"))
-    today = today_iso()
+    return readiness_domain.compute(conn, user.tenant_id, framework_id)
 
-    # Newest evidence per control, so a clause reflects its freshest proof. A control ABSENT
-    # from this map has no evidence at all — which is a different thing from evidence with no
-    # expiry date, and the two must not collapse into one state.
-    latest: dict[str, str | None] = {}
-    for r in conn.execute(
-            select(ec.c.control_id, func.max(ev.c.valid_until).label("valid_until"))
-            .select_from(ec.join(ev, ev.c.id == ec.c.evidence_id))
-            .where(ec.c.tenant_id == user.tenant_id)
-            .group_by(ec.c.control_id)).mappings():
-        latest[r["control_id"]] = r["valid_until"]
 
-    def proven(control_id: str) -> bool:
-        if control_id not in latest:
-            return False                       # nothing attached at all
-        return evidence_status(latest[control_id], today) != "expired"
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
-    by_clause: dict[str, list[dict]] = {}
-    for r in conn.execute(
-            select(ccm.c.clause_id, c.c.id, c.c.code, c.c.statement, c.c.applicability)
-            .select_from(ccm.join(c, c.c.id == ccm.c.control_id))
-            .where(ccm.c.tenant_id == user.tenant_id, c.c.status == "active")).mappings():
-        by_clause.setdefault(r["clause_id"], []).append(dict(r))
 
-    out, tally = [], {"covered": 0, "stale": 0, "uncovered": 0}
-    for cl in sorted(conn.execute(select(fc).where(fc.c.framework_id == framework_id))
-                     .mappings(), key=lambda c: (c["sort_order"], natural_key(c["ref"]))):
-        controls = [x for x in by_clause.get(cl["id"], [])
-                    if x["applicability"] == "applicable"]
-        if not controls:
-            state = "uncovered"
-        elif any(proven(x["id"]) for x in controls):
-            state = "covered"
+def _report_name(f: dict, kind: str, ext: str) -> str:
+    return f"{f['code']} {kind} {today_iso()}.{ext}"
+
+
+@router.get("/{framework_id}/readiness.{fmt}")
+def readiness_report(framework_id: str, fmt: str,
+                     user: Principal = Depends(require("controls", "view")),
+                     conn=Depends(get_conn)):
+    """The readiness view as a document to hand a stakeholder: PDF or DOCX (#29, decision 2).
+
+    Built from the same `readiness_domain.compute` as the screen, so its counts are the screen's.
+    """
+    if fmt not in ("pdf", "docx"):
+        raise HTTPException(404, "report format must be pdf or docx")
+    try:
+        f = _framework(conn, user.tenant_id, framework_id)
+        data = readiness_domain.compute(conn, user.tenant_id, framework_id)
+        body = reports.readiness_html(f, data, today_iso())
+        title = f"Readiness report — {f['name']}"
+        brand = branding.letterhead(conn, user.tenant_id)
+        if fmt == "pdf":
+            out, _engine = render.render_pdf(
+                title=title, body_md=body, classification="INTERNAL", version_label=today_iso(),
+                status="REPORT", content_format="HTML", org=brand["org"],
+                logo_data_uri=brand["logo_data_uri"], logo_w=brand["width"],
+                logo_h=brand["height"])
+            mime = "application/pdf"
         else:
-            state = "stale"
-        tally[state] += 1
-        out.append({"id": cl["id"], "ref": cl["ref"], "title": cl["title"], "state": state,
-                    "controls": [{"id": x["id"], "code": x["code"],
-                                  "statement": x["statement"]} for x in controls]})
-    return {"clauses": out, "summary": tally, "total": len(out)}
+            out = docx_export.render_docx(
+                title=title, body_html=body, classification="INTERNAL",
+                version_label=today_iso(), status="REPORT", content_format="HTML",
+                org=brand["org"], logo=brand["logo"], logo_mime=brand["logo_mime"])
+            mime = DOCX_MIME
+    except HTTPException:
+        raise
+    except Exception as e:                                        # noqa: BLE001
+        logger.error(f"readiness report failed for framework {framework_id}: {e}")
+        raise HTTPException(500, "could not build the report — try again")
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="framework.readiness_report_downloaded", entity_type="framework",
+                 entity_id=framework_id, detail={"format": fmt, "summary": data["summary"]})
+    return Response(out, media_type=mime, headers={"Content-Disposition": attachment(
+        _report_name(f, "readiness report", fmt))})
 
 
 # ─────────────────────────────────────────────────────────────── clause import

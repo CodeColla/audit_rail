@@ -11,8 +11,8 @@ from api.core.logging import configure_logging, logger
 from api.version import __version__
 from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
                          evidence, frameworks, library, lookups, notifications, org, people,
-                         policies, registers, roles, signing, tasks, templates, training,
-                         api_tokens, webhooks)
+                         policies, policy_templates, registers, roles, signing, soa, tasks,
+                         templates, training, api_tokens, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -74,7 +74,7 @@ def _check_rls_posture() -> None:
         owner_rights_views = [r[0] for r in conn.execute(text(
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname = ANY(:v) "
-            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false)"),
+            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false) ORDER BY 1"),
             {"v": [v for v, _fix in _INVOKER_VIEWS]})]
     who = f"{engine.url.username!r}"
     if role:
@@ -93,17 +93,33 @@ def _check_rls_posture() -> None:
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
             "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
     if owner_rights_views:
-        fixes = "\n".join(f"  {v}: {fix}" for v, fix in _INVOKER_VIEWS if v in owner_rights_views)
+        by_fix: dict[str, list[str]] = {}
+        for v, fix in _INVOKER_VIEWS:
+            if v in owner_rights_views:
+                by_fix.setdefault(fix, []).append(v)
+        fixes = "\n".join(f"  {', '.join(vs)}: {fix}" for fix, vs in by_fix.items())
         raise RuntimeError(
             "These views read their tables as the view owner, so row-level security does not "
             "apply and every tenant's rows are visible through them: "
             + ", ".join(owner_rights_views) + ".\n" + fixes)
 
 
-#: Views that must be `security_invoker` (issue #48). A plain view reads its tables as the
-#: view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+#: Views that must be `security_invoker` (issues #48, #55). A plain view reads its tables as
+#: the view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+#: tests/test_view_security_invoker.py fails if a view in db/schema.sql is missing here.
+_MIG_55 = "psql -f db/migrations/55-view-security-invoker.sql (as the owner)"
 _INVOKER_VIEWS: list[tuple[str, str]] = [
     ("v_evidence_freshness", "psql -f db/migrations/48-evidence-freshness-view.sql (as the owner)"),
+    ("v_activity_chain_breaks", _MIG_55),
+    ("v_people_effective_state", _MIG_55),
+    ("v_evidence_gaps", _MIG_55),
+    ("v_document_expected_signers", _MIG_55),
+    ("v_document_coverage", _MIG_55),
+    ("v_document_missing_signature_rows", _MIG_55),
+    ("v_generated_document_drift", _MIG_55),
+    ("v_soa_reason_for_inclusion", _MIG_55),
+    ("v_assessment_findings", _MIG_55),
+    ("v_work_queue", _MIG_55),
 ]
 
 
@@ -150,6 +166,16 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
     ("responses", "answer_library_entry_id",
      "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("documents", "template_source_key",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("documents", "created_from_document_id",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("policy_template_clauses", "document_id",
+     "-- create the table by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("applicability_statements", "implementation_status",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("statements_of_applicability", "last_exported_at",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
     *[(tbl, col, "-- add the columns by hand: psql -f db/migrations/31-training.sql")
       for tbl, col in (("trainings", "content_url"), ("trainings", "content_file_id"),
                        ("training_assignments", "completion_note"),
@@ -281,6 +307,9 @@ app.include_router(answer_library.router, prefix="/api")
 app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
+app.include_router(policy_templates.router, prefix="/api")
+app.include_router(policy_templates.documents_router, prefix="/api")
+app.include_router(soa.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(training.router, prefix="/api")

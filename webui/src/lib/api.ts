@@ -136,3 +136,33 @@ export async function downloadFile(url: string, fallbackName?: string): Promise<
   a.remove();
   URL.revokeObjectURL(href);
 }
+
+/** Same as `downloadFile`, for an action that is a POST (e.g. "Export SoA", which also stores
+ *  a snapshot server-side). Returns the response headers for callers that need them. */
+export async function downloadPost(url: string, fallbackName?: string): Promise<Record<string, string>> {
+  const r = await api.post(url, null, { responseType: "blob" });
+  const disposition = String(r.headers["content-disposition"] ?? "");
+  const name = parseFilename(disposition) ?? fallbackName ?? "download";
+  const href = URL.createObjectURL(r.data as Blob);
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(href);
+  return r.headers as Record<string, string>;
+}
+
+/** A blob error body (responseType "blob") carries the API's JSON detail as a Blob; read it
+ *  back so `errText` can show the real message instead of "Something went wrong". */
+export async function blobErrText(e: any, fallback: string): Promise<string> {
+  const data = e?.response?.data;
+  if (data instanceof Blob) {
+    try {
+      const parsed = JSON.parse(await data.text());
+      return errText({ response: { data: parsed } }, fallback);
+    } catch { /* not JSON */ }
+  }
+  return errText(e, fallback);
+}
