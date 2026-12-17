@@ -298,12 +298,16 @@ def test_soa_still_reads_when_the_reason_view_is_security_invoker(app_client):
                   {"t": org["tenant_id"], "c": c41["id"]})
     before = _soa(app_client, h, rbi["id"])
     with _owner().begin() as c:
+        was = c.execute(sqltext("SELECT reloptions FROM pg_class WHERE relname = 'v_soa_reason_for_inclusion'")).scalar()
         c.execute(sqltext("ALTER VIEW v_soa_reason_for_inclusion SET (security_invoker = true)"))
     try:
         after = _soa(app_client, h, rbi["id"])
     finally:
-        with _owner().begin() as c:
-            c.execute(sqltext("ALTER VIEW v_soa_reason_for_inclusion RESET (security_invoker)"))
+        # Restore the view's ORIGINAL option instead of always resetting it, so
+        # on a #55 base (already security_invoker) the shared test DB is left as it was.
+        if not was or "security_invoker=true" not in was:
+            with _owner().begin() as c:
+                c.execute(sqltext("ALTER VIEW v_soa_reason_for_inclusion RESET (security_invoker)"))
     assert after["clauses"] == before["clauses"]
     assert _row(after, "4.1")["reasons"]["by_contractual_obligation"] is True
 
