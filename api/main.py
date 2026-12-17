@@ -12,7 +12,7 @@ from api.version import __version__
 from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
                          evidence, frameworks, library, lookups, notifications, org, people,
                          policies, registers, roles, signing, tasks, templates, api_tokens,
-                         webhooks)
+                         trust_center, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -124,6 +124,8 @@ _REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
     ("signing_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("invite_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("trust_center_tenant", "db/migrations/33-trust-center.sql"),
+    ("trust_access_tenant", "db/migrations/33-trust-center.sql"),
 ]
 
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
@@ -150,6 +152,10 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
     ("responses", "answer_library_entry_id",
      "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("trust_center", "show_certifications",
+     "-- add the column by hand: psql -f db/migrations/33-trust-center.sql"),
+    ("trust_center_document_access", "access_token_hash",
+     "-- add the column by hand: psql -f db/migrations/33-trust-center.sql"),
 ]
 
 
@@ -189,9 +195,10 @@ def _check_schema_drift() -> None:
                        if conn.execute(text("SELECT to_regproc(:n)"),
                                        {"n": name}).scalar() is None]
     if missing_fns:
+        hints = sorted({hint for name, hint in _REQUIRED_FUNCTIONS if name in missing_fns})
         raise RuntimeError(
             f"The database is missing functions this build needs: {', '.join(missing_fns)}.\n"
-            "  Apply db/migrations/25-row-level-security.sql (as the owner).")
+            f"  Apply {' and '.join(hints)} (as the owner).")
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
@@ -284,11 +291,16 @@ app.include_router(roles.router, prefix="/api")
 app.include_router(lookups.router, prefix="/api")
 app.include_router(api_tokens.router, prefix="/api")
 app.include_router(webhooks.router, prefix="/api")
+app.include_router(trust_center.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
 app.include_router(signing.router, prefix="/api")
+
+# PUBLIC, unauthenticated: the trust page /trust/{slug} (#33). Every route resolves the tenant
+# from the published slug or the access-token hash before it reads anything.
+app.include_router(trust_center.public_router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

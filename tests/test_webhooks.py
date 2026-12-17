@@ -33,6 +33,7 @@ def test_event_catalogue_is_the_issue_scope():
         "document.published", "document.signed",
         "evidence.uploaded", "evidence.expired",
         "answer_library.approved",          # #28
+        "trust_access.requested", "trust_access.granted", "trust_access.revoked",  # #33
     }
 
 
