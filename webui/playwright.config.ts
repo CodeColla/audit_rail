@@ -31,6 +31,10 @@ const HOOKS_ALLOWED_DB = ["audit_rail_e2e", "sr_auditrail_e2e"].includes(E2E_DB_
 // A custom database or port means this run must own its servers: never attach to an
 // already-running API that might be pointed somewhere else.
 const CUSTOM_STACK = Boolean(process.env.E2E_DATABASE_URL || process.env.E2E_API_PORT || process.env.E2E_UI_PORT);
+// E2E_REUSE_STACK=1 deliberately attaches to servers already running on those ports (e.g. a
+// developer's own stack, for browser-testing a feature there). The caller vouches that they
+// point at E2E_DATABASE_URL.
+const REUSE = process.env.E2E_REUSE_STACK === "1" || (!process.env.CI && !CUSTOM_STACK);
 
 export default defineConfig({
   testDir: "./e2e",
@@ -74,7 +78,7 @@ export default defineConfig({
       command: `.venv/bin/python -m uvicorn api.main:app --host 127.0.0.1 --port ${API_PORT}`,
       cwd: REPO,
       port: API_PORT,
-      reuseExistingServer: !process.env.CI && !CUSTOM_STACK,
+      reuseExistingServer: REUSE,
       timeout: 60_000,
       env: {
         DATABASE_URL: E2E_DB,
@@ -90,7 +94,7 @@ export default defineConfig({
       command: "npm run dev -- --host 127.0.0.1",
       cwd: HERE,
       port: UI_PORT,
-      reuseExistingServer: !process.env.CI && !CUSTOM_STACK,
+      reuseExistingServer: REUSE,
       timeout: 60_000,
       env: {
         VITE_PORT: String(UI_PORT),

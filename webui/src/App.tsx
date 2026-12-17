@@ -10,6 +10,7 @@ import Sign from "./pages/auth/Sign";
 import Dashboard from "./pages/admin/Dashboard";
 import Controls from "./pages/controls/Controls";
 import Frameworks from "./pages/controls/Frameworks";
+import Soa from "./pages/controls/Soa";
 import Mappings from "./pages/documents/Mappings";
 import ControlDetail from "./pages/controls/ControlDetail";
 import Registers from "./pages/registers/Registers";
@@ -20,6 +21,7 @@ import ThirdParties from "./pages/registers/ThirdParties";
 import Incidents from "./pages/registers/Incidents";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
+import Training from "./pages/people/Training";
 import Documents from "./pages/documents/Documents";
 import DocumentDetail from "./pages/documents/DocumentDetail";
 import Audits from "./pages/audits/Audits";
@@ -88,11 +90,13 @@ export default function App() {
         <Route path="/mappings/:id" element={<Mappings />} />
         <Route path="/audits/:id" element={<Workspace />} />
         <Route path="/people" element={<People />} />
+        <Route path="/training" element={<Training />} />
         <Route path="/access-reviews" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviews /></RequireCan>} />
         <Route path="/access-reviews/:id" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviewCampaign /></RequireCan>} />
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />
+        <Route path="/frameworks/:id/soa" element={<RequireCan module="soa" what="the Statement of Applicability"><Soa /></RequireCan>} />
         {/* P4-S3: the five registers are top-level modules with deep-linkable rows.
             /registers redirects to /risks so old links still work. */}
         <Route path="/registers" element={<Registers />} />

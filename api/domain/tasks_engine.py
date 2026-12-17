@@ -21,7 +21,7 @@ from sqlalchemy import func, insert, select, update
 from api.core import webhooks
 from api.core.database import engine, t, tenant_scope
 from api.core.util import add_days, add_months, now_iso, today_iso
-from api.domain import access_reviews, email_outbox, email_templates
+from api.domain import access_reviews, email_outbox, email_templates, training
 
 
 def _uid() -> str:
@@ -283,6 +283,8 @@ def run_maintenance() -> None:
             mark_overdue(conn)
             queue_due_soon(conn)
             deactivate_expired_people(conn)
+            training.mark_overdue(conn, tid)
+            training.queue_due_soon(conn, tid)
             webhooks.fire_expired_evidence(conn, today_iso())
             access_reviews.queue_reminders(conn, tid)
         # After that tenant's write transaction commits, and in its own scope: the outbox

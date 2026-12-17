@@ -41,6 +41,9 @@ EVENT_TYPES: tuple[str, ...] = (
     "evidence.uploaded",
     "evidence.expired",
     "answer_library.approved",
+    "soa.exported",
+    "training.completed",
+    "training.overdue",
     "access_review.completed",
 )
 

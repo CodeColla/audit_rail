@@ -40,6 +40,39 @@ def approval_request(document_title: str, version_label: str, document_id: str) 
     return subject, body
 
 
+# #31 — training reminders. Mail stays off while SMTP_HOST is empty; these only render text.
+
+def training_assigned(training_title: str, due_on: str | None) -> tuple[str, str]:
+    subject = f"Training assigned: {training_title}"
+    due = f" by {due_on}" if due_on else ""
+    body = (
+        f"You have been asked to complete this training{due}:\n\n"
+        f"  {training_title}\n\n"
+        f"Open it and mark it complete here: {_link('/training?tab=mine')}\n"
+    )
+    return subject, body
+
+
+def training_due_soon(training_title: str, due_on: str) -> tuple[str, str]:
+    subject = f"Training due {due_on}: {training_title}"
+    body = (
+        f"A training assigned to you is due on {due_on}:\n\n"
+        f"  {training_title}\n\n"
+        f"Open it here: {_link('/training?tab=mine')}\n"
+    )
+    return subject, body
+
+
+def training_overdue(training_title: str, due_on: str) -> tuple[str, str]:
+    subject = f"Training overdue: {training_title}"
+    body = (
+        f"A training assigned to you was due on {due_on} and is now overdue:\n\n"
+        f"  {training_title}\n\n"
+        f"Open it here: {_link('/training?tab=mine')}\n"
+    )
+    return subject, body
+
+
 def access_review_started(campaign_name: str, due_on: str | None, campaign_id: str,
                           entry_count: int) -> tuple[str, str]:
     subject = f"Access review started: {campaign_name}"
