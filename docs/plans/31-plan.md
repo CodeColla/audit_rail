@@ -158,3 +158,23 @@ stay off), then browser testing on my dev stack (UI 18660 / API 18661).
 
 Quizzes, generated `training_records` document, an employee portal, LMS integrations, rolling a
 waived assignment forward (a waiver closes this cycle only; reassign via "all active").
+
+## Final summary
+
+- **PR:** https://github.com/CodeColla/audit_rail/pull/60 (`31-training-awareness` → `staging`, "Closes #31"). Not merged.
+- **Tests:**
+  - full pytest 743 passed, 1 skipped (baseline 704 + 39 new)
+  - pytest on a scratch merge with `origin/55-view-security-invoker`: 775 passed, 1 skipped
+  - `npx tsc --noEmit` clean
+  - Playwright standalone project 50/50, of which 22 are `74-training.standalone.spec.ts`, green twice on spare ports 18662/18663 and once on the dev stack 18660/18661
+  - browser per role, all PASS: Super Admin, Admin, Editor, Viewer, role without the module, manager, assignee
+  - upgrade from a 1.2.0 schema checked by hand (TC-31-23/24)
+  - details in `docs/testcases/31.md`
+- **Not run:** the seeded Playwright `chromium` project (284 tests). `scripts/seed_e2e.py` needs `data/extracted/all_controls.json`, which is gitignored and absent on this box. This is pre-existing.
+- **Development link:** issue #31 lists the linked branch `31-training-awareness`. `closedByPullRequestsReferences` is empty because "Closes #31" only links a PR whose base is the default branch (`main`); this PR targets `staging`. The issue will close when staging reaches main with that text, or by hand.
+- **Merge order:** merge after #55 (PR #57). No rebase was needed: v_work_queue and `_INVOKER_VIEWS` are untouched, and the merge is clean and green. The `.gitignore` `/vault/` line is the same as in #57. Small additive conflicts are possible with #58/#59 in `permissions.py`, `main.py`, `App.tsx` and `Shell.tsx`.
+- **Deploy:** run `db/migrations/31-training.sql` as the owner before the new API image. Prod separately, by hand. Email stays off in prod.
+- **For the owner:**
+  1. Should a waiver of a repeating training roll forward to the next cycle?
+  2. Should certificate uploads stay visible in the general Evidence list?
+  3. OK to keep `E2E_REUSE_STACK` in the Playwright config?
