@@ -62,7 +62,7 @@ type Detail = {
   id: string; title: string; document_type: string; classification: string;
   owner: { id: string; full_name: string } | null; review_status: string; next_review_at: string | null;
   current_published_version_id: string | null; review_cadence_months: number | null;
-  status: string;
+  status: string; created_from_document_id?: string | null;
   versions: Version[]; open_version: Version | null; approval: Approval | null;
 };
 type Person = { id: string; full_name: string; department: string | null; effective_state: string };
@@ -1082,6 +1082,7 @@ export default function DocumentDetail() {
         <div className="flex items-center gap-3 py-1.5">
           <span className="text-caption capitalize text-txt3">{doc.document_type.toLowerCase()}</span>
           <span className="text-caption text-txt3">Owner {doc.owner?.full_name ?? "—"}</span>
+          {doc.created_from_document_id && <StartedFrom id={doc.created_from_document_id} isTemplate={doc.document_type === "TEMPLATE"} />}
           {doc.next_review_at && (
             <span className={cn("text-caption", doc.review_status === "overdue" ? "text-bad" : "text-txt3")}>
               review {doc.next_review_at.slice(0, 10)}
@@ -1143,4 +1144,18 @@ export default function DocumentDetail() {
 function nextMinor(label: string | undefined): string {
   const [maj, min] = (label ?? "1.0").split(".");
   return `${maj}.${Number(min ?? 0) + 1}`;
+}
+
+/** #29: the template (or, for a template, the policy) this document was started from. The copy
+ *  is independent; this is provenance only. */
+function StartedFrom({ id, isTemplate }: { id: string; isTemplate: boolean }) {
+  const { data } = useQuery({ queryKey: ["document", id], retry: false,
+    queryFn: () => get<{ id: string; title: string }>(`/documents/${id}`) });
+  if (!data) return null;
+  return (
+    <span data-testid="started-from" className="text-caption text-txt3">
+      {isTemplate ? "Saved from " : "From template "}
+      <Link to={`/documents/${data.id}`} className="text-accent hover:underline">{data.title}</Link>
+    </span>
+  );
 }

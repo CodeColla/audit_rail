@@ -11,8 +11,8 @@ from api.core.logging import configure_logging, logger
 from api.version import __version__
 from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
                          evidence, frameworks, library, lookups, notifications, org, people,
-                         policies, registers, roles, signing, tasks, templates, api_tokens,
-                         webhooks)
+                         policies, policy_templates, registers, roles, signing, soa, tasks,
+                         templates, api_tokens, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -166,6 +166,16 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
     ("responses", "answer_library_entry_id",
      "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("documents", "template_source_key",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("documents", "created_from_document_id",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("policy_template_clauses", "document_id",
+     "-- create the table by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("applicability_statements", "implementation_status",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("statements_of_applicability", "last_exported_at",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
 ]
 
 
@@ -290,6 +300,9 @@ app.include_router(answer_library.router, prefix="/api")
 app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
+app.include_router(policy_templates.router, prefix="/api")
+app.include_router(policy_templates.documents_router, prefix="/api")
+app.include_router(soa.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")

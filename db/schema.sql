@@ -835,11 +835,16 @@ CREATE TABLE statements_of_applicability (
     name         text NOT NULL,
     framework_id text NOT NULL,
     document_id  text,                              -- FK added in CROSS-LAYER section
+    -- #29: when "Export SoA" last stored a snapshot into document_id, and who did it.
+    last_exported_at         iso_ts,
+    last_exported_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
     created_at   iso_ts NOT NULL DEFAULT now_iso(),
     updated_at   iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
     FOREIGN KEY (framework_id, tenant_id) REFERENCES frameworks (id, tenant_id) ON DELETE RESTRICT
 );
+-- #29: one SoA per framework (decision 3: every framework gets its own).
+CREATE UNIQUE INDEX uq_soa_framework ON statements_of_applicability (tenant_id, framework_id);
 
 -- Per-clause applicable/justification. reason-for-inclusion is DERIVED, not stored
 -- (v_soa_reason_for_inclusion) — it falls out of the risk/obligation graph.
@@ -850,12 +855,31 @@ CREATE TABLE applicability_statements (
     clause_id     text NOT NULL,
     applicable    boolean NOT NULL DEFAULT true,
     justification text,
+    -- #29. NULL = not set yet; the API then suggests one from readiness (covered/stale/uncovered).
+    implementation_status text CHECK (implementation_status IN
+                              ('NOT_STARTED', 'PLANNED', 'PARTIAL', 'IMPLEMENTED')),
+    updated_at         iso_ts,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
     UNIQUE (id, tenant_id),
     UNIQUE (soa_id, clause_id),
     CONSTRAINT as_na_needs_reason CHECK (applicable OR justification IS NOT NULL),
     FOREIGN KEY (soa_id, tenant_id)    REFERENCES statements_of_applicability (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (clause_id, tenant_id) REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE
 );
+
+
+-- #29: which framework clauses a policy TEMPLATE (documents.document_type = 'TEMPLATE') is
+-- written for. Drives the template library's framework filter and the readiness report's
+-- "suggested policy template". FKs are added in the CROSS-LAYER section (documents comes later).
+CREATE TABLE policy_template_clauses (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    document_id text NOT NULL,
+    clause_id   text NOT NULL,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (document_id, clause_id),
+    FOREIGN KEY (clause_id, tenant_id) REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_ptc_clause ON policy_template_clauses (tenant_id, clause_id);
 
 
 -- =====================================================================================
@@ -893,6 +917,11 @@ CREATE TABLE documents (
     trust_visibility      text NOT NULL DEFAULT 'NONE'
                               CHECK (trust_visibility IN ('NONE', 'PRIVATE', 'PUBLIC')),
     legacy_policy_id      text,                     -- provenance from the folded policies table
+    -- #29: the built-in catalogue key on a TEMPLATE copied from api/domain/policy_templates.py
+    -- (makes "Load starter templates" idempotent), and the template a document was started
+    -- from (FK added in CROSS-LAYER section; SET NULL, so deleting a template never touches it).
+    template_source_key   text,
+    created_from_document_id text,
     created_at            iso_ts NOT NULL DEFAULT now_iso(),
     updated_at            iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
@@ -1836,6 +1865,13 @@ ALTER TABLE signing_tokens ADD CONSTRAINT st_target_trust_fk
     FOREIGN KEY (trust_access_id, tenant_id)
     REFERENCES trust_center_document_access (id, tenant_id) ON DELETE CASCADE;
 
+ALTER TABLE policy_template_clauses ADD CONSTRAINT ptc_document_fk
+    FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE;
+
+ALTER TABLE documents ADD CONSTRAINT documents_created_from_fk
+    FOREIGN KEY (created_from_document_id, tenant_id) REFERENCES documents (id, tenant_id)
+    ON DELETE SET NULL (created_from_document_id);
+
 ALTER TABLE statements_of_applicability ADD CONSTRAINT soa_document_fk
     FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE RESTRICT;
 
@@ -1884,9 +1920,15 @@ ALTER TABLE tasks ADD CONSTRAINT tasks_assessment_fk
 CREATE UNIQUE INDEX uq_document_single_draft ON document_versions (document_id) WHERE status = 'DRAFT';
 -- One open approval round per version.
 CREATE UNIQUE INDEX uq_approval_single_open  ON document_approvals (document_version_id) WHERE status = 'PENDING';
--- One live GENERATED document per generator per tenant (no two Risk Lists).
+-- One live GENERATED document per generator per tenant (no two Risk Lists). Not for 'soa':
+-- every framework has its own SoA document (#29), pinned by statements_of_applicability.document_id.
 CREATE UNIQUE INDEX uq_one_generator_doc ON documents (tenant_id, generator_key)
-    WHERE generator_key IS NOT NULL AND status = 'ACTIVE';
+    WHERE generator_key IS NOT NULL AND generator_key <> 'soa' AND status = 'ACTIVE';
+-- #29: a built-in template is copied into an organisation at most once.
+CREATE UNIQUE INDEX uq_documents_template_source ON documents (tenant_id, template_source_key)
+    WHERE template_source_key IS NOT NULL;
+CREATE INDEX idx_documents_created_from ON documents (tenant_id, created_from_document_id)
+    WHERE created_from_document_id IS NOT NULL;
 -- One live guest grant per auditor per assessment — PARTIAL, so a revoked auditor can be
 -- re-invited. This REPLACES the ported unconditional UNIQUE (assessment_id, user_id).
 CREATE UNIQUE INDEX uq_guest_live ON assessment_guests (assessment_id, user_id) WHERE revoked_at IS NULL;

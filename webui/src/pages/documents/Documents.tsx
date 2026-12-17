@@ -7,6 +7,8 @@ import { useCan } from "../../lib/auth";
 import { cn, inputCls, Loading, Modal, PageHead, Pill } from "../../lib/ui";
 import { DataTable, Column } from "../../components/DataTable";
 import { DocBody } from "../../components/DocBody";
+import { RequireCan } from "../../components/RequireCan";
+import PolicyTemplates from "./PolicyTemplates";
 
 type Doc = {
   id: string; title: string; document_type: string; classification: string; status: string;
@@ -182,7 +184,44 @@ function DocPreview({ id, title, onClose }: { id: string; title: string; onClose
   );
 }
 
+/** #29: Documents' section tabs (mockup 01). Links, so they deep-link and never collide with
+ *  the type filter buttons below them. Policies/Procedures are the same list, filtered. */
+function DocTabs() {
+  const [params] = useSearchParams();
+  const tab = params.get("tab");
+  const type = params.get("type");
+  const items = [
+    { to: "/documents", label: "All documents", active: !tab && !type },
+    { to: "/documents?type=POLICY", label: "Policies", active: !tab && type === "POLICY" },
+    { to: "/documents?type=PROCEDURE", label: "Procedures", active: !tab && type === "PROCEDURE" },
+    { to: "/documents?tab=templates", label: "Templates", active: tab === "templates" },
+  ];
+  return (
+    <nav aria-label="Documents sections" className="mb-4 flex gap-1 border-b border-bd">
+      {items.map((i) => (
+        <Link key={i.label} to={i.to} aria-current={i.active ? "page" : undefined}
+          className={cn("-mb-px border-b-2 px-3 py-2 text-sm",
+            i.active ? "border-accent font-semibold text-ink" : "border-transparent text-txt2 hover:text-ink")}>
+          {i.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 export default function Documents() {
+  const [params] = useSearchParams();
+  if (params.get("tab") === "templates") {
+    return (
+      <RequireCan module="documents" what="policy templates">
+        <PolicyTemplates tabs={<DocTabs />} />
+      </RequireCan>
+    );
+  }
+  return <DocumentList />;
+}
+
+function DocumentList() {
   const can = useCan();
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
@@ -271,6 +310,7 @@ export default function Documents() {
           ? <button onClick={() => setAdding(true)} className="btn btn-primary"><Plus size={15} strokeWidth={2.4} /> New document</button>
           : undefined} />
 
+      <DocTabs />
       <div className="mb-4 flex flex-wrap items-center gap-2">
         {[{ value: null, label: "All" }, ...(types.data ?? [])].map((c) => (
           <button key={c.label}
