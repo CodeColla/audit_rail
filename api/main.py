@@ -74,7 +74,7 @@ def _check_rls_posture() -> None:
         owner_rights_views = [r[0] for r in conn.execute(text(
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname = ANY(:v) "
-            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false)"),
+            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false) ORDER BY 1"),
             {"v": [v for v, _fix in _INVOKER_VIEWS]})]
     who = f"{engine.url.username!r}"
     if role:
@@ -93,17 +93,33 @@ def _check_rls_posture() -> None:
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
             "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
     if owner_rights_views:
-        fixes = "\n".join(f"  {v}: {fix}" for v, fix in _INVOKER_VIEWS if v in owner_rights_views)
+        by_fix: dict[str, list[str]] = {}
+        for v, fix in _INVOKER_VIEWS:
+            if v in owner_rights_views:
+                by_fix.setdefault(fix, []).append(v)
+        fixes = "\n".join(f"  {', '.join(vs)}: {fix}" for fix, vs in by_fix.items())
         raise RuntimeError(
             "These views read their tables as the view owner, so row-level security does not "
             "apply and every tenant's rows are visible through them: "
             + ", ".join(owner_rights_views) + ".\n" + fixes)
 
 
-#: Views that must be `security_invoker` (issue #48). A plain view reads its tables as the
-#: view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+#: Views that must be `security_invoker` (issues #48, #55). A plain view reads its tables as
+#: the view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+#: tests/test_view_security_invoker.py fails if a view in db/schema.sql is missing here.
+_MIG_55 = "psql -f db/migrations/55-view-security-invoker.sql (as the owner)"
 _INVOKER_VIEWS: list[tuple[str, str]] = [
     ("v_evidence_freshness", "psql -f db/migrations/48-evidence-freshness-view.sql (as the owner)"),
+    ("v_activity_chain_breaks", _MIG_55),
+    ("v_people_effective_state", _MIG_55),
+    ("v_evidence_gaps", _MIG_55),
+    ("v_document_expected_signers", _MIG_55),
+    ("v_document_coverage", _MIG_55),
+    ("v_document_missing_signature_rows", _MIG_55),
+    ("v_generated_document_drift", _MIG_55),
+    ("v_soa_reason_for_inclusion", _MIG_55),
+    ("v_assessment_findings", _MIG_55),
+    ("v_work_queue", _MIG_55),
 ]
 
 
