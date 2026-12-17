@@ -125,3 +125,41 @@ the seeded `chromium` project as far as this box allows — reported honestly).
 2. API + tests, UI, standalone spec. 3. Full pytest (rebuilds the DB), tsc, Playwright.
 4. Rebuild the DB, browser pass on 18640/18641 per role. 5. Commit, push, PR into `staging`,
    Development link check, final summary below.
+
+## Final summary
+
+- **PR:** https://github.com/CodeColla/audit_rail/pull/59 (base `staging`, head
+  `29-policy-templates-readiness-soa`, mergeable). Not merged. Body has "Closes #29".
+- **Development link:** issue #29 has the branch `29-policy-templates-readiness-soa` as a
+  linked branch (GraphQL `linkedBranches`). `closedByPullRequestsReferences` is **empty**:
+  GitHub only honours closing keywords for PRs into the default branch (`main`), so PR #59 into
+  `staging` is not listed as closing #29 and will not close it on merge. It needs a manual link
+  in the issue's Development sidebar, or #29 closed by hand when the release reaches `main`.
+- **Tests**
+  - pytest, full suite: 743 passed, 1 skipped (environmental, predates this branch). 39 new
+    tests (`test_policy_templates.py` 22, `test_readiness_soa.py` 17).
+  - `npx tsc --noEmit`: clean.
+  - Playwright standalone project (UI 18642 / API 18643, own DB): 45/45, including
+    `74-policy-templates-soa.standalone.spec.ts` (17 tests = TC-01…TC-17).
+  - Playwright seeded `chromium` project: not run. `auth.setup` needs the seeded login and
+    `seed_e2e.py` refuses a database name without "e2e" (1 setup failure, 279 not run). The
+    affected specs were grepped for selectors this change could break: none.
+  - Browser, dev stack (UI 18640 / API 18641): 17/17 as super admin, admin, editor, viewer and
+    no-permission; per-TC and per-role table in `docs/testcases/29.md`.
+  - Migration TC-18 by hand: 1.2.0 database → migration twice as owner → refused as app_rw
+    → new API boots, old organisation loads templates and gets SoAs.
+- **Merge order:** merge **after #55 (PR #57)**. No rebase needed: this PR touches neither
+  the same views nor `_INVOKER_VIEWS`. A trial merge onto `55-view-security-invoker` is clean (the
+  `.gitignore` `/vault/` line was made identical to #57's), and on the merged tree #55's and
+  #29's tests pass (83 passed).
+- **`vault/`:** ignored with `/vault/` in `.gitignore`, as the release owner asked; never committed.
+- **Left for the release owner**
+  1. Hand-run `db/migrations/29-policy-templates.sql` as the schema owner on dev,
+     `audit_rail_e2e` and (separately) prod before deploying the API. Only my own test database
+     was migrated from this session.
+  2. Decide whether existing prod organisations should get the starter templates seeded by a
+     one-off script instead of the *Load starter templates* button.
+  3. A compliance read of the 15 template texts before release.
+  4. Link PR #59 to #29 in the Development sidebar (see above).
+  5. Commits are authored as `Claude <noreply@anthropic.com>`: the clone has no git identity
+     and committing under a person's name was not allowed.
