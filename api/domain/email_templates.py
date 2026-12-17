@@ -38,3 +38,28 @@ def approval_request(document_title: str, version_label: str, document_id: str) 
         f"Review and decide here: {_link(f'/documents/{document_id}')}\n"
     )
     return subject, body
+
+
+def access_review_started(campaign_name: str, due_on: str | None, campaign_id: str,
+                          entry_count: int) -> tuple[str, str]:
+    subject = f"Access review started: {campaign_name}"
+    due = f" It is due on {due_on}." if due_on else ""
+    body = (
+        f"An access review you can decide has started:\n\n"
+        f"  {campaign_name}\n\n"
+        f"{entry_count} account(s) are waiting for a keep or revoke decision.{due}\n\n"
+        f"Review them here: {_link(f'/access-reviews/{campaign_id}')}\n"
+    )
+    return subject, body
+
+
+def access_review_reminder(campaign_name: str, due_on: str, campaign_id: str,
+                           pending: int) -> tuple[str, str]:
+    subject = f"Reminder: {pending} account(s) to review in {campaign_name}"
+    body = (
+        f"The access review below is due on {due_on} and still has {pending} account(s) "
+        f"without a decision:\n\n"
+        f"  {campaign_name}\n\n"
+        f"Decide them here: {_link(f'/access-reviews/{campaign_id}')}\n"
+    )
+    return subject, body

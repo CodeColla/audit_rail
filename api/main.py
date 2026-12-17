@@ -9,7 +9,8 @@ from api.core.config import INSECURE_JWT_SECRETS, settings
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
-from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
+from api.routers import (access_reviews, activity, answer_library, assessments, auth,
+                         dashboard, documents,
                          evidence, frameworks, library, lookups, notifications, org, people,
                          policies, registers, roles, signing, tasks, templates, api_tokens,
                          webhooks)
@@ -150,6 +151,20 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
     ("responses", "answer_library_entry_id",
      "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("access_review_campaigns", "due_at",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_campaigns", "owner_person_id",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "account_name",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_actioned_at",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_actioned_by_person_id",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_note",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_decisions", "seq",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
 ]
 
 
@@ -195,7 +210,7 @@ def _check_schema_drift() -> None:
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
-        lines = "\n".join(f"  {sql}" for _t, _c, sql in missing)
+        lines = "\n".join(dict.fromkeys(f"  {sql}" for _t, _c, sql in missing))
         cols = ", ".join(f"{tbl}.{col}" for tbl, col, _s in missing)
         raise RuntimeError(
             f"The database is missing columns this build needs: {cols}.\n"
@@ -273,6 +288,7 @@ app.include_router(assessments.router, prefix="/api")
 app.include_router(answer_library.router, prefix="/api")
 app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
+app.include_router(access_reviews.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
