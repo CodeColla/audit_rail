@@ -41,7 +41,7 @@ const NAV: { section: string; items: {
 ];
 
 const TITLES: Record<string, string> = {
-  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls",
+  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",

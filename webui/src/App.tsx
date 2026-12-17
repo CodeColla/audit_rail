@@ -10,6 +10,7 @@ import Sign from "./pages/auth/Sign";
 import Dashboard from "./pages/admin/Dashboard";
 import Controls from "./pages/controls/Controls";
 import Frameworks from "./pages/controls/Frameworks";
+import Soa from "./pages/controls/Soa";
 import Mappings from "./pages/documents/Mappings";
 import ControlDetail from "./pages/controls/ControlDetail";
 import Registers from "./pages/registers/Registers";
@@ -89,6 +90,7 @@ export default function App() {
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />
+        <Route path="/frameworks/:id/soa" element={<RequireCan module="soa" what="the Statement of Applicability"><Soa /></RequireCan>} />
         {/* P4-S3: the five registers are top-level modules with deep-linkable rows.
             /registers redirects to /risks so old links still work. */}
         <Route path="/registers" element={<Registers />} />
