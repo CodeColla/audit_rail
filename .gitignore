@@ -4,6 +4,7 @@ __pycache__/
 .env
 db/*.db
 data/vault/
+/vault/
 node_modules/
 webui/dist/
 landingpage/dist/

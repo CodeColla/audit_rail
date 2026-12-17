@@ -41,6 +41,13 @@ EVENT_TYPES: tuple[str, ...] = (
     "evidence.uploaded",
     "evidence.expired",
     "answer_library.approved",
+    "trust_access.requested",
+    "trust_access.granted",
+    "trust_access.revoked",
+    "soa.exported",
+    "training.completed",
+    "training.overdue",
+    "access_review.completed",
 )
 
 #: Sent by the "test ping" action only. Not subscribable, and it never counts toward auto-disable.

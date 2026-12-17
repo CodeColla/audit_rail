@@ -10,6 +10,7 @@ import Sign from "./pages/auth/Sign";
 import Dashboard from "./pages/admin/Dashboard";
 import Controls from "./pages/controls/Controls";
 import Frameworks from "./pages/controls/Frameworks";
+import Soa from "./pages/controls/Soa";
 import Mappings from "./pages/documents/Mappings";
 import ControlDetail from "./pages/controls/ControlDetail";
 import Registers from "./pages/registers/Registers";
@@ -20,10 +21,13 @@ import ThirdParties from "./pages/registers/ThirdParties";
 import Incidents from "./pages/registers/Incidents";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
+import Training from "./pages/people/Training";
 import Documents from "./pages/documents/Documents";
 import DocumentDetail from "./pages/documents/DocumentDetail";
 import Audits from "./pages/audits/Audits";
 import AnswerLibrary from "./pages/audits/AnswerLibrary";
+import AccessReviews from "./pages/accessreviews/AccessReviews";
+import AccessReviewCampaign from "./pages/accessreviews/Campaign";
 import Import from "./pages/documents/Import";
 import Workspace from "./pages/audits/Workspace";
 import Evidence from "./pages/admin/Evidence";
@@ -32,6 +36,9 @@ import Tasks from "./pages/admin/Tasks";
 import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
+import TrustSettings from "./pages/admin/TrustSettings";
+import TrustPage from "./pages/trust/TrustPage";
+import TrustAccess from "./pages/trust/TrustAccess";
 import { RequireCan } from "./components/RequireCan";
 
 export default function App() {
@@ -43,6 +50,17 @@ export default function App() {
     return (
       <Routes>
         <Route path="/sign/:token" element={<Sign />} />
+      </Routes>
+    );
+  // #33: the public trust page and a granted visitor's access link. Public and standalone in
+  // every auth state, like /sign/ — a signed-in member previewing their own page must see what
+  // a visitor sees, not be routed into the app.
+  if (window.location.pathname.startsWith("/trust/"))
+    return (
+      <Routes>
+        <Route path="/trust/:slug" element={<TrustPage />} />
+        <Route path="/trust/:slug/access/:token" element={<TrustAccess />} />
+        <Route path="*" element={<TrustPage />} />
       </Routes>
     );
   // The auditor invite link must work in ANY auth state. It used to be routed only in the
@@ -86,9 +104,13 @@ export default function App() {
         <Route path="/mappings/:id" element={<Mappings />} />
         <Route path="/audits/:id" element={<Workspace />} />
         <Route path="/people" element={<People />} />
+        <Route path="/training" element={<Training />} />
+        <Route path="/access-reviews" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviews /></RequireCan>} />
+        <Route path="/access-reviews/:id" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviewCampaign /></RequireCan>} />
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />
+        <Route path="/frameworks/:id/soa" element={<RequireCan module="soa" what="the Statement of Applicability"><Soa /></RequireCan>} />
         {/* P4-S3: the five registers are top-level modules with deep-linkable rows.
             /registers redirects to /risks so old links still work. */}
         <Route path="/registers" element={<Registers />} />
@@ -118,6 +140,7 @@ export default function App() {
         <Route path="/roles" element={<RequireCan module="roles" what="Roles & permissions"><Roles /></RequireCan>} />
         <Route path="/admin" element={<RequireCan module="users" what="Administration"><Admin /></RequireCan>} />
         <Route path="/admin/api-tokens" element={<RequireCan module="org" what="API tokens"><ApiTokens /></RequireCan>} />
+        <Route path="/admin/trust" element={<RequireCan module="trust_center" what="the trust page"><TrustSettings /></RequireCan>} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />

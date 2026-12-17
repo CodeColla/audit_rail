@@ -45,6 +45,8 @@ TEST_APP_URL = os.environ.get("TEST_APP_DATABASE_URL")
 os.environ["DATABASE_URL"] = TEST_APP_URL or TEST_URL
 os.environ["DATABASE_OWNER_URL"] = TEST_URL
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-use")
+# Public trust-page links (#33) are keyed by their own secret; tests that need it missing patch it.
+os.environ.setdefault("TRUST_LINK_SECRET", "test-trust-link-secret-not-for-production-0001")
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ.setdefault("VAULT_DIR", tempfile.mkdtemp(prefix="ar-test-vault-"))
 
@@ -106,9 +108,11 @@ def app_client():
         # DROP SCHEMA removes app_rw's grants. Re-apply the idempotent #25 migration so the
         # app role can see the tables it is supposed to use under RLS.
         from _db import split_sql  # noqa: E402
-        mig = Path(__file__).resolve().parents[1] / "db" / "migrations" / "25-row-level-security.sql"
-        for stmt in split_sql(mig.read_text()):
-            conn.execute(text(stmt))
+        migs = Path(__file__).resolve().parents[1] / "db" / "migrations"
+        # 33 too: it grants app_rw EXECUTE on the #33 pre-tenant lookups (idempotent).
+        for name in ("25-row-level-security.sql", "33-trust-center.sql"):
+            for stmt in split_sql((migs / name).read_text()):
+                conn.execute(text(stmt))
 
         from api.core.auth import hash_password  # noqa: E402
 

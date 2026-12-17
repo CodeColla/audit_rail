@@ -1,4 +1,4 @@
-import { useOrgName } from "../../lib/auth";
+import { useCan, useOrgName } from "../../lib/auth";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../../lib/api";
 import { Bar, Card, Loading, PageHead, Pill } from "../../lib/ui";
@@ -12,6 +12,7 @@ type Dash = {
     expiring_assessments: { id: string; third_party_name: string; expires_at: string; outcome: string | null; status: string }[];
     documents_due: { id: string; title: string; kind: string; next_review_at: string; review_status: string }[];
     open_auditor_asks: { id: string; number: string; text: string; bank_name: string }[];
+    training_due?: { id: string; title: string; due_on: string | null; status: string; full_name: string }[];
   };
 };
 
@@ -65,6 +66,7 @@ function Queue({ title, count, tone, items }:
 
 export default function Dashboard() {
   const orgName = useOrgName();
+  const can = useCan();
   const { data, isLoading } = useQuery({ queryKey: ["dashboard"], queryFn: () => get<Dash>("/dashboard") });
   if (isLoading || !data) return <Loading />;
   const k = data.kpis, q = data.queues;
@@ -112,6 +114,11 @@ export default function Dashboard() {
           items={q.expiring_assessments.map((v) => ({ key: v.id, main: v.third_party_name, meta: `expires ${v.expires_at}`, right: <Pill tone={v.status}>{v.status}</Pill> }))} />
         <Queue title="Open auditor asks" count={q.open_auditor_asks.length} tone="info"
           items={q.open_auditor_asks.map((a) => ({ key: a.id, main: a.text.slice(0, 60), meta: `${a.bank_name} · #${a.number}`, right: <Pill tone="ask_pending">ask</Pill> }))} />
+        {can("training", "view") && q.training_due && (
+          <Queue title="Training due" count={q.training_due.length} tone={q.training_due.some((t) => t.status === "OVERDUE") ? "bad" : "warn"}
+            items={q.training_due.map((t) => ({ key: t.id, main: `${t.full_name} · ${t.title}`, meta: t.due_on ? `due ${t.due_on.slice(0, 10)}` : "no due date",
+              right: <Pill tone={t.status === "OVERDUE" ? "overdue" : "due_soon"}>{t.status === "OVERDUE" ? "overdue" : "due soon"}</Pill> }))} />
+        )}
       </div>
     </>
   );

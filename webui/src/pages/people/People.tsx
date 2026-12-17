@@ -4,6 +4,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { api, errText, get } from "../../lib/api";
 import { useAuth, useCan } from "../../lib/auth";
 import { LookupSelect } from "../registers/Registers";
+import { AssignmentRows } from "./Training";
+import type { Assignment } from "../../lib/training";
 import { Column, DataTable } from "../../components/DataTable";
 import {
   Card, cn, Drawer, inputCls, Loading, Modal, PageHead, Pill,
@@ -415,6 +417,22 @@ function LoginCard({ person }: { person: Detail }) {
   );
 }
 
+/** #31: this person's training history, for anyone who can see Training. */
+function PersonTraining({ id }: { id: string }) {
+  const can = useCan();
+  const { data } = useQuery({ queryKey: ["training", "person", id], queryFn: () => get<Assignment[]>(`/people/${id}/trainings`),
+                              enabled: can("training", "view") });
+  if (!can("training", "view")) return null;
+  return (
+    <div data-testid="person-training">
+      <div className="eyebrow mb-2">Training ({data?.length ?? 0})</div>
+      {!data || data.length === 0
+        ? <Card><div className="text-label text-txt3">No training assigned.</div></Card>
+        : <AssignmentRows rows={data} showPerson={false} />}
+    </div>
+  );
+}
+
 function PersonDrawer({ id, onClose, onEdit }:
   { id: string; onClose: () => void; onEdit: (d: Detail) => void }) {
   const { data } = useQuery({ queryKey: ["person", id], queryFn: () => get<Detail>(`/people/${id}`) });
@@ -449,6 +467,7 @@ function PersonDrawer({ id, onClose, onEdit }:
               <span className="text-caption text-txt3">{r.position}</span>
             </div>))}
       </Card>
+      <PersonTraining id={id} />
       <button onClick={() => onEdit(data)} className="btn btn-primary self-start">Edit person</button>
     </Drawer>
   );

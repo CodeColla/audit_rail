@@ -279,6 +279,10 @@ def main() -> None:
         # superuser has it. Its password is set by the operator, never here.
         for stmt in split_sql((REPO / "db" / "migrations" / "25-row-level-security.sql").read_text()):
             conn.execute(text(stmt))
+        # #33's grants on its pre-tenant lookups need app_rw, which 25 may only just have
+        # created. The file is idempotent, so on a fresh schema this only re-applies grants.
+        for stmt in split_sql((REPO / "db" / "migrations" / "33-trust-center.sql").read_text()):
+            conn.execute(text(stmt))
         print("  role app_rw created (set its password: ALTER ROLE app_rw PASSWORD '...')")
         if not args.blank:
             seed_kiam(conn)

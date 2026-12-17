@@ -5,14 +5,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from api.core.config import INSECURE_JWT_SECRETS, settings
+from api.core.config import INSECURE_JWT_SECRETS, settings, trust_link_secret_problem
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
 from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
                          evidence, frameworks, library, lookups, notifications, org, people,
-                         policies, registers, roles, signing, tasks, templates, api_tokens,
-                         webhooks)
+                         policies, registers, roles, signing, tasks, templates, trust_center,
+                         access_reviews, policy_templates, soa, training, api_tokens, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -74,7 +74,7 @@ def _check_rls_posture() -> None:
         owner_rights_views = [r[0] for r in conn.execute(text(
             "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace "
             "WHERE n.nspname = 'public' AND c.relkind = 'v' AND c.relname = ANY(:v) "
-            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false)"),
+            "AND NOT coalesce('security_invoker=true' = ANY(c.reloptions), false) ORDER BY 1"),
             {"v": [v for v, _fix in _INVOKER_VIEWS]})]
     who = f"{engine.url.username!r}"
     if role:
@@ -93,17 +93,33 @@ def _check_rls_posture() -> None:
             "These tenant tables have no row-level security: " + ", ".join(unprotected) + ".\n"
             "  Re-run db/migrations/25-row-level-security.sql (after the table-creating migrations) or rebuild with scripts/init_db.py.")
     if owner_rights_views:
-        fixes = "\n".join(f"  {v}: {fix}" for v, fix in _INVOKER_VIEWS if v in owner_rights_views)
+        by_fix: dict[str, list[str]] = {}
+        for v, fix in _INVOKER_VIEWS:
+            if v in owner_rights_views:
+                by_fix.setdefault(fix, []).append(v)
+        fixes = "\n".join(f"  {', '.join(vs)}: {fix}" for fix, vs in by_fix.items())
         raise RuntimeError(
             "These views read their tables as the view owner, so row-level security does not "
             "apply and every tenant's rows are visible through them: "
             + ", ".join(owner_rights_views) + ".\n" + fixes)
 
 
-#: Views that must be `security_invoker` (issue #48). A plain view reads its tables as the
-#: view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+#: Views that must be `security_invoker` (issues #48, #55). A plain view reads its tables as
+#: the view's owner, who is exempt from RLS, so app_rw would see every tenant through it.
+#: tests/test_view_security_invoker.py fails if a view in db/schema.sql is missing here.
+_MIG_55 = "psql -f db/migrations/55-view-security-invoker.sql (as the owner)"
 _INVOKER_VIEWS: list[tuple[str, str]] = [
     ("v_evidence_freshness", "psql -f db/migrations/48-evidence-freshness-view.sql (as the owner)"),
+    ("v_activity_chain_breaks", _MIG_55),
+    ("v_people_effective_state", _MIG_55),
+    ("v_evidence_gaps", _MIG_55),
+    ("v_document_expected_signers", _MIG_55),
+    ("v_document_coverage", _MIG_55),
+    ("v_document_missing_signature_rows", _MIG_55),
+    ("v_generated_document_drift", _MIG_55),
+    ("v_soa_reason_for_inclusion", _MIG_55),
+    ("v_assessment_findings", _MIG_55),
+    ("v_work_queue", _MIG_55),
 ]
 
 
@@ -124,6 +140,9 @@ _REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
     ("signing_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("invite_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("trust_center_tenant", "db/migrations/33-trust-center.sql"),
+    ("trust_access_tenant", "db/migrations/33-trust-center.sql"),
+    ("trust_center_any_published", "db/migrations/33-trust-center.sql"),
 ]
 
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
@@ -150,6 +169,40 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
     ("responses", "answer_library_entry_id",
      "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("trust_center", "show_certifications",
+     "-- add the column by hand: psql -f db/migrations/33-trust-center.sql"),
+    ("trust_center_document_access", "access_token_hash",
+     "-- add the column by hand: psql -f db/migrations/33-trust-center.sql"),
+    ("documents", "template_source_key",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("documents", "created_from_document_id",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("policy_template_clauses", "document_id",
+     "-- create the table by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("applicability_statements", "implementation_status",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    ("statements_of_applicability", "last_exported_at",
+     "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    *[(tbl, col, "-- add the columns by hand: psql -f db/migrations/31-training.sql")
+      for tbl, col in (("trainings", "content_url"), ("trainings", "content_file_id"),
+                       ("training_assignments", "completion_note"),
+                       ("training_assignments", "completed_by_user_id"),
+                       ("training_assignments", "waive_note"),
+                       ("training_assignments", "assigned_by_user_id"))],
+    ("access_review_campaigns", "due_at",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_campaigns", "owner_person_id",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "account_name",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_actioned_at",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_actioned_by_person_id",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_note",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_decisions", "seq",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
 ]
 
 
@@ -189,13 +242,15 @@ def _check_schema_drift() -> None:
                        if conn.execute(text("SELECT to_regproc(:n)"),
                                        {"n": name}).scalar() is None]
     if missing_fns:
+        hints = sorted({hint for name, hint in _REQUIRED_FUNCTIONS if name in missing_fns})
         raise RuntimeError(
             f"The database is missing functions this build needs: {', '.join(missing_fns)}.\n"
-            "  Apply db/migrations/25-row-level-security.sql (as the owner).")
+            f"  Apply {' and '.join(hints)} (as the owner).")
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
-        lines = "\n".join(f"  {sql}" for _t, _c, sql in missing)
+        # dict.fromkeys: several columns can share one fix (a whole migration file); say it once.
+        lines = "\n".join(dict.fromkeys(f"  {sql}" for _t, _c, sql in missing))
         cols = ", ".join(f"{tbl}.{col}" for tbl, col, _s in missing)
         raise RuntimeError(
             f"The database is missing columns this build needs: {cols}.\n"
@@ -211,11 +266,40 @@ def _check_schema_drift() -> None:
             "do not show them (as the schema owner):\n" + lines)
 
 
+def _check_trust_link_secret(conn=None) -> None:
+    """Refuse to start while a trust page is published without a usable TRUST_LINK_SECRET (#33).
+
+    Its public document links are keyed by that secret alone (never JWT_SECRET), so the page
+    could not serve them. With nothing published, start and say why publishing is unavailable.
+    Never echo the value. `conn` lets a test look at the database inside its own transaction.
+    """
+    problem = trust_link_secret_problem(settings.trust_link_secret, settings.jwt_secret)
+    if not problem:
+        return
+    query = text("SELECT trust_center_any_published()")
+    if conn is not None:
+        published = conn.execute(query).scalar()
+    else:
+        with engine.connect() as c:
+            published = c.execute(query).scalar()
+    if published:
+        raise RuntimeError(
+            f"TRUST_LINK_SECRET is {problem}, but a trust page is published, so the API will not "
+            "start.\n"
+            "  Set a dedicated secret (32+ random characters, not JWT_SECRET) in the API env file\n"
+            "  (.env locally, _docker/env/api.env in Docker):\n"
+            "    TRUST_LINK_SECRET=$(openssl rand -hex 32)\n"
+            "  Keep it stable: changing it changes every public document link.")
+    logger.warning(f"TRUST_LINK_SECRET is {problem}: trust pages can be edited but not published, "
+                   "and the public trust routes answer 404 until it is set.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
     _check_jwt_secret(settings.jwt_secret)
     _preflight()
+    _check_trust_link_secret()
     reflect_schema()
     from api.core import mailer
     if not mailer.is_configured():
@@ -273,9 +357,14 @@ app.include_router(assessments.router, prefix="/api")
 app.include_router(answer_library.router, prefix="/api")
 app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
+app.include_router(access_reviews.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
+app.include_router(policy_templates.router, prefix="/api")
+app.include_router(policy_templates.documents_router, prefix="/api")
+app.include_router(soa.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
+app.include_router(training.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
 app.include_router(activity.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")
@@ -284,11 +373,16 @@ app.include_router(roles.router, prefix="/api")
 app.include_router(lookups.router, prefix="/api")
 app.include_router(api_tokens.router, prefix="/api")
 app.include_router(webhooks.router, prefix="/api")
+app.include_router(trust_center.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
 app.include_router(signing.router, prefix="/api")
+
+# PUBLIC, unauthenticated: the trust page /trust/{slug} (#33). Every route resolves the tenant
+# from the published slug or the access-token hash before it reads anything.
+app.include_router(trust_center.public_router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

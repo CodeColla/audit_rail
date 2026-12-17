@@ -92,7 +92,7 @@ build.
 **3. Configure and run**, on each server:
 
 ```bash
-cp _docker/env/api.env.example _docker/env/api.env    # fill in DATABASE_URL + JWT_SECRET
+cp _docker/env/api.env.example _docker/env/api.env    # fill in DATABASE_URL, JWT_SECRET, TRUST_LINK_SECRET, FORWARDED_ALLOW_IPS
 cp _docker/env/ui.env.example  _docker/env/ui.env    # API_URL: see the two modes in the file
 ./_docker/scripts/service_ctl.sh up 1                # on the API server
 ./_docker/scripts/service_ctl.sh up 2                # on the UI server
@@ -142,6 +142,31 @@ Four ways to get this wrong, all of which fail quietly:
   tenant in its URL — the tenant comes from the JWT. A URL-keyed cache would serve one
   customer's logo to another. nginx does not cache unless you configure `proxy_cache`; do not.
 - **Serving `/api` from the SPA fallback.** Keep it a separate `location`.
+
+**Tell the API which address is your nginx: `FORWARDED_ALLOW_IPS`.** The public trust page
+(1.3, #33) rate-limits by visitor address, and the visitor's address comes from the
+`X-Forwarded-For` your nginx appends — believed only when the connection comes from an address
+in `FORWARDED_ALLOW_IPS` (comma-separated IPs or CIDRs). Both uvicorn and the API itself read it.
+The default is `127.0.0.1`, and it must **never** be `*`: with `*` any client can choose its own
+address by sending the header. Set it to your nginx *as the API container sees it*:
+
+| How `/api` reaches the API | `FORWARDED_ALLOW_IPS` |
+| --- | --- |
+| host nginx → published port `5007` (the block above) | the `audit-rail` network's **gateway**, e.g. `172.18.0.1` — Docker's port forwarding makes host connections arrive from it, not from `127.0.0.1` |
+| UI container forwards `/api` (`API_URL=http://audit-rail-api:5007`) | the `audit-rail` network **CIDR**, e.g. `172.18.0.0/16` (the UI container's address changes on recreate) |
+| nginx on another server | that server's address as seen from the API host |
+
+```bash
+docker network inspect audit-rail -f '{{range .IPAM.Config}}{{.Gateway}} {{.Subnet}}{{end}}'
+```
+
+nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for` and `X-Real-IP $remote_addr`, as
+in the block above; the UI container's nginx already does. The API takes the right-most
+forwarded hop that is not itself a trusted proxy, so whatever a client writes at the left of
+the header is ignored — even if uvicorn were started with `*`. Getting it wrong fails quietly
+in one of two directions: too narrow, and every visitor shares one rate-limit bucket (the page
+starts answering 429 to real people); too wide, and anyone who can reach port 5007 directly can
+pick their own address. Keep 5007 firewalled to your nginx either way.
 
 **5. Sign up** at `https://ar.iam-kiam.com/signup`.
 
@@ -194,6 +219,16 @@ start while `JWT_SECRET` is empty or one of them: the log says `JWT_SECRET is ..
 not start`, and the container exits (code 3) without ever accepting a connection on 5007. With
 `WEB_CONCURRENCY` above 1, uvicorn's supervisor restarts each refusing worker instead of exiting,
 so the container stays up, unhealthy, repeating that line. It still never serves a request.
+
+**`TRUST_LINK_SECRET` must be set before a trust page is published (1.3, #33).** Public trust
+page document links are HMACs under this key — deliberately its own secret, never derived from
+`JWT_SECRET`. It must be 32+ characters, not `CHANGE_ME` or a repo sample, and not the
+`JWT_SECRET` value (`openssl rand -hex 32`). Without it the API starts, the Trust page screen
+says publishing is unavailable, saving with *Published* on is refused, and `/api/trust/*`
+answers 404 as if no page were published. If a page is *already* published and the secret is
+missing, the API refuses to start: the log says `TRUST_LINK_SECRET is ... but a trust page is
+published, so the API will not start`. **Changing it changes every public document link**:
+links already shared or bookmarked stop resolving (404) until visitors reload the trust page.
 
 **One scheduler.** `SCHEDULER_ENABLED` starts an in-process job runner with no shared lock that
 *creates* task rows. Exactly one container may have it true, and keep `WEB_CONCURRENCY=1` while
