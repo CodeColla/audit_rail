@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from api.core.auth import Principal, get_current_user
-from api.core.permissions import require
+from api.core.permissions import load_permissions, require
 from api.core.database import get_conn, t
-from api.core.util import evidence_status, review_status, today_iso
+from api.core.util import add_days, evidence_status, review_status, today_iso
+
+#: #31: training rows reach the dashboard this many days before they are due.
+TRAINING_QUEUE_DAYS = 14
 
 router = APIRouter(prefix="/dashboard", tags=["dashboard"])
 
@@ -121,6 +124,21 @@ def dashboard(user: Principal = Depends(require("dashboard", "view")), conn=Depe
         .where(a.c.tenant_id == tid, r.c.workflow_status == "ask_pending")
         .limit(20)).mappings()]
 
+    # #31: training rows come from v_work_queue, the view built for exactly this queue. The
+    # explicit tenant filter keeps this correct whether or not the view is security_invoker yet
+    # (#55 switches it): a view still running as its owner would otherwise return every tenant.
+    training_due = []
+    if ("training", "view") in load_permissions(user):
+        training_due = [dict(x) for x in conn.execute(text(
+            "SELECT w.entity_id AS id, w.title, w.due_on, ta.status, p.full_name "
+            "FROM v_work_queue w "
+            "JOIN training_assignments ta ON ta.id = w.entity_id AND ta.tenant_id = w.tenant_id "
+            "JOIN people p ON p.id = w.owner_person_id AND p.tenant_id = w.tenant_id "
+            "WHERE w.tenant_id = :t AND w.kind = 'training_due' "
+            "AND (w.due_on IS NULL OR substr(w.due_on, 1, 10) <= :h) "
+            "ORDER BY ta.status = 'OVERDUE' DESC, w.due_on NULLS LAST, p.full_name LIMIT 50"),
+            {"t": tid, "h": add_days(today, TRAINING_QUEUE_DAYS)}).mappings()]
+
     return {
         "kpis": kpis,
         "readiness_by_bank": readiness,
@@ -133,5 +151,6 @@ def dashboard(user: Principal = Depends(require("dashboard", "view")), conn=Depe
             "documents_due": sorted(documents_due,
                                     key=lambda x: x["next_review_at"] or "9999"),
             "open_auditor_asks": open_asks,
+            "training_due": training_due,
         },
     }

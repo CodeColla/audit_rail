@@ -35,6 +35,9 @@ CRUD = (VIEW, ADD, EDIT, DELETE)
 MODULES: dict[str, tuple[str, ...]] = {
     "dashboard":     (VIEW,),
     "people":        CRUD,
+    # #32: periodic access reviews. ADD creates a campaign; EDIT runs it (import, start, decide
+    # any entry, mark revokes actioned, complete); DELETE removes a draft campaign.
+    "access_reviews": CRUD,
     "users":         CRUD,                      # logins, memberships, invites
     "roles":         CRUD,                      # the RBAC screen itself
     "org":           (VIEW, EDIT, ADD),         # organisation settings; ADD = create another
@@ -43,6 +46,11 @@ MODULES: dict[str, tuple[str, ...]] = {
     # who may edit may approve, their own entries included); entries are retired, not deleted.
     "answer_library": (VIEW, EDIT),
     "controls":      CRUD,
+    # #29: the Statement of Applicability of each framework. Separate from `controls` because
+    # declaring a clause in or out of scope is an ISMS sign-off, often held by fewer people
+    # than those who edit controls. EDIT covers applicability, justification, implementation
+    # status and storing an export snapshot.
+    "soa":           (VIEW, EDIT),
     "evidence":      CRUD,
     "documents":     CRUD + (APPROVE, PUBLISH),
     "risks":         CRUD,
@@ -52,6 +60,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     "incidents":     CRUD,
     "obligations":   CRUD,                      # hidden in the UI, still permissioned
     "tasks":         CRUD,
+    # #31: catalogue + assignments. Completing one's OWN assignment (or a direct report's)
+    # needs no module permission at all; see _can_complete in api/routers/training.py.
+    "training":      CRUD,
     "reports":       (VIEW,),
     # #33: the public trust page. EDIT = settings and publishing (an admin act: it puts things
     # on the internet); APPROVE = working the access-request queue (grant, reject, revoke).
@@ -60,14 +71,14 @@ MODULES: dict[str, tuple[str, ...]] = {
 
 #: Human labels for the role editor.
 MODULE_LABELS = {
-    "dashboard": "Dashboard", "people": "People", "users": "Users & logins",
+    "dashboard": "Dashboard", "people": "People", "access_reviews": "Access reviews", "users": "Users & logins",
     "roles": "Roles & permissions", "org": "Organisation", "audits": "Audits",
     "answer_library": "Answer library",
-    "controls": "Controls", "evidence": "Evidence", "documents": "Documents",
+    "controls": "Controls", "soa": "Statement of Applicability", "evidence": "Evidence", "documents": "Documents",
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
     "third_parties": "Third parties", "incidents": "Incidents",
-    "obligations": "Obligations", "tasks": "Tasks", "reports": "Reports",
-    "trust_center": "Trust page",
+    "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
+    "reports": "Reports", "trust_center": "Trust page",
 }
 
 

@@ -328,8 +328,13 @@ CREATE TABLE trainings (
     status          text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETIRED')),
     created_at      iso_ts NOT NULL DEFAULT now_iso(),
     updated_at      iso_ts NOT NULL DEFAULT now_iso(),
+    -- #31: the course itself is a link, an uploaded PDF, or both. No player in the app.
+    content_url     text CONSTRAINT trainings_content_url_http CHECK (content_url ~* '^https?://'),
+    content_file_id text,
     UNIQUE (id, tenant_id),
-    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT trainings_content_file_fk FOREIGN KEY (content_file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE SET NULL (content_file_id)
 );
 
 -- Who owes which training by when; completion is evidenced, not asserted.
@@ -345,6 +350,11 @@ CREATE TABLE training_assignments (
                      CHECK (status IN ('ASSIGNED', 'COMPLETED', 'OVERDUE', 'WAIVED')),
     created_at   iso_ts NOT NULL DEFAULT now_iso(),
     updated_at   iso_ts NOT NULL DEFAULT now_iso(),
+    -- #31: the note half of "optional evidence", who did what, and why a waiver was granted.
+    completion_note      text,
+    completed_by_user_id text REFERENCES users(id),
+    waive_note           text,
+    assigned_by_user_id  text REFERENCES users(id),
     UNIQUE (id, tenant_id),
     UNIQUE (training_id, person_id, due_at),
     CONSTRAINT ta_done_needs_ts CHECK (status <> 'COMPLETED' OR completed_at IS NOT NULL),
@@ -630,9 +640,13 @@ CREATE TABLE access_review_campaigns (
     started_at   iso_ts,
     completed_at iso_ts,
     document_id  text,                              -- FK added in CROSS-LAYER section
+    due_at       iso_ts,                            -- #32
+    owner_person_id text,                           -- #32: who runs the campaign
     created_at   iso_ts NOT NULL DEFAULT now_iso(),
     updated_at   iso_ts NOT NULL DEFAULT now_iso(),
-    UNIQUE (id, tenant_id)
+    UNIQUE (id, tenant_id),
+    CONSTRAINT arc_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (owner_person_id)
 );
 
 -- CSV-first: no connectors needed. The upload lands in the file vault (sha256 for free).
@@ -658,6 +672,7 @@ CREATE TABLE access_review_entries (
     source_id      text NOT NULL,
     person_id      text,
     email          text,
+    account_name   text,                            -- #32: for accounts without an email
     roles          text[] NOT NULL DEFAULT '{}',
     is_admin       boolean NOT NULL DEFAULT false,
     mfa_status     text CHECK (mfa_status IN ('ENABLED', 'DISABLED', 'UNKNOWN')),
@@ -669,15 +684,24 @@ CREATE TABLE access_review_entries (
     decision_note  text,
     decided_by_person_id text,
     decided_at     iso_ts,
+    -- #32: a REVOKE is only recorded here; it is removed in the source system by hand and
+    -- then marked actioned with a note. No follow-up task is created (the project owner, 17 Dec 2026).
+    revocation_actioned_at           iso_ts,
+    revocation_actioned_by_person_id text,
+    revocation_note                  text,
     created_at     iso_ts NOT NULL DEFAULT now_iso(),
     updated_at     iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
     CONSTRAINT are_decided_needs_who CHECK (decision = 'PENDING'
                                             OR (decided_by_person_id IS NOT NULL AND decided_at IS NOT NULL)),
+    CONSTRAINT are_actioned_needs_revoke CHECK (revocation_actioned_at IS NULL
+                                            OR (decision = 'REVOKE' AND revocation_actioned_by_person_id IS NOT NULL)),
     FOREIGN KEY (campaign_id, tenant_id)          REFERENCES access_review_campaigns (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (source_id, tenant_id)            REFERENCES access_review_sources   (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (person_id, tenant_id)            REFERENCES people (id, tenant_id) ON DELETE SET NULL (person_id),
-    FOREIGN KEY (decided_by_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+    FOREIGN KEY (decided_by_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT are_actioned_by_fk FOREIGN KEY (revocation_actioned_by_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT
 );
 
 -- The 15 flags, one row each + its reason. Replaces the docs' parallel flags[]/flag_reasons[]:
@@ -700,6 +724,9 @@ CREATE TABLE access_review_decisions (
     note             text,
     decided_by_person_id text,
     decided_at       iso_ts NOT NULL DEFAULT now_iso(),
+    -- #32: insertion order. decided_at is second-resolution, so two decisions on one entry in
+    -- the same second tie; history reads sort by (decided_at, seq), as incident_events does.
+    seq              bigserial NOT NULL,
     UNIQUE (id, tenant_id),
     FOREIGN KEY (entry_id, tenant_id)             REFERENCES access_review_entries (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (decided_by_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
@@ -835,11 +862,16 @@ CREATE TABLE statements_of_applicability (
     name         text NOT NULL,
     framework_id text NOT NULL,
     document_id  text,                              -- FK added in CROSS-LAYER section
+    -- #29: when "Export SoA" last stored a snapshot into document_id, and who did it.
+    last_exported_at         iso_ts,
+    last_exported_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
     created_at   iso_ts NOT NULL DEFAULT now_iso(),
     updated_at   iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
     FOREIGN KEY (framework_id, tenant_id) REFERENCES frameworks (id, tenant_id) ON DELETE RESTRICT
 );
+-- #29: one SoA per framework (decision 3: every framework gets its own).
+CREATE UNIQUE INDEX uq_soa_framework ON statements_of_applicability (tenant_id, framework_id);
 
 -- Per-clause applicable/justification. reason-for-inclusion is DERIVED, not stored
 -- (v_soa_reason_for_inclusion) — it falls out of the risk/obligation graph.
@@ -850,12 +882,31 @@ CREATE TABLE applicability_statements (
     clause_id     text NOT NULL,
     applicable    boolean NOT NULL DEFAULT true,
     justification text,
+    -- #29. NULL = not set yet; the API then suggests one from readiness (covered/stale/uncovered).
+    implementation_status text CHECK (implementation_status IN
+                              ('NOT_STARTED', 'PLANNED', 'PARTIAL', 'IMPLEMENTED')),
+    updated_at         iso_ts,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
     UNIQUE (id, tenant_id),
     UNIQUE (soa_id, clause_id),
     CONSTRAINT as_na_needs_reason CHECK (applicable OR justification IS NOT NULL),
     FOREIGN KEY (soa_id, tenant_id)    REFERENCES statements_of_applicability (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (clause_id, tenant_id) REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE
 );
+
+
+-- #29: which framework clauses a policy TEMPLATE (documents.document_type = 'TEMPLATE') is
+-- written for. Drives the template library's framework filter and the readiness report's
+-- "suggested policy template". FKs are added in the CROSS-LAYER section (documents comes later).
+CREATE TABLE policy_template_clauses (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    document_id text NOT NULL,
+    clause_id   text NOT NULL,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (document_id, clause_id),
+    FOREIGN KEY (clause_id, tenant_id) REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX idx_ptc_clause ON policy_template_clauses (tenant_id, clause_id);
 
 
 -- =====================================================================================
@@ -893,6 +944,11 @@ CREATE TABLE documents (
     trust_visibility      text NOT NULL DEFAULT 'NONE'
                               CHECK (trust_visibility IN ('NONE', 'PRIVATE', 'PUBLIC')),
     legacy_policy_id      text,                     -- provenance from the folded policies table
+    -- #29: the built-in catalogue key on a TEMPLATE copied from api/domain/policy_templates.py
+    -- (makes "Load starter templates" idempotent), and the template a document was started
+    -- from (FK added in CROSS-LAYER section; SET NULL, so deleting a template never touches it).
+    template_source_key   text,
+    created_from_document_id text,
     created_at            iso_ts NOT NULL DEFAULT now_iso(),
     updated_at            iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
@@ -1843,6 +1899,13 @@ ALTER TABLE signing_tokens ADD CONSTRAINT st_target_trust_fk
     FOREIGN KEY (trust_access_id, tenant_id)
     REFERENCES trust_center_document_access (id, tenant_id) ON DELETE CASCADE;
 
+ALTER TABLE policy_template_clauses ADD CONSTRAINT ptc_document_fk
+    FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE CASCADE;
+
+ALTER TABLE documents ADD CONSTRAINT documents_created_from_fk
+    FOREIGN KEY (created_from_document_id, tenant_id) REFERENCES documents (id, tenant_id)
+    ON DELETE SET NULL (created_from_document_id);
+
 ALTER TABLE statements_of_applicability ADD CONSTRAINT soa_document_fk
     FOREIGN KEY (document_id, tenant_id) REFERENCES documents (id, tenant_id) ON DELETE RESTRICT;
 
@@ -1891,9 +1954,15 @@ ALTER TABLE tasks ADD CONSTRAINT tasks_assessment_fk
 CREATE UNIQUE INDEX uq_document_single_draft ON document_versions (document_id) WHERE status = 'DRAFT';
 -- One open approval round per version.
 CREATE UNIQUE INDEX uq_approval_single_open  ON document_approvals (document_version_id) WHERE status = 'PENDING';
--- One live GENERATED document per generator per tenant (no two Risk Lists).
+-- One live GENERATED document per generator per tenant (no two Risk Lists). Not for 'soa':
+-- every framework has its own SoA document (#29), pinned by statements_of_applicability.document_id.
 CREATE UNIQUE INDEX uq_one_generator_doc ON documents (tenant_id, generator_key)
-    WHERE generator_key IS NOT NULL AND status = 'ACTIVE';
+    WHERE generator_key IS NOT NULL AND generator_key <> 'soa' AND status = 'ACTIVE';
+-- #29: a built-in template is copied into an organisation at most once.
+CREATE UNIQUE INDEX uq_documents_template_source ON documents (tenant_id, template_source_key)
+    WHERE template_source_key IS NOT NULL;
+CREATE INDEX idx_documents_created_from ON documents (tenant_id, created_from_document_id)
+    WHERE created_from_document_id IS NOT NULL;
 -- One live guest grant per auditor per assessment — PARTIAL, so a revoked auditor can be
 -- re-invited. This REPLACES the ported unconditional UNIQUE (assessment_id, user_id).
 CREATE UNIQUE INDEX uq_guest_live ON assessment_guests (assessment_id, user_id) WHERE revoked_at IS NULL;
@@ -2031,7 +2100,8 @@ CREATE TRIGGER trg_activity_seal BEFORE INSERT ON activity_log
     FOR EACH ROW EXECUTE FUNCTION activity_log_seal();
 
 -- Nightly verification; ship the (empty) output to the auditor.
-CREATE VIEW v_activity_chain_breaks AS
+-- security_invoker: see the VIEWS section below (#55).
+CREATE VIEW v_activity_chain_breaks WITH (security_invoker = true) AS
 SELECT a.tenant_id, a.seq, 'entry_hash mismatch' AS problem
   FROM activity_log a
  WHERE a.entry_hash <> activity_entry_hash(a.prev_hash, a.tenant_id, a.seq, a.actor_kind,
@@ -2207,6 +2277,7 @@ CREATE INDEX ix_incidents_touched     ON incidents (tenant_id, updated_at);
 CREATE INDEX ix_obligations_touched   ON obligations (tenant_id, updated_at);
 CREATE INDEX ix_findings_touched      ON findings (tenant_id, updated_at);
 CREATE INDEX ix_ta_touched            ON training_assignments (tenant_id, updated_at);
+CREATE INDEX ix_ta_person             ON training_assignments (tenant_id, person_id);
 
 -- ---- THE CROSSWALK + navigation ------------------------------------------------------
 CREATE INDEX idx_qcm_question     ON question_control_map (question_id);
@@ -2259,10 +2330,13 @@ CREATE INDEX ix_are_roles        ON access_review_entries USING gin (roles);
 -- VIEWS — the dashboard is SELECTs, not hand-written UNIONs in Python.
 -- NOTE: api/database.py reflects with views=False, so t('...') CANNOT see these. They are
 -- for raw-SQL reads (conn.execute(text(...))), exports and reporting — not Core queries.
+-- EVERY view here is `security_invoker = true` (#48, #55): a plain view reads its tables as
+-- its OWNER, who is exempt from RLS, so app_rw would see every tenant's rows through it.
+-- api/main.py's _INVOKER_VIEWS must list each view (a test fails otherwise). Needs PG 15+.
 -- =====================================================================================
 
 -- Contract dates are authoritative over the stored flag.
-CREATE VIEW v_people_effective_state AS
+CREATE VIEW v_people_effective_state WITH (security_invoker = true) AS
 SELECT p.*,
        CASE WHEN p.state = 'INACTIVE' THEN 'INACTIVE'
             WHEN p.contract_end_date IS NOT NULL
@@ -2292,7 +2366,7 @@ SELECT e.*,
 --      12-month requirement still goes STALE. Previously it never could.
 --   2. Ranking is by EFFECTIVE expiry, not `coalesce(valid_until,'infinity')`, which sorted
 --      no-expiry evidence FIRST and let one legacy NULL-expiry upload mask the gap forever.
-CREATE VIEW v_evidence_gaps AS
+CREATE VIEW v_evidence_gaps WITH (security_invoker = true) AS
 SELECT r.tenant_id, r.id AS requirement_id, r.control_id, c.code AS control_code,
        c.statement, r.evidence_type, r.cadence_months, r.is_mandatory, c.owner_person_id,
        CASE WHEN e.id IS NULL THEN 'MISSING' ELSE 'STALE' END AS gap_kind,
@@ -2321,7 +2395,7 @@ SELECT r.tenant_id, r.id AS requirement_id, r.control_id, c.code AS control_code
 
 -- D-AUDIENCE. Who SHOULD attest a published version, resolved from the audience rules —
 -- computed live from people, so someone hired AFTER publish appears immediately.
-CREATE VIEW v_document_expected_signers AS
+CREATE VIEW v_document_expected_signers WITH (security_invoker = true) AS
 SELECT DISTINCT dv.id AS document_version_id, dv.tenant_id, p.id AS person_id
   FROM document_versions dv
   JOIN documents d          ON d.id = dv.document_id
@@ -2340,7 +2414,7 @@ SELECT DISTINCT dv.id AS document_version_id, dv.tenant_id, p.id AS person_id
 -- EXEMPT people leave BOTH sides of the ratio (an exemption excuses a person, it must not
 -- drag the % down): `expected` counts audience members who are not EXEMPT for this version,
 -- `signed` counts the SIGNED. Join is unfiltered so the FILTERs can see the EXEMPT state.
-CREATE VIEW v_document_coverage AS
+CREATE VIEW v_document_coverage WITH (security_invoker = true) AS
 SELECT dv.tenant_id, dv.document_id, dv.id AS version_id, dv.version_label,
        count(*) FILTER (WHERE s.state IS DISTINCT FROM 'EXEMPT')          AS expected,
        count(*) FILTER (WHERE s.state = 'SIGNED')                         AS signed,
@@ -2357,7 +2431,7 @@ SELECT dv.tenant_id, dv.document_id, dv.id AS version_id, dv.version_label,
  GROUP BY dv.tenant_id, dv.document_id, dv.id, dv.version_label;
 
 -- Anyone in the audience with no signature row at all — the queue that re-materialises them.
-CREATE VIEW v_document_missing_signature_rows AS
+CREATE VIEW v_document_missing_signature_rows WITH (security_invoker = true) AS
 SELECT x.tenant_id, x.document_version_id, x.person_id
   FROM v_document_expected_signers x
   LEFT JOIN document_signatures s ON s.document_version_id = x.document_version_id
@@ -2369,7 +2443,7 @@ SELECT x.tenant_id, x.document_version_id, x.person_id
 -- removing a risk after publish left the document silently misrepresenting the register —
 -- the exact failure D-GENERATED exists to prevent (the M2 fix). generator_key is also
 -- CHECK-constrained on documents, so a typo can no longer fall through this CASE to NULL.
-CREATE VIEW v_generated_document_drift AS
+CREATE VIEW v_generated_document_drift WITH (security_invoker = true) AS
 SELECT d.tenant_id, d.id AS document_id, d.title, d.generator_key,
        dv.version_label, dv.published_at,
        dv.source_row_count, src.row_count      AS current_row_count,
@@ -2404,7 +2478,7 @@ SELECT d.tenant_id, d.id AS document_id, d.title, d.generator_key,
 -- document_versions.content_sha256. The view is the cheap always-on probe.
 
 -- F5: the SoA's reason-for-inclusion is DERIVED from the graph, never stored.
-CREATE VIEW v_soa_reason_for_inclusion AS
+CREATE VIEW v_soa_reason_for_inclusion WITH (security_invoker = true) AS
 SELECT s.id AS soa_id, s.tenant_id, fc.id AS clause_id, fc.ref, fc.title,
        aps.applicable, aps.justification,
        EXISTS (SELECT 1 FROM control_clause_map m JOIN risk_links rl ON rl.control_id = m.control_id
@@ -2421,14 +2495,14 @@ SELECT s.id AS soa_id, s.tenant_id, fc.id AS clause_id, fc.ref, fc.title,
 
 -- Compat for the org-level findings move (R9): the shape the old
 -- findings-per-assessment handlers expect. Raw SQL / exports only (see the views=False note).
-CREATE VIEW v_assessment_findings AS
+CREATE VIEW v_assessment_findings WITH (security_invoker = true) AS
 SELECT f.*, fa.assessment_id, fa.response_id, fa.raised_by_user_id, fa.raised_at
   FROM findings f JOIN finding_assessments fa ON fa.finding_id = f.id;
 
 -- ***THE DASHBOARD.*** Everything anyone owes, one shape, one ORDER BY. Every branch hits a
 -- partial index above. Not an API contract — swap for a matview if it ever slows down.
 --   SELECT * FROM v_work_queue WHERE tenant_id = $1 AND due_on <= to_char(...)
-CREATE VIEW v_work_queue AS
+CREATE VIEW v_work_queue WITH (security_invoker = true) AS
 SELECT tenant_id, kind, entity_type, entity_id, title, due_on, owner_person_id FROM (
   SELECT tr.tenant_id, 'task_due' AS kind, 'task_run' AS entity_type, tr.id AS entity_id,
          t.title, tr.due_at AS due_on, t.assignee_person_id AS owner_person_id

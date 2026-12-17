@@ -26,14 +26,13 @@ import hashlib
 import re
 import secrets
 import uuid
-from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import delete, func, insert, select, text, update
 
 from api.core import activity, storage, webhooks
-from api.rendering import branding, docx_export, imagefile, render, xlsx_io
+from api.rendering import branding, docx_export, filenames, imagefile, render, xlsx_io
 from api.domain import email_outbox, email_templates, vocabularies
 from api.core.auth import Principal
 from api.rendering.html_sanitize import sanitize_document_html
@@ -178,18 +177,8 @@ def _latest_approval(conn, version_id: str):
             "can_publish": a["status"] == "APPROVED"}
 
 
-def _disposition(disposition: str, filename: str) -> str:
-    """A Content-Disposition header that survives a non-English document title.
-
-    Starlette encodes response headers as latin-1, so interpolating a title raw meant any
-    character above U+00FF — Devanagari, Tamil, a stray curly quote — raised
-    UnicodeEncodeError and 500'd the download. RFC 5987 gives the real name via filename*
-    and keeps an ASCII filename= for older clients.
-    """
-    clean = "".join(ch for ch in filename if ch.isprintable() and ch not in '"\\/').strip()
-    ascii_name = clean.encode("ascii", "replace").decode("ascii").replace("?", "_")
-    return (f'{disposition}; filename="{ascii_name}"; '
-            f"filename*=UTF-8''{quote(clean, safe='')}")
+#: Kept under its old name: every download route in this file calls it.
+_disposition = filenames.content_disposition
 
 
 def image_resolver(conn, tenant_id: str):
@@ -398,6 +387,7 @@ def document_types(user: Principal = Depends(require("documents", "view"))):
 @router.get("")
 def list_documents(document_type: str | None = Query(None), status: str | None = Query(None),
                    q: str | None = Query(None), include_archived: bool = Query(False),
+                   include_templates: bool = Query(False),
                    user: Principal = Depends(require("documents", "view")), conn=Depends(get_conn)):
     d, ppl, dv = t("documents"), t("people"), t("document_versions")
     stmt = (select(d, ppl.c.full_name.label("owner_name"))
@@ -409,6 +399,10 @@ def list_documents(document_type: str | None = Query(None), status: str | None =
         stmt = stmt.where(d.c.status != "ARCHIVED")
     if document_type:
         stmt = stmt.where(d.c.document_type == document_type)
+    elif not include_templates:
+        # #29: templates have their own tab (and every new organisation gets fifteen); they
+        # are starting text, not documents of record, so the plain list leaves them out.
+        stmt = stmt.where(d.c.document_type != "TEMPLATE")
     if q:
         stmt = stmt.where(func.lower(d.c.title).like(f"%{q.lower()}%"))
     # issue #13: same count-and-merge shape as evidence.py's _link_counts(). "Audits linked"
