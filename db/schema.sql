@@ -640,9 +640,13 @@ CREATE TABLE access_review_campaigns (
     started_at   iso_ts,
     completed_at iso_ts,
     document_id  text,                              -- FK added in CROSS-LAYER section
+    due_at       iso_ts,                            -- #32
+    owner_person_id text,                           -- #32: who runs the campaign
     created_at   iso_ts NOT NULL DEFAULT now_iso(),
     updated_at   iso_ts NOT NULL DEFAULT now_iso(),
-    UNIQUE (id, tenant_id)
+    UNIQUE (id, tenant_id),
+    CONSTRAINT arc_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (owner_person_id)
 );
 
 -- CSV-first: no connectors needed. The upload lands in the file vault (sha256 for free).
@@ -668,6 +672,7 @@ CREATE TABLE access_review_entries (
     source_id      text NOT NULL,
     person_id      text,
     email          text,
+    account_name   text,                            -- #32: for accounts without an email
     roles          text[] NOT NULL DEFAULT '{}',
     is_admin       boolean NOT NULL DEFAULT false,
     mfa_status     text CHECK (mfa_status IN ('ENABLED', 'DISABLED', 'UNKNOWN')),
@@ -679,15 +684,24 @@ CREATE TABLE access_review_entries (
     decision_note  text,
     decided_by_person_id text,
     decided_at     iso_ts,
+    -- #32: a REVOKE is only recorded here; it is removed in the source system by hand and
+    -- then marked actioned with a note. No follow-up task is created (the project owner, 17 Dec 2026).
+    revocation_actioned_at           iso_ts,
+    revocation_actioned_by_person_id text,
+    revocation_note                  text,
     created_at     iso_ts NOT NULL DEFAULT now_iso(),
     updated_at     iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
     CONSTRAINT are_decided_needs_who CHECK (decision = 'PENDING'
                                             OR (decided_by_person_id IS NOT NULL AND decided_at IS NOT NULL)),
+    CONSTRAINT are_actioned_needs_revoke CHECK (revocation_actioned_at IS NULL
+                                            OR (decision = 'REVOKE' AND revocation_actioned_by_person_id IS NOT NULL)),
     FOREIGN KEY (campaign_id, tenant_id)          REFERENCES access_review_campaigns (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (source_id, tenant_id)            REFERENCES access_review_sources   (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (person_id, tenant_id)            REFERENCES people (id, tenant_id) ON DELETE SET NULL (person_id),
-    FOREIGN KEY (decided_by_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+    FOREIGN KEY (decided_by_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT are_actioned_by_fk FOREIGN KEY (revocation_actioned_by_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT
 );
 
 -- The 15 flags, one row each + its reason. Replaces the docs' parallel flags[]/flag_reasons[]:
@@ -710,6 +724,9 @@ CREATE TABLE access_review_decisions (
     note             text,
     decided_by_person_id text,
     decided_at       iso_ts NOT NULL DEFAULT now_iso(),
+    -- #32: insertion order. decided_at is second-resolution, so two decisions on one entry in
+    -- the same second tie; history reads sort by (decided_at, seq), as incident_events does.
+    seq              bigserial NOT NULL,
     UNIQUE (id, tenant_id),
     FOREIGN KEY (entry_id, tenant_id)             REFERENCES access_review_entries (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (decided_by_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT

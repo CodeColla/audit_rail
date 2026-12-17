@@ -35,6 +35,7 @@ def test_event_catalogue_is_the_issue_scope():
         "answer_library.approved",          # #28
         "soa.exported",                     # #29
         "training.completed", "training.overdue",   # #31
+        "access_review.completed",          # #32
     }
 
 

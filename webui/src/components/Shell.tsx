@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap,
+  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../lib/api";
@@ -40,12 +40,13 @@ const NAV: { section: string; items: {
     { to: "/people", label: "People", icon: Users, module: "people" },
     // #31: also shown without training.view to anyone linked to a person, for My training.
     { to: "/training", label: "Training", icon: GraduationCap, module: "training", badge: "New" },
+    { to: "/access-reviews", label: "Access reviews", icon: UserCheck, module: "access_reviews", badge: "New" },
     { to: "/reports", label: "Reports", icon: BarChart3, module: "reports" },
   ]},
 ];
 
 const TITLES: Record<string, string> = {
-  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training",
+  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training", "/access-reviews": "Access reviews",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",

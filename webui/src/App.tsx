@@ -26,6 +26,8 @@ import Documents from "./pages/documents/Documents";
 import DocumentDetail from "./pages/documents/DocumentDetail";
 import Audits from "./pages/audits/Audits";
 import AnswerLibrary from "./pages/audits/AnswerLibrary";
+import AccessReviews from "./pages/accessreviews/AccessReviews";
+import AccessReviewCampaign from "./pages/accessreviews/Campaign";
 import Import from "./pages/documents/Import";
 import Workspace from "./pages/audits/Workspace";
 import Evidence from "./pages/admin/Evidence";
@@ -89,6 +91,8 @@ export default function App() {
         <Route path="/audits/:id" element={<Workspace />} />
         <Route path="/people" element={<People />} />
         <Route path="/training" element={<Training />} />
+        <Route path="/access-reviews" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviews /></RequireCan>} />
+        <Route path="/access-reviews/:id" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviewCampaign /></RequireCan>} />
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />

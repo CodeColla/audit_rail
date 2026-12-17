@@ -9,10 +9,10 @@ from api.core.config import INSECURE_JWT_SECRETS, settings
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
-from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
-                         evidence, frameworks, library, lookups, notifications, org, people,
-                         policies, policy_templates, registers, roles, signing, soa, tasks,
-                         templates, training, api_tokens, webhooks)
+from api.routers import (access_reviews, activity, answer_library, assessments, auth, dashboard,
+                         documents, evidence, frameworks, library, lookups, notifications, org,
+                         people, policies, policy_templates, registers, roles, signing, soa,
+                         tasks, templates, training, api_tokens, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -182,6 +182,20 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("training_assignments", "completed_by_user_id"),
                        ("training_assignments", "waive_note"),
                        ("training_assignments", "assigned_by_user_id"))],
+    ("access_review_campaigns", "due_at",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_campaigns", "owner_person_id",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "account_name",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_actioned_at",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_actioned_by_person_id",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_entries", "revocation_note",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    ("access_review_decisions", "seq",
+     "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
 ]
 
 
@@ -306,6 +320,7 @@ app.include_router(assessments.router, prefix="/api")
 app.include_router(answer_library.router, prefix="/api")
 app.include_router(answer_library.assessment_router, prefix="/api")
 app.include_router(people.router, prefix="/api")
+app.include_router(access_reviews.router, prefix="/api")
 app.include_router(documents.router, prefix="/api")
 app.include_router(policy_templates.router, prefix="/api")
 app.include_router(policy_templates.documents_router, prefix="/api")

@@ -35,6 +35,9 @@ CRUD = (VIEW, ADD, EDIT, DELETE)
 MODULES: dict[str, tuple[str, ...]] = {
     "dashboard":     (VIEW,),
     "people":        CRUD,
+    # #32: periodic access reviews. ADD creates a campaign; EDIT runs it (import, start, decide
+    # any entry, mark revokes actioned, complete); DELETE removes a draft campaign.
+    "access_reviews": CRUD,
     "users":         CRUD,                      # logins, memberships, invites
     "roles":         CRUD,                      # the RBAC screen itself
     "org":           (VIEW, EDIT, ADD),         # organisation settings; ADD = create another
@@ -65,7 +68,7 @@ MODULES: dict[str, tuple[str, ...]] = {
 
 #: Human labels for the role editor.
 MODULE_LABELS = {
-    "dashboard": "Dashboard", "people": "People", "users": "Users & logins",
+    "dashboard": "Dashboard", "people": "People", "access_reviews": "Access reviews", "users": "Users & logins",
     "roles": "Roles & permissions", "org": "Organisation", "audits": "Audits",
     "answer_library": "Answer library",
     "controls": "Controls", "soa": "Statement of Applicability", "evidence": "Evidence", "documents": "Documents",
