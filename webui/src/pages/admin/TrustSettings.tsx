@@ -24,6 +24,8 @@ type Settings = {
   documents: { id: string; title: string; document_type: string; trust_visibility: string; version_label: string }[];
   nda_candidates: { id: string; title: string; version_label: string }[];
   nda_problem: string | null; waiting: number; mail_enabled: boolean;
+  // Set when the server has no usable TRUST_LINK_SECRET: the page can be saved, not published.
+  publish_blocked: string | null;
 };
 type Req = {
   id: string; requester_name: string | null; requester_company: string | null; requester_email: string;
@@ -107,6 +109,12 @@ function SettingsCard({ s, canEdit }: { s: Settings; canEdit: boolean }) {
           You can see these settings but not change them — that needs permission to edit the trust page.
         </div>
       )}
+      {s.publish_blocked && (
+        <div role="alert" data-testid="trust-secret-missing"
+          className="mb-3 rounded-md border border-bad/30 bg-bad-bg px-3 py-2 text-label text-bad">
+          <b>Publishing is unavailable.</b> {s.publish_blocked}
+        </div>
+      )}
       {msg && (
         <div role={msg.ok ? "status" : "alert"}
           className={cn("mb-3 rounded-md px-3 py-2 text-label", msg.ok ? "bg-ok-bg text-ok" : "bg-bad-bg text-bad")}>
@@ -125,6 +133,8 @@ function SettingsCard({ s, canEdit }: { s: Settings; canEdit: boolean }) {
           <div className="text-label font-semibold">Published
             <div className="mt-2 flex items-center gap-2.5 font-normal">
               <button type="button" role="switch" aria-label="Published" aria-checked={f.is_published}
+                disabled={!!s.publish_blocked && !f.is_published}
+                title={s.publish_blocked && !f.is_published ? "TRUST_LINK_SECRET is not set on the server" : undefined}
                 onClick={() => set("is_published")(!f.is_published)}
                 className={cn("relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-50",
                   f.is_published ? "bg-accent" : "bg-bd")}>

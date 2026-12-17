@@ -2544,12 +2544,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
 CREATE FUNCTION trust_access_tenant(p_hash text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT a.tenant_id FROM trust_center_document_access a WHERE a.access_token_hash = p_hash $$;
+
+-- #33: startup asks this before any tenant is bound, so it can refuse to run a published trust
+-- page without TRUST_LINK_SECRET. One boolean across all tenants; nothing else leaves.
+CREATE FUNCTION trust_center_any_published() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT EXISTS (SELECT 1 FROM trust_center tc WHERE tc.is_published) $$;
 -- Only app_rw may call them (the owner always can). On a cluster where app_rw does not exist
 -- yet, scripts/init_db.py re-runs 33-trust-center.sql after 25 creates the role.
-REVOKE EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text),
+    trust_center_any_published() FROM PUBLIC;
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
-        GRANT EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text) TO app_rw;
+        GRANT EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text),
+    trust_center_any_published() TO app_rw;
     END IF;
 END $$;
 

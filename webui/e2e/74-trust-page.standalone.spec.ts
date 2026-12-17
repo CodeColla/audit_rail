@@ -546,3 +546,36 @@ test("TC-20 Migration 33 refuses the app role; its objects are in place", async 
   expect(out).toBe("True tcda_grant_needs_ts 1 2");
   expect((await request.get("/api/")).status()).toBeLessThan(500);
 });
+
+test("TC-21 Without TRUST_LINK_SECRET the settings page says publishing is unavailable", async ({ page }) => {
+  // The webServer runs WITH the secret (as production must), so the server's "blocked" answers
+  // are stood in for here; tests/test_trust_center.py checks the server side for real.
+  const blocked = "This server cannot publish a trust page yet: TRUST_LINK_SECRET must be set " +
+    "(at least 32 random characters, not a placeholder and not the JWT secret). Ask whoever runs " +
+    "the server to set it and restart the API; until then the page can be saved but not published.";
+  await page.route("**/api/org/trust", async (route) => {
+    if (route.request().method() === "PUT") {
+      const sent = route.request().postDataJSON();
+      if (sent.is_published)
+        return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ detail: blocked }) });
+      return route.continue();
+    }
+    // React dev mode fetches twice and drops one; a dropped request must not fail the test.
+    try {
+      const real = await route.fetch();
+      const body = await real.json();
+      await route.fulfill({ response: real, json: { ...body, is_published: false, publish_blocked: blocked } });
+    } catch { /* request abandoned by the page */ }
+  });
+  await trustAdmin(page, ownerEmail);
+  const banner = page.getByTestId("trust-secret-missing");
+  await expect(banner).toContainText("Publishing is unavailable.");
+  await expect(banner).toContainText("TRUST_LINK_SECRET must be set");
+  const toggle = page.getByRole("switch", { name: "Published" });
+  await expect(toggle).not.toBeChecked();
+  await expect(toggle).toBeDisabled();
+  // Saving the rest of the page still works while unpublished.
+  await page.getByLabel("Headline").fill("Trust at Northwind Example");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Saved.");
+});

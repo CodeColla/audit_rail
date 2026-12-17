@@ -679,7 +679,8 @@ def test_rls_and_definer_functions(app_client):
         assert c.execute(sqltext("SELECT trust_center_tenant(:s)"), {"s": a.slug}).scalar() is None
         assert c.execute(sqltext("SELECT trust_access_tenant('nope')")).scalar() is None
     with _owner().connect() as c:
-        for fn in ("trust_center_tenant(text)", "trust_access_tenant(text)"):
+        for fn in ("trust_center_tenant(text)", "trust_access_tenant(text)",
+                   "trust_center_any_published()"):
             assert c.execute(sqltext("SELECT has_function_privilege('app_rw', :f, 'EXECUTE')"),
                              {"f": fn}).scalar()
             acl = c.execute(sqltext("SELECT proacl::text FROM pg_proc WHERE oid = to_regprocedure(:f)"),
@@ -811,7 +812,8 @@ def test_boot_guard_names_the_migration(app_client):
     assert "33-trust-center.sql" in cols[("trust_center", "show_certifications")]
     assert "33-trust-center.sql" in cols[("trust_center_document_access", "access_token_hash")]
     fns = dict(_REQUIRED_FUNCTIONS)
-    assert fns["trust_center_tenant"] == fns["trust_access_tenant"] == "db/migrations/33-trust-center.sql"
+    assert (fns["trust_center_tenant"] == fns["trust_access_tenant"]
+            == fns["trust_center_any_published"] == "db/migrations/33-trust-center.sql")
 
 
 def test_system_roles_in_code_match_the_backfill():
@@ -820,3 +822,218 @@ def test_system_roles_in_code_match_the_backfill():
     for name, actions in want.items():
         got = {a for m, a in SYSTEM_ROLES[name]["permissions"]() if m == "trust_center"}
         assert got == actions, name
+
+
+# ═══════════════════════════════════════════════════════════════════ client address (gap a)
+
+def _peer_client(peer):
+    """A client whose TCP peer is `peer` (host, port). Starlette's TestClient cannot set it."""
+    from fastapi.testclient import TestClient
+    from api.main import app
+
+    async def with_peer(scope, receive, send):
+        if scope["type"] in ("http", "websocket"):
+            scope = {**scope, "client": peer}
+        await app(scope, receive, send)
+    return TestClient(with_peer)
+
+
+def _fake_request(peer, *xff):
+    from starlette.requests import Request
+    return Request({"type": "http", "client": peer,
+                    "headers": [(b"x-forwarded-for", v.encode()) for v in xff]})
+
+
+def _limited_org(app_client, monkeypatch, allow):
+    from api.core.config import settings
+    from api.routers import trust_center
+    o = Org(app_client)
+    o.doc("Pen test summary", "PRIVATE")
+    o.settings()
+    monkeypatch.setattr(settings, "forwarded_allow_ips", allow)
+    monkeypatch.setattr(trust_center, "REQUEST_LIMIT_PER_IP", (3, 600))
+    monkeypatch.setattr(trust_center, "REQUEST_LIMIT_PER_PAGE", (1000, 3600))
+    return o, o.ref("Pen test summary")
+
+
+def test_spoofed_forwarded_for_from_an_untrusted_peer_cannot_dodge_the_ip_limit(app_client, monkeypatch):
+    o, ref = _limited_org(app_client, monkeypatch, "127.0.0.1")
+    attacker = _peer_client(("203.0.113.9", 51000))
+    url = f"/api/trust/{o.slug}/requests"
+    codes = [attacker.post(url, headers={"X-Forwarded-For": f"198.51.100.{i}",
+                                         "X-Real-IP": f"198.51.100.{i}"},
+                           json={"document_ref": ref, "name": "n",
+                                 "email": f"s{i}@bank.example"}).status_code for i in range(5)]
+    assert codes == [202, 202, 202, 429, 429]
+    # The bucket was the peer's: another peer is unaffected.
+    other = _peer_client(("203.0.113.10", 51001))
+    assert other.post(url, json={"document_ref": ref, "name": "n",
+                                 "email": "other@bank.example"}).status_code == 202
+
+
+def test_trusted_proxy_uses_the_real_client_hop_and_ignores_a_spoofed_left_most(app_client, monkeypatch):
+    o, ref = _limited_org(app_client, monkeypatch, "10.0.0.0/24")
+    nginx = _peer_client(("10.0.0.5", 40000))
+    url = f"/api/trust/{o.slug}/requests"
+
+    def ask(xff, i):
+        return nginx.post(url, headers={"X-Forwarded-For": xff}, json={
+            "document_ref": ref, "name": "n", "email": f"t{i}-{uuid.uuid4().hex[:6]}@bank.example"}).status_code
+    # The visitor rotates the value it sends; nginx appends the real address on the right.
+    assert [ask(f"6.6.6.{i}, 198.51.100.7", i) for i in range(4)] == [202, 202, 202, 429]
+    # Another trusted hop between nginx and the visitor is skipped, not taken as the client.
+    assert ask("1.1.1.1, 198.51.100.7, 10.0.0.9", 9) == 429
+    # Naming the limited address on the left does not move a different real client into it.
+    assert ask("198.51.100.7, 198.51.100.8", 10) == 202
+
+
+def test_client_ip_rules():
+    from api.core.client_ip import client_ip, trusted_proxies
+    # Untrusted direct peer: the header is ignored entirely.
+    assert client_ip(_fake_request(("203.0.113.9", 5000), "1.2.3.4"), "127.0.0.1") == "203.0.113.9"
+    # Trusted peer: right-most hop that is not a trusted proxy; several headers are one list.
+    assert client_ip(_fake_request(("127.0.0.1", 5000), "6.6.6.6", "198.51.100.7, 127.0.0.1"),
+                     "127.0.0.1") == "198.51.100.7"
+    assert client_ip(_fake_request(("10.1.2.3", 5000), "6.6.6.6, 2001:db8::7"),
+                     "10.0.0.0/8") == "2001:db8::7"
+    # No header, or only proxies in it: the peer.
+    assert client_ip(_fake_request(("127.0.0.1", 5000)), "127.0.0.1") == "127.0.0.1"
+    # uvicorn already rewrote the client from the left of the header (it trusted "*"): port 0.
+    # The header is walked again with OUR list, so the spoofed left-most value never decides.
+    assert client_ip(_fake_request(("6.6.6.6", 0), "6.6.6.6, 198.51.100.7"), "127.0.0.1") == "198.51.100.7"
+    # "*" and junk are never trusted.
+    assert trusted_proxies("*, not-an-ip, 10.0.0.0/8") == trusted_proxies("10.0.0.0/8")
+    assert client_ip(_fake_request(("203.0.113.9", 5000), "1.2.3.4"), "*") == "203.0.113.9"
+
+
+def test_forwarded_allow_ips_defaults_to_loopback_and_deploy_files_never_trust_everyone():
+    from api.core.config import Settings
+    root = Path(__file__).resolve().parent.parent
+    assert Settings.model_fields["forwarded_allow_ips"].default == "127.0.0.1"
+    dockerfile = (root / "_docker" / "dockerfile" / "audit-rail-api.Dockerfile").read_text()
+    assert "${FORWARDED_ALLOW_IPS:-127.0.0.1}" in dockerfile and ":-*}" not in dockerfile
+    example = (root / "_docker" / "env" / "api.env.example").read_text()
+    values = re.findall(r"^FORWARDED_ALLOW_IPS=(.*)$", example, re.M)
+    assert values == ["127.0.0.1"]
+
+
+# ═══════════════════════════════════════════════════════════════════ TRUST_LINK_SECRET (gap b)
+
+GOOD_SECRET = "another-trust-link-secret-for-tests-0002"
+
+
+def test_trust_link_secret_rules_mirror_jwt_secret_and_refuse_the_shipped_samples():
+    from api.core.config import settings, trust_link_secret_problem as problem
+    jwt = "a-jwt-secret-that-is-long-enough-for-the-test-0003"
+    assert problem("", jwt) == "not set" and problem("   ", jwt) == "not set"
+    assert problem(None, jwt) == "not set"
+    assert problem("CHANGE_ME", jwt) == "a public placeholder from this repo"
+    assert problem("x" * 31, jwt) == "shorter than 32 characters"
+    assert problem(jwt, jwt) == "the same value as JWT_SECRET"
+    assert problem(GOOD_SECRET, jwt) is None
+    root = Path(__file__).resolve().parent.parent
+    for f in (root / ".env.example", root / "_docker" / "env" / "api.env.example"):
+        samples = re.findall(r"^#?\s*TRUST_LINK_SECRET=(\S+)", f.read_text(), re.M)
+        assert samples, f"{f.name} documents TRUST_LINK_SECRET"
+        for s in samples:
+            assert problem(s, settings.jwt_secret), f"{f.name} ships a usable secret: {s}"
+
+
+def test_publishing_is_refused_without_a_usable_trust_link_secret(app_client, monkeypatch):
+    from api.core.config import settings
+    o = Org(app_client)
+    for bad in ("", "CHANGE_ME", "too-short", settings.jwt_secret):
+        monkeypatch.setattr(settings, "trust_link_secret", bad)
+        body = {"slug": o.slug, "is_published": True}
+        r = app_client.put("/api/org/trust", headers=o.h, json=body)
+        assert r.status_code == 409, (bad, r.text)
+        assert "TRUST_LINK_SECRET must be set" in r.json()["detail"]
+        assert bad not in r.json()["detail"] or not bad
+        saved = app_client.put("/api/org/trust", headers=o.h, json={**body, "is_published": False})
+        assert saved.status_code == 200, saved.text
+        page = app_client.get("/api/org/trust", headers=o.h).json()
+        assert "TRUST_LINK_SECRET" in page["publish_blocked"] and page["is_published"] is False
+    monkeypatch.setattr(settings, "trust_link_secret", GOOD_SECRET)
+    assert app_client.get("/api/org/trust", headers=o.h).json()["publish_blocked"] is None
+    o.settings()
+
+
+def test_public_routes_answer_404_without_a_usable_trust_link_secret(app_client, monkeypatch):
+    from api.core.config import settings
+    from api.routers import trust_center
+    o = Org(app_client)
+    pub = o.doc("Security policy", "PUBLIC")
+    o.doc("Pen test summary", "PRIVATE")
+    o.settings()
+    pub_ref, priv_ref = o.ref("Security policy"), o.ref("Pen test summary")
+    req = o.ask("Pen test summary")
+    token = _token_from(app_client.post(f"/api/org/trust/requests/{req['id']}/grant", headers=o.h,
+                                        json={}).json()["access_path"])
+    unknown = app_client.get("/api/trust/no-such-page-here")
+
+    monkeypatch.setattr(settings, "trust_link_secret", "")
+    page = app_client.get(f"/api/trust/{o.slug}")
+    assert page.status_code == 404 and page.json() == unknown.json()
+    assert app_client.get(f"/api/trust/{o.slug}/documents/{pub_ref}/download").status_code == 404
+    assert app_client.post(f"/api/trust/{o.slug}/requests", json={
+        "document_ref": priv_ref, "name": "n", "email": "late@bank.example"}).status_code == 404
+    assert app_client.get(f"/api/trust/access/{token}").status_code == 404
+    assert app_client.get(f"/api/trust/access/{token}/download").status_code == 404
+    with pytest.raises(RuntimeError):
+        trust_center.doc_ref(o.tid, pub)
+    # Restored: the same links work again, nothing was lost.
+    monkeypatch.setattr(settings, "trust_link_secret", "test-trust-link-secret-not-for-production-0001")
+    assert app_client.get(f"/api/trust/{o.slug}/documents/{pub_ref}/download").status_code == 200
+    assert app_client.get(f"/api/trust/access/{token}").status_code == 200
+
+
+def test_document_refs_never_derive_from_jwt_secret(app_client, monkeypatch):
+    import hashlib
+    import hmac as hmac_mod
+    from api.core.config import settings
+    from api.routers import trust_center
+    o = Org(app_client)
+    doc = o.doc("Security policy", "PUBLIC")
+    o.settings()
+    ref = o.ref("Security policy")
+    assert ref == trust_center.doc_ref(o.tid, doc)
+    # The 1.3-draft formula keyed by JWT_SECRET gives something else.
+    old_key = hmac_mod.new(settings.jwt_secret.encode(), b"audit-rail:trust-doc-ref:v1",
+                           hashlib.sha256).digest()
+    assert ref != hmac_mod.new(old_key, f"{o.tid}:{doc}".encode(), hashlib.sha256).hexdigest()[:24]
+    # Rotating JWT_SECRET leaves public links alone; rotating TRUST_LINK_SECRET moves them all.
+    monkeypatch.setattr(settings, "jwt_secret", "a-completely-different-jwt-secret-value-0004")
+    assert o.ref("Security policy") == ref
+    monkeypatch.setattr(settings, "trust_link_secret", GOOD_SECRET)
+    new_ref = o.ref("Security policy")
+    assert new_ref != ref
+    assert app_client.get(f"/api/trust/{o.slug}/documents/{ref}/download").status_code == 404
+    assert app_client.get(f"/api/trust/{o.slug}/documents/{new_ref}/download").status_code == 200
+
+
+def test_startup_refuses_a_published_page_without_a_usable_trust_link_secret(app_client, monkeypatch):
+    from fastapi.testclient import TestClient
+    from api.core.config import settings
+    from api.main import _check_trust_link_secret, app
+    o = Org(app_client)
+    o.settings()                              # at least one published page exists
+    _check_trust_link_secret()                # usable secret: fine
+
+    monkeypatch.setattr(settings, "trust_link_secret", "short-but-secret-value")
+    with pytest.raises(RuntimeError) as e:
+        _check_trust_link_secret()
+    msg = str(e.value)
+    assert "TRUST_LINK_SECRET is shorter than 32 characters" in msg
+    assert "a trust page is published" in msg and "openssl rand -hex 32" in msg
+    assert "short-but-secret-value" not in msg
+    monkeypatch.setattr(settings, "trust_link_secret", "")
+    with pytest.raises(RuntimeError, match="TRUST_LINK_SECRET is not set"):
+        with TestClient(app):                 # the real startup path runs the check
+            pass
+
+    # Nothing published: start anyway (publishing stays unavailable).
+    with _owner().connect() as conn:
+        tx = conn.begin()
+        conn.execute(sqltext("UPDATE trust_center SET is_published = false"))
+        _check_trust_link_secret(conn)
+        tx.rollback()

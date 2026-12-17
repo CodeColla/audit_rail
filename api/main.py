@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from api.core.config import INSECURE_JWT_SECRETS, settings
+from api.core.config import INSECURE_JWT_SECRETS, settings, trust_link_secret_problem
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
@@ -126,6 +126,7 @@ _REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
     ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("trust_center_tenant", "db/migrations/33-trust-center.sql"),
     ("trust_access_tenant", "db/migrations/33-trust-center.sql"),
+    ("trust_center_any_published", "db/migrations/33-trust-center.sql"),
 ]
 
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
@@ -218,11 +219,40 @@ def _check_schema_drift() -> None:
             "do not show them (as the schema owner):\n" + lines)
 
 
+def _check_trust_link_secret(conn=None) -> None:
+    """Refuse to start while a trust page is published without a usable TRUST_LINK_SECRET (#33).
+
+    Its public document links are keyed by that secret alone (never JWT_SECRET), so the page
+    could not serve them. With nothing published, start and say why publishing is unavailable.
+    Never echo the value. `conn` lets a test look at the database inside its own transaction.
+    """
+    problem = trust_link_secret_problem(settings.trust_link_secret, settings.jwt_secret)
+    if not problem:
+        return
+    query = text("SELECT trust_center_any_published()")
+    if conn is not None:
+        published = conn.execute(query).scalar()
+    else:
+        with engine.connect() as c:
+            published = c.execute(query).scalar()
+    if published:
+        raise RuntimeError(
+            f"TRUST_LINK_SECRET is {problem}, but a trust page is published, so the API will not "
+            "start.\n"
+            "  Set a dedicated secret (32+ random characters, not JWT_SECRET) in the API env file\n"
+            "  (.env locally, _docker/env/api.env in Docker):\n"
+            "    TRUST_LINK_SECRET=$(openssl rand -hex 32)\n"
+            "  Keep it stable: changing it changes every public document link.")
+    logger.warning(f"TRUST_LINK_SECRET is {problem}: trust pages can be edited but not published, "
+                   "and the public trust routes answer 404 until it is set.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
     _check_jwt_secret(settings.jwt_secret)
     _preflight()
+    _check_trust_link_secret()
     reflect_schema()
     from api.core import mailer
     if not mailer.is_configured():

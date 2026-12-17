@@ -15,7 +15,8 @@
 --      plus the trigger tcda_nda_gate(), which demands a signature only when the organisation's
 --      trust page names an NDA document.
 --   3. Two SECURITY DEFINER pre-tenant lookups for the public routes, trust_center_tenant(slug)
---      and trust_access_tenant(hash); EXECUTE for app_rw only.
+--      and trust_access_tenant(hash), and trust_center_any_published() for the startup check
+--      on TRUST_LINK_SECRET; EXECUTE for app_rw only.
 --   4. The trust_center permission module on every organisation's SYSTEM roles: Admin view +
 --      edit + approve, Editor view + approve, Viewer view. Custom roles are left alone.
 --
@@ -88,13 +89,21 @@ CREATE OR REPLACE FUNCTION trust_access_tenant(p_hash text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT a.tenant_id FROM trust_center_document_access a WHERE a.access_token_hash = p_hash $$;
 
+-- #33: startup asks this before any tenant is bound, so it can refuse to run a published trust
+-- page without TRUST_LINK_SECRET. One boolean across all tenants; nothing else leaves.
+CREATE OR REPLACE FUNCTION trust_center_any_published() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT EXISTS (SELECT 1 FROM trust_center tc WHERE tc.is_published) $$;
+
 -- A new function is executable by PUBLIC by default; these read RLS-protected tables as the
 -- owner, so only app_rw may call them (the owner always can). scripts/init_db.py runs this file
 -- after 25 on a fresh build for the same reason; 25 itself is not changed.
-REVOKE EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text),
+    trust_center_any_published() FROM PUBLIC;
 DO $$ BEGIN
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
-        GRANT EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text) TO app_rw;
+        GRANT EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text),
+    trust_center_any_published() TO app_rw;
     END IF;
 END $$;
 

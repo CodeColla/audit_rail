@@ -39,7 +39,8 @@ from sqlalchemy.exc import IntegrityError
 
 from api.core import activity, mailer, storage, webhooks
 from api.core.auth import Principal
-from api.core.config import settings
+from api.core.client_ip import client_ip
+from api.core.config import settings, trust_link_secret_problem
 from api.core.database import engine, get_conn, set_request_tenant, t
 from api.core.logging import logger
 from api.core.permissions import require
@@ -103,10 +104,9 @@ def reset_rate_limits() -> None:
 
 
 def _ip(request: Request) -> str:
-    # uvicorn runs with --proxy-headers in Docker, so client.host is already the visitor's
-    # address as the proxy reported it. Never parsed from a raw header here: a client controls
-    # the left end of X-Forwarded-For.
-    return request.client.host if request.client else "unknown"
+    # Forwarded headers count only from FORWARDED_ALLOW_IPS proxies, read from the right; see
+    # api/core/client_ip.py for why a forged left-most X-Forwarded-For can never pick the bucket.
+    return client_ip(request)
 
 
 def _read_limit(request: Request) -> None:
@@ -119,13 +119,26 @@ def _hash(raw: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-_REF_KEY = hmac.new(settings.jwt_secret.encode(), b"audit-rail:trust-doc-ref:v1",
-                    hashlib.sha256).digest()
+SECRET_MISSING = ("This server cannot publish a trust page yet: TRUST_LINK_SECRET must be set "
+                  "(at least 32 random characters, not a placeholder and not the JWT secret). "
+                  "Ask whoever runs the server to set it and restart the API; until then the page "
+                  "can be saved but not published.")
+
+
+def link_secret_problem() -> str | None:
+    return trust_link_secret_problem(settings.trust_link_secret, settings.jwt_secret)
 
 
 def doc_ref(tenant_id: str, doc_id: str) -> str:
-    """The public handle for a document: stable, unguessable, and not its database id."""
-    return hmac.new(_REF_KEY, f"{tenant_id}:{doc_id}".encode(), hashlib.sha256).hexdigest()[:24]
+    """The public handle for a document: stable, unguessable, and not its database id.
+
+    Keyed by TRUST_LINK_SECRET only — never JWT_SECRET, not even as a fallback. Changing the
+    secret changes every public document link."""
+    if link_secret_problem():
+        raise RuntimeError("TRUST_LINK_SECRET is not usable; public document refs are disabled")
+    key = hmac.new(settings.trust_link_secret.strip().encode(), b"audit-rail:trust-doc-ref:v1",
+                   hashlib.sha256).digest()
+    return hmac.new(key, f"{tenant_id}:{doc_id}".encode(), hashlib.sha256).hexdigest()[:24]
 
 
 def _org_name(conn, tenant_id: str) -> str:
@@ -294,7 +307,8 @@ def get_settings(user: Principal = Depends(require("trust_center", "view")),
             "nda_candidates": [{"id": d["id"], "title": d["title"],
                                 "version_label": d["version_label"]} for d in published],
             "nda_problem": nda_problem, "waiting": waiting,
-            "mail_enabled": mailer.is_configured()}
+            "mail_enabled": mailer.is_configured(),
+            "publish_blocked": SECRET_MISSING if link_secret_problem() else None}
 
 
 @router.put("")
@@ -305,6 +319,8 @@ def save_settings(body: SettingsIn, user: Principal = Depends(require("trust_cen
                                  "digits and hyphens, not starting or ending with a hyphen.")
     if slug in RESERVED_SLUGS:
         raise HTTPException(400, f"“{slug}” is reserved — choose another address.")
+    if body.is_published and link_secret_problem():
+        raise HTTPException(409, SECRET_MISSING)
     headline = (body.headline or "").strip() or None
     intro = (body.intro_markdown or "").strip() or None
     tid, now = user.tenant_id, now_iso()
@@ -551,8 +567,11 @@ def rotate_access_link(request_id: str, background: BackgroundTasks,
 # ═════════════════════════════════════════════════════════════════════ public routes
 
 def _bind_slug(slug: str) -> str:
-    """Resolve a PUBLISHED slug to its tenant and bind it as this request's scope, or 404."""
-    if not SLUG_RE.match(slug or ""):
+    """Resolve a PUBLISHED slug to its tenant and bind it as this request's scope, or 404.
+
+    Without a usable TRUST_LINK_SECRET every page answers as if unpublished, before any ref
+    could be computed."""
+    if link_secret_problem() or not SLUG_RE.match(slug or ""):
         raise HTTPException(404, NOT_FOUND)
     with engine.connect() as conn:
         tid = conn.execute(text("SELECT trust_center_tenant(:s)"), {"s": slug}).scalar()
@@ -681,6 +700,9 @@ def request_access(slug: str, body: AccessRequestIn, request: Request,
 
 
 def _bind_access(token: str) -> str:
+    # Same rule as _bind_slug: with no usable TRUST_LINK_SECRET the trust page is unpublished.
+    if link_secret_problem():
+        raise HTTPException(404, "This access link is not valid.")
     with engine.connect() as conn:
         tid = conn.execute(text("SELECT trust_access_tenant(:h)"), {"h": _hash(token)}).scalar()
     if not tid:

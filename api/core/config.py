@@ -22,6 +22,31 @@ INSECURE_JWT_SECRETS = frozenset({
     "change-me-to-a-real-secret-at-least-32-bytes-long",
 })
 
+TRUST_LINK_SECRET_MIN_LENGTH = 32
+# The same public placeholders, plus the one shipped for TRUST_LINK_SECRET itself.
+INSECURE_TRUST_LINK_SECRETS = INSECURE_JWT_SECRETS | frozenset({
+    "change-me-to-a-different-secret-at-least-32-bytes-long",
+})
+
+
+def trust_link_secret_problem(secret: str | None, jwt_secret: str | None) -> str | None:
+    """Why TRUST_LINK_SECRET cannot key public trust-page links, or None when it can (#33).
+
+    Public document refs are HMACs under this key. It is deliberately NOT derived from
+    JWT_SECRET: rotating the session key must not move every public link, and a leaked public
+    ref must say nothing about the key that signs sessions. Never echo the value.
+    """
+    value = (secret or "").strip()
+    if not value:
+        return "not set"
+    if value in INSECURE_TRUST_LINK_SECRETS:
+        return "a public placeholder from this repo"
+    if len(value) < TRUST_LINK_SECRET_MIN_LENGTH:
+        return f"shorter than {TRUST_LINK_SECRET_MIN_LENGTH} characters"
+    if value == (jwt_secret or "").strip():
+        return "the same value as JWT_SECRET"
+    return None
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -52,6 +77,14 @@ class Settings(BaseSettings):
     jwt_secret: str = INSECURE_DEV_JWT_SECRET
     jwt_algorithm: str = "HS256"
     jwt_expiry_hours: int = 12
+    # Keys the public trust page's document refs (#33). Empty = trust pages cannot be published
+    # and the public trust routes answer 404; startup refuses if a page is already published.
+    trust_link_secret: str = ""
+
+    # ── Reverse proxy ───────────────────────────────────────────────────────
+    # Comma-separated IPs/CIDRs of proxies whose X-Forwarded-For is believed (uvicorn reads the
+    # same FORWARDED_ALLOW_IPS variable). Never "*": that lets any client pick its own address.
+    forwarded_allow_ips: str = "127.0.0.1"
 
     # ── Evidence vault (local disk now, S3-compatible later — decision D4) ──
     vault_dir: str = os.path.join(BASE_DIR, "data", "vault")
