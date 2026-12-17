@@ -109,3 +109,31 @@ Plus an API check that org B's token cannot read A's document coverage.
 My DB: by the test suite and by hand (twice). KIAM copy: twice (verification). Production
 (CloudPay, KIAM): SR Infra at the 1.3.0 deploy, as the owner role, **before** the new API starts
 (otherwise the boot check refuses, as with 48). Merge order: #55 first; #29 and #31 rebase onto it.
+
+## Final summary
+
+- **PR:** https://github.com/CodeColla/audit_rail/pull/57 (base `staging`, head `55-view-security-invoker`, "Closes #55", MERGEABLE). Not merged.
+- **Commits:**
+  - `e1a297e`: migration 55, `db/schema.sql`, the boot-check list (11 views, fix hints grouped per migration), pytest, this plan.
+  - `8e2cbd4`: Playwright spec 74, `docs/testcases/55.md`, `/vault/` in `.gitignore` (per the release owner's note; nothing in `vault/` was ever tracked or committed).
+  - Both are authored as `Claude <noreply@anthropic.com>` (the clone has no git identity), the same as #48.
+- **Security fix:** before it, `app_rw` with no tenant scope saw rows through the 10 views. My DB: `v_people_effective_state` 543 rows from 150 tenants, `v_work_queue` 95. KIAM copy: 25 and 238. After it, every view returns 0 unscoped, and scoped reads return the same own-tenant counts as before.
+- **KIAM copy upgrade:**
+  - I added one synthetic probe organisation so every view has a second tenant. It is still in the copy; recreate the copy with `03-db.sh 55 kiam` if a clean one is wanted.
+  - Before the migration, scoped reads leaked the other tenant's rows through all 10 views.
+  - Migration ran twice: each run printed only `DO`.
+  - After: own counts are identical per view per tenant, foreign rows 0, and owner, ACL, definitions, columns and dependents are unchanged.
+  - The real API refused to boot with `v_work_queue` reset, and started after the migration.
+  - Fresh vs upgraded: the only differences are pre-existing (`v_evidence_freshness` column order; cosmetic `AS text` labels in `v_work_queue`).
+- **Tests:**
+  - full pytest **736 passed, 1 skipped** (baseline 704 + 32 new);
+  - `tsc --noEmit` clean;
+  - Playwright standalone project **49/49** on the spare ports (18622/18623);
+  - spec 74 **21/21** on the dev stack (18620/18621) as Super Admin, Admin, Editor and Viewer, all PASS;
+  - `docs/testcases/55.md` TC-55-01…20 PASS, TC-55-21 (production check) NOT RUN.
+  - Not run: the seeded `chromium` Playwright project (needs an `e2e`-named DB and the absent `all_controls.json`).
+- **Development link:** issue #55's linked branch `55-view-security-invoker` has PR #57 associated, so the PR shows under Development through the branch. `closedByPullRequestsReferences` is empty because the base is not the default branch. **Merging into `staging` will NOT auto-close #55.** Close it by hand when it reaches `main`, or link the PR as a closing PR in the UI.
+- **Merge order:** #55 first. #29 (`v_soa_reason_for_inclusion`) and #31 (`v_work_queue`) should rebase onto `55-view-security-invoker`. Any new view they add must be created `WITH (security_invoker = true)` and added to `_INVOKER_VIEWS`, or the guard test fails. At deploy, run migration 55 before 29, 31 and 33.
+- **Left for Sumit / SR Infra:**
+  1. At the 1.3.0 deploy, run `db/migrations/55-view-security-invoker.sql` as the owner (`audit` on CloudPay, `postgres` on KIAM) BEFORE the new API starts.
+  2. Then run the read-only verification query (in the migration header and the PR body) on each production DB: expect 11 rows, all `t`.
