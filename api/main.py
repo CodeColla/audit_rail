@@ -12,7 +12,7 @@ from api.version import __version__
 from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
                          evidence, frameworks, library, lookups, notifications, org, people,
                          policies, policy_templates, registers, roles, signing, soa, tasks,
-                         templates, api_tokens, webhooks)
+                         templates, training, api_tokens, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -176,6 +176,12 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
     ("statements_of_applicability", "last_exported_at",
      "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
+    *[(tbl, col, "-- add the columns by hand: psql -f db/migrations/31-training.sql")
+      for tbl, col in (("trainings", "content_url"), ("trainings", "content_file_id"),
+                       ("training_assignments", "completion_note"),
+                       ("training_assignments", "completed_by_user_id"),
+                       ("training_assignments", "waive_note"),
+                       ("training_assignments", "assigned_by_user_id"))],
 ]
 
 
@@ -221,7 +227,8 @@ def _check_schema_drift() -> None:
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
-        lines = "\n".join(f"  {sql}" for _t, _c, sql in missing)
+        # dict.fromkeys: several columns can share one fix (a whole migration file); say it once.
+        lines = "\n".join(dict.fromkeys(f"  {sql}" for _t, _c, sql in missing))
         cols = ", ".join(f"{tbl}.{col}" for tbl, col, _s in missing)
         raise RuntimeError(
             f"The database is missing columns this build needs: {cols}.\n"
@@ -305,6 +312,7 @@ app.include_router(policy_templates.documents_router, prefix="/api")
 app.include_router(soa.router, prefix="/api")
 app.include_router(registers.router, prefix="/api")
 app.include_router(tasks.router, prefix="/api")
+app.include_router(training.router, prefix="/api")
 app.include_router(dashboard.router, prefix="/api")
 app.include_router(activity.router, prefix="/api")
 app.include_router(notifications.router, prefix="/api")

@@ -57,6 +57,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     "incidents":     CRUD,
     "obligations":   CRUD,                      # hidden in the UI, still permissioned
     "tasks":         CRUD,
+    # #31: catalogue + assignments. Completing one's OWN assignment (or a direct report's)
+    # needs no module permission at all; see _can_complete in api/routers/training.py.
+    "training":      CRUD,
     "reports":       (VIEW,),
 }
 
@@ -68,7 +71,8 @@ MODULE_LABELS = {
     "controls": "Controls", "soa": "Statement of Applicability", "evidence": "Evidence", "documents": "Documents",
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
     "third_parties": "Third parties", "incidents": "Incidents",
-    "obligations": "Obligations", "tasks": "Tasks", "reports": "Reports",
+    "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
+    "reports": "Reports",
 }
 
 
