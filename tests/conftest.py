@@ -106,9 +106,11 @@ def app_client():
         # DROP SCHEMA removes app_rw's grants. Re-apply the idempotent #25 migration so the
         # app role can see the tables it is supposed to use under RLS.
         from _db import split_sql  # noqa: E402
-        mig = Path(__file__).resolve().parents[1] / "db" / "migrations" / "25-row-level-security.sql"
-        for stmt in split_sql(mig.read_text()):
-            conn.execute(text(stmt))
+        migs = Path(__file__).resolve().parents[1] / "db" / "migrations"
+        # 33 too: it grants app_rw EXECUTE on the #33 pre-tenant lookups (idempotent).
+        for name in ("25-row-level-security.sql", "33-trust-center.sql"):
+            for stmt in split_sql((migs / name).read_text()):
+                conn.execute(text(stmt))
 
         from api.core.auth import hash_password  # noqa: E402
 
