@@ -135,3 +135,42 @@ After #55 (defence in depth for the public routes). Shares `api/core/permissions
   - date-based expiry (end of day UTC)
 
   Also run `bash e2e.sh` on the usual e2e stack before release, and decide how #33 gets closed, since the PR targets staging.
+
+## Final summary (trust gaps)
+
+Release owner task, Sumit approved 17 Dec 07:48 IST: two trust-page gaps fixed on `33-public-trust-page` (PR #58). Not merged, and staging was not merged in.
+
+- **(a) X-Forwarded-For spoofing.**
+  - New `api/core/client_ip.py`, used by `_ip()`. Forwarded headers count only when the peer is in `FORWARDED_ALLOW_IPS` (IPs or CIDRs; default `127.0.0.1`; `*` and junk entries are ignored with a warning). The client is then the right-most `X-Forwarded-For` hop that is not itself a trusted proxy.
+  - When uvicorn has already rewritten the client (a port-0 client), the header is walked again with our list, so even uvicorn started with `*` cannot let a forged left-most value pick the bucket.
+  - Docker CMD default is now `${FORWARDED_ALLOW_IPS:-127.0.0.1}`; `api.env.example` uses `127.0.0.1` with guidance.
+  - `_docker/README.md` explains the address to use: the network gateway for host nginx, the network CIDR when the UI container forwards `/api`, or the remote nginx's address. nginx must send `X-Forwarded-For $proxy_add_x_forwarded_for` and `X-Real-IP $remote_addr`.
+- **(b) TRUST_LINK_SECRET.**
+  - Refs are keyed by it alone, with no JWT fallback. Rules: 32+ characters, not a repo placeholder, not the JWT_SECRET value.
+  - Without it: publishing is refused (409, clear text); all public trust routes, access links included, answer 404 as if unpublished; the admin page shows a red "Publishing is unavailable" banner and disables the toggle.
+  - Startup refuses while any page is published, via the new SECURITY DEFINER `trust_center_any_published()`. It is in migration 33 and `schema.sql`, EXECUTE for app_rw only, and added to `_REQUIRED_FUNCTIONS`.
+  - Set in `tests/conftest.py` and the Playwright webServer env. Documented in `.env.example`, `_docker/env/api.env.example`, `_docker/README.md`, and a 1.3.0 addendum in `docs/deploy/1.1-release-checklist.md`.
+- **Commits**:
+  - `a71a99d`: code and tests
+  - `c59601c`: deploy files and docs
+  - the commit adding this section: test cases and plan
+- **Tests**:
+  - Full pytest: **747 passed, 1 skipped**. That is 9 new trust tests:
+    - a spoofed XFF from an untrusted peer
+    - a trusted proxy plus a spoofed left-most value
+    - the client-IP rules, including uvicorn `*`
+    - deploy defaults
+    - the secret rules and shipped samples
+    - publishing refused
+    - public routes 404
+    - refs independent of JWT_SECRET
+    - startup refusal (unit, and the real lifespan)
+  - `npx tsc --noEmit`: clean.
+  - Playwright standalone project on 18702/18703 against my DB: **49/49**, including new TC-21 (the admin banner).
+- **Migration 33** re-run twice each on my DB and the KIAM copy: the new function is present, definer, app_rw only.
+  - KIAM boots without the secret, since it has no published page; it logs a warning.
+  - A real start on my DB with a published page and no secret exits with code 3 and the clear message.
+- **Release handoff**:
+  - Set `TRUST_LINK_SECRET` (a new `openssl rand -hex 32`, not JWT_SECRET) BEFORE the 1.3 API starts if any page will be published. **Changing it later changes every public document link.**
+  - Set `FORWARDED_ALLOW_IPS` to the nginx address as the container sees it; prod currently has `*`.
+- **Left open**: `api/routers/signing.py` still records the signer IP from the left-most `X-Forwarded-For` (evidence, not rate limiting). I left it alone: it is outside this task and changes signature records. Worth a follow-up using `client_ip()`.
