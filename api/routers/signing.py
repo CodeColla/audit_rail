@@ -24,6 +24,7 @@ from pydantic import BaseModel
 from sqlalchemy import insert, select, text, update
 
 from api.core import activity, storage, webhooks
+from api.core.client_ip import client_ip
 from api.core.database import engine, set_request_tenant, t
 from api.rendering.html_sanitize import IMG_SRC_RE
 from api.core.util import StrictModel, now_iso
@@ -54,9 +55,12 @@ def _token_state(tok) -> str:
 
 def _client_ip(request: Request) -> str | None:
     """Best-effort signer IP for the evidence chain. Returns None (not a 500) for a
-    non-IP host such as Starlette's TestClient 'testclient', so the inet insert is safe."""
-    xff = request.headers.get("x-forwarded-for")
-    cand = xff.split(",")[0].strip() if xff else (request.client.host if request.client else None)
+    non-IP host such as Starlette's TestClient 'testclient', so the inet insert is safe.
+
+    Same trusted-proxy rule as the trust page's rate limit (api/core/client_ip.py): the
+    left-most X-Forwarded-For value is written by the client, so it is never recorded as the
+    signer's address unless FORWARDED_ALLOW_IPS proxies vouch for the chain up to it."""
+    cand = client_ip(request) if request.client else None
     try:
         return str(ipaddress.ip_address(cand)) if cand else None
     except ValueError:

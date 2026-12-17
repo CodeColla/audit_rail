@@ -174,3 +174,28 @@ Release owner task, Sumit approved 17 Dec 07:48 IST: two trust-page gaps fixed o
   - Set `TRUST_LINK_SECRET` (a new `openssl rand -hex 32`, not JWT_SECRET) BEFORE the 1.3 API starts if any page will be published. **Changing it later changes every public document link.**
   - Set `FORWARDED_ALLOW_IPS` to the nginx address as the container sees it; prod currently has `*`.
 - **Left open**: `api/routers/signing.py` still records the signer IP from the left-most `X-Forwarded-For` (evidence, not rate limiting). I left it alone: it is outside this task and changes signature records. Worth a follow-up using `client_ip()`.
+
+## Follow-up (signer IP and test restore)
+
+Release owner task, Sumit approved 17 Dec 08:30 IST ("Yes, fix both into staging"). Branch `33-trust-followup-signer-ip`, from `origin/staging` 4e81636 (all five 1.3.0 PRs merged). One follow-up PR into staging; the release owner opens, links and merges it. Not merged; no PR opened by me.
+
+- **Fix 1, test only (`4cfc3a1`).**
+  - The problem: `test_public_routes_answer_404_without_a_usable_trust_link_secret` blanked the secret, then restored a hard-coded test value. With `TRUST_LINK_SECRET` set in the environment or `api/.env`, every ref it had computed changed, and the last download answered 404. That was the 1 failure in 902.
+  - The fix: the test now saves `settings.trust_link_secret` and restores that value.
+  - Reproduced the old failure under an env secret (`assert 404 == 200`); the fixed test passes.
+  - The other tests that change the secret set a fixed valid value and rely on monkeypatch's undo, which restores the configured value, so they needed no change.
+- **Fix 2, signer IP (`20fc668`).**
+  - `api/routers/signing.py` `_client_ip()` now uses `api/core/client_ip.py` `client_ip()` with `FORWARDED_ALLOW_IPS` (default `127.0.0.1`, `*` ignored): the right-most hop that is not a trusted proxy, and only when the peer is a trusted proxy. A non-IP result still records NULL instead of a 500.
+  - It covers both callers: attestation (`sign_submit`) and the NDA signature (`_sign_nda`).
+  - New tests on both paths:
+    - attestation: an untrusted peer with a spoofed XFF records the direct peer; through a trusted proxy the real hop is recorded, with spoofed left-most and inner trusted hops skipped; a non-IP peer records NULL and the forged header is not used;
+    - NDA: the same untrusted-peer and trusted-proxy cases.
+  - `test_signature_captures_the_evidence_chain` now signs through a trusted proxy on loopback. Its header used to come from an untrusted peer, which is exactly what is no longer believed.
+- **Tests** (via `trial/cloneenv.sh`, my DB, `SMTP_HOST` empty):
+  - Full pytest WITH `TRUST_LINK_SECRET` exported (a test-only value): **907 passed, 1 skipped**.
+  - Full pytest WITHOUT it (`env -u`): **907 passed, 1 skipped**.
+  - `npx tsc --noEmit`: clean.
+  - Playwright `74-trust-page.standalone.spec.ts` (the only trust standalone spec), on 18702/18703: **21/21**.
+  - Whole standalone project: **126/126**.
+  - No pre-existing failures seen.
+- **No DB change, no migration.** For a deployer: signatures made through nginx keep the visitor's real address only once `FORWARDED_ALLOW_IPS` names the nginx address (see `_docker/README.md`). With the image default (`127.0.0.1`), or with `*` (which is ignored), the recorded signer IP is the address nginx connects from, not a client-chosen value.
