@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut, Library,
+  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, UserCheck,
 } from "lucide-react";
 import { Avatar, OrgLogo } from "./Avatar";
 import { GlobalSearch } from "./GlobalSearch";
@@ -36,12 +36,13 @@ const NAV: { section: string; items: {
   ]},
   { section: "Organisation", items: [
     { to: "/people", label: "People", icon: Users, module: "people" },
+    { to: "/access-reviews", label: "Access reviews", icon: UserCheck, module: "access_reviews", badge: "New" },
     { to: "/reports", label: "Reports", icon: BarChart3, module: "reports" },
   ]},
 ];
 
 const TITLES: Record<string, string> = {
-  "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls",
+  "/": "Dashboard", "/people": "People", "/access-reviews": "Access reviews", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
