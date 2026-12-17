@@ -43,6 +43,11 @@ MODULES: dict[str, tuple[str, ...]] = {
     # who may edit may approve, their own entries included); entries are retired, not deleted.
     "answer_library": (VIEW, EDIT),
     "controls":      CRUD,
+    # #29: the Statement of Applicability of each framework. Separate from `controls` because
+    # declaring a clause in or out of scope is an ISMS sign-off, often held by fewer people
+    # than those who edit controls. EDIT covers applicability, justification, implementation
+    # status and storing an export snapshot.
+    "soa":           (VIEW, EDIT),
     "evidence":      CRUD,
     "documents":     CRUD + (APPROVE, PUBLISH),
     "risks":         CRUD,
@@ -60,7 +65,7 @@ MODULE_LABELS = {
     "dashboard": "Dashboard", "people": "People", "users": "Users & logins",
     "roles": "Roles & permissions", "org": "Organisation", "audits": "Audits",
     "answer_library": "Answer library",
-    "controls": "Controls", "evidence": "Evidence", "documents": "Documents",
+    "controls": "Controls", "soa": "Statement of Applicability", "evidence": "Evidence", "documents": "Documents",
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
     "third_parties": "Third parties", "incidents": "Incidents",
     "obligations": "Obligations", "tasks": "Tasks", "reports": "Reports",

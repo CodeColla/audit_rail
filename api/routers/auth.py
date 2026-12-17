@@ -17,7 +17,8 @@ from sqlalchemy.exc import IntegrityError
 # NB: `gstin` is intentionally NOT imported any more. It still exists, still works
 # and is still tested — signup just no longer validates against it (P5-S6).
 from api.core import activity, permissions
-from api.domain import control_library, domains, frameworks, passwords, vocabularies
+from api.domain import (control_library, domains, frameworks, passwords, policy_templates,
+                        vocabularies)
 from api.core.auth import (Principal, authenticate, create_access_token, get_caller,
                       get_current_user, memberships)
 from api.core.database import bind_tenant_in_transaction, engine, set_request_tenant, t
@@ -200,10 +201,17 @@ def signup(body: SignupIn):
         # The owner also appears in the organisation's People list, linked to the login, so the
         # Linked login pickers (e.g. API tokens, #27) offer them. Inserted after the membership:
         # people.user_id has a composite FK onto tenant_members.
+        person_id = str(uuid.uuid4())
         conn.execute(insert(t("people")).values(
-            id=str(uuid.uuid4()), tenant_id=tid, user_id=uid,
+            id=person_id, tenant_id=tid, user_id=uid,
             full_name=body.full_name.strip(), email=email, state="ACTIVE", source="MANUAL",
             created_at=now_iso(), updated_at=now_iso()))
+        # #29: the starter policy templates. Here rather than in _create_org because a template
+        # is a document and needs an owner; "create another organisation" has no person yet,
+        # so that path loads them later from Documents → Templates.
+        policy_templates.seed(conn, tid, person_id, conn.execute(
+            select(t("tenant_members").c.id).where(t("tenant_members").c.tenant_id == tid,
+                                                    t("tenant_members").c.user_id == uid)).scalar())
         passwords.set_password(conn, uid, body.password)
 
     activity.log(tenant_id=tid, actor_user_id=uid, action="org.created",
