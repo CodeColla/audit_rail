@@ -51,10 +51,13 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
   CMD python -c "import urllib.request,sys; \
 sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5007/', timeout=4).status == 200 else 1)"
 
-# --proxy-headers so request.client.host is the real client rather than the proxy. NO --reload:
+# --proxy-headers so request.client.host is the real client rather than the proxy, but ONLY when
+# the connection comes from FORWARDED_ALLOW_IPS (your nginx; see _docker/README.md). The default
+# trusts loopback alone and is never "*": with "*" any client could choose its own address by
+# sending X-Forwarded-For. The API applies the same list itself (api/core/client_ip.py). NO --reload:
 # that is a dev-only flag and it forks a child process, which breaks container signal handling
 # and doubles the APScheduler.
 CMD ["sh", "-c", "exec uvicorn api.main:app \
   --host 0.0.0.0 --port 5007 \
-  --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-*}\" \
+  --proxy-headers --forwarded-allow-ips=\"${FORWARDED_ALLOW_IPS:-127.0.0.1}\" \
   --workers ${WEB_CONCURRENCY:-1}"]

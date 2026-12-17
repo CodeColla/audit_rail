@@ -96,3 +96,33 @@ def access_review_reminder(campaign_name: str, due_on: str, campaign_id: str,
         f"Decide them here: {_link(f'/access-reviews/{campaign_id}')}\n"
     )
     return subject, body
+
+
+def trust_nda_link(org_name: str, document_title: str, sign_path: str) -> tuple[str, str]:
+    """#33: the requester's NDA signing link. Sent to the address they typed on the trust page,
+    which is the only identity check a login-less request has."""
+    subject = f"{org_name}: sign the NDA to request {document_title}"
+    body = (
+        f"You asked {org_name} for access to:\n\n"
+        f"  {document_title}\n\n"
+        f"{org_name} asks you to sign its NDA first. Read and sign it here:\n"
+        f"  {_link(sign_path)}\n\n"
+        f"After you sign, the team reviews your request. If you did not ask for this, ignore "
+        f"this message.\n"
+    )
+    return subject, body
+
+
+def trust_access_granted(org_name: str, document_title: str, access_path: str,
+                         expires_on: str | None) -> tuple[str, str]:
+    """#33: the private access link, sent once staff grant the request."""
+    subject = f"{org_name}: access granted to {document_title}"
+    until = f"until {expires_on}" if expires_on else "until the team withdraws it"
+    body = (
+        f"{org_name} has granted you access to:\n\n"
+        f"  {document_title}\n\n"
+        f"Download it here ({until}):\n"
+        f"  {_link(access_path)}\n\n"
+        f"This link is personal to you. Please do not forward it.\n"
+    )
+    return subject, body

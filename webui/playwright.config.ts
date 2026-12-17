@@ -83,6 +83,8 @@ export default defineConfig({
       env: {
         DATABASE_URL: E2E_DB,
         JWT_SECRET: "e2e-secret-not-for-production-use-only-32b",
+        // #33: public trust-page links have their own key; without it pages cannot be published.
+        TRUST_LINK_SECRET: "e2e-trust-link-secret-not-for-production-32b",
         SCHEDULER_ENABLED: "false",
         // Set explicitly in both directions so an inherited shell value cannot enable hooks.
         E2E_TEST_HOOKS: HOOKS_ALLOWED_DB ? "1" : "",

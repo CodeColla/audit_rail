@@ -64,6 +64,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     # needs no module permission at all; see _can_complete in api/routers/training.py.
     "training":      CRUD,
     "reports":       (VIEW,),
+    # #33: the public trust page. EDIT = settings and publishing (an admin act: it puts things
+    # on the internet); APPROVE = working the access-request queue (grant, reject, revoke).
+    "trust_center":  (VIEW, EDIT, APPROVE),
 }
 
 #: Human labels for the role editor.
@@ -75,12 +78,16 @@ MODULE_LABELS = {
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
     "third_parties": "Third parties", "incidents": "Incidents",
     "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
-    "reports": "Reports",
+    "reports": "Reports", "trust_center": "Trust page",
 }
 
 
 #: Administering the workspace itself. Only Admin (and the Super Admin) gets these.
 ADMIN_MODULES = ("users", "roles", "org")
+
+#: Single permissions an Editor does not get even though the module is not an admin module.
+#: Changing or publishing the trust page is an admin act; an Editor still works its queue.
+EDITOR_EXCLUDED = {("trust_center", EDIT)}
 
 
 def all_permissions() -> set[tuple[str, str]]:
@@ -103,7 +110,7 @@ SYSTEM_ROLES: dict[str, dict] = {
         "permissions": lambda: _perms({
             m: tuple(a for a in acts if a != DELETE)
             for m, acts in MODULES.items() if m not in ADMIN_MODULES
-        }),
+        }) - EDITOR_EXCLUDED,
     },
     "Viewer": {
         "description": "Read-only across the workspace.",

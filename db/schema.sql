@@ -1749,6 +1749,9 @@ CREATE TABLE trust_center (
     intro_markdown  text,
     is_published    boolean NOT NULL DEFAULT false,
     nda_document_id text,
+    -- #33: framework names + a status word on the public page. The page itself starts
+    -- unpublished, so nothing is shown until an admin publishes it.
+    show_certifications boolean NOT NULL DEFAULT true,
     created_at      iso_ts NOT NULL DEFAULT now_iso(),
     updated_at      iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id)
@@ -1768,7 +1771,7 @@ CREATE TABLE trust_center_document_access (
     requester_company    text,
     status               text NOT NULL DEFAULT 'REQUESTED'
                              CHECK (status IN ('REQUESTED', 'GRANTED', 'REJECTED', 'REVOKED')),
-    nda_signature_id     text,                      -- the gate: no signature, no GRANT
+    nda_signature_id     text,                      -- the gate: see tcda_nda_gate()
     watermark_email      text,                      -- stamped per page for leak attribution
     granted_at           iso_ts,
     granted_by_person_id text,
@@ -1777,11 +1780,15 @@ CREATE TABLE trust_center_document_access (
     revoked_at           iso_ts,
     download_count       integer NOT NULL DEFAULT 0,
     last_downloaded_at   iso_ts,
+    -- #33: sha256 of the granted visitor's private access link. The raw token exists only in
+    -- the link; rotating it (or revoking the grant) is what stops a leaked link.
+    access_token_hash    text,
     created_at           iso_ts NOT NULL DEFAULT now_iso(),
     updated_at           iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id),
-    CONSTRAINT tcda_grant_needs_nda CHECK (status <> 'GRANTED'
-                                           OR (nda_signature_id IS NOT NULL AND granted_at IS NOT NULL)),
+    -- #33 (decision 4): an NDA signature is required only when the trust page has an NDA
+    -- document. That depends on another table, so it is the trigger tcda_nda_gate(), not a CHECK.
+    CONSTRAINT tcda_grant_needs_ts CHECK (status <> 'GRANTED' OR granted_at IS NOT NULL),
     FOREIGN KEY (trust_center_id, tenant_id)      REFERENCES trust_center (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (document_id, tenant_id)          REFERENCES documents (id, tenant_id) ON DELETE CASCADE,
     FOREIGN KEY (nda_signature_id, tenant_id)     REFERENCES electronic_signatures (id, tenant_id) ON DELETE RESTRICT,
@@ -1962,6 +1969,8 @@ CREATE UNIQUE INDEX uq_guest_live ON assessment_guests (assessment_id, user_id) 
 -- One trust-portal access grant per (document, requester) that is still live.
 CREATE UNIQUE INDEX uq_trust_access_live ON trust_center_document_access (document_id, requester_email)
     WHERE status IN ('REQUESTED', 'GRANTED');
+CREATE UNIQUE INDEX uq_trust_access_token ON trust_center_document_access (access_token_hash)
+    WHERE access_token_hash IS NOT NULL;
 
 -- ---- tenant_id inheritance: NOT NULL tenant_id at ZERO app cost -----------------------
 -- Every one of these child tables is INSERTed by the live API WITHOUT a tenant_id
@@ -2034,6 +2043,28 @@ CREATE TRIGGER trg_ard_immutable      BEFORE UPDATE ON access_review_decisions
 -- because incident_events cascades from incidents.
 CREATE TRIGGER trg_incident_events_immutable BEFORE UPDATE ON incident_events
     FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- ---- trust-page NDA gate (#33, decision 4) ---------------------------------------------
+-- A grant needs an NDA signature only when the organisation's trust page names an NDA
+-- document. Checked when a row is created or moves TO 'GRANTED', not on every later update, so
+-- download counting and revoking an existing grant never trip it. SECURITY DEFINER because it
+-- must always see the trust_center row: run as app_rw with no tenant scope it would read "no
+-- NDA" and let the grant through. It reads that one row by key and nothing else.
+-- Mirrored in db/migrations/33-trust-center.sql.
+CREATE FUNCTION tcda_nda_gate() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    IF NEW.status = 'GRANTED' AND NEW.nda_signature_id IS NULL
+       AND (TG_OP = 'INSERT' OR OLD.status IS DISTINCT FROM 'GRANTED')
+       AND EXISTS (SELECT 1 FROM trust_center tc
+                    WHERE tc.id = NEW.trust_center_id AND tc.nda_document_id IS NOT NULL) THEN
+        RAISE EXCEPTION 'this organisation requires a signed NDA before access is granted'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tcda_grant_needs_nda';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER trg_tcda_nda_gate BEFORE INSERT OR UPDATE ON trust_center_document_access
+    FOR EACH ROW EXECUTE FUNCTION tcda_nda_gate();
 
 -- ---- the hash chain ------------------------------------------------------------------
 -- Hashes the FULL actor tuple. For a login-less magic-link signer both actor_user_id and
@@ -2576,6 +2607,33 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
 CREATE FUNCTION api_token_tenant(p_prefix text) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT at.tenant_id FROM api_tokens at WHERE at.token_prefix = p_prefix $$;
+
+-- #33: the public trust page. A tenant id only for a PUBLISHED page, so an unpublished slug and
+-- an unknown one are indistinguishable to the caller. Mirrored in 33-trust-center.sql.
+CREATE FUNCTION trust_center_tenant(p_slug text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT tc.tenant_id FROM trust_center tc WHERE tc.slug = p_slug AND tc.is_published $$;
+
+-- #33: a granted visitor's private access link (sha256 of the token).
+CREATE FUNCTION trust_access_tenant(p_hash text) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT a.tenant_id FROM trust_center_document_access a WHERE a.access_token_hash = p_hash $$;
+
+-- #33: startup asks this before any tenant is bound, so it can refuse to run a published trust
+-- page without TRUST_LINK_SECRET. One boolean across all tenants; nothing else leaves.
+CREATE FUNCTION trust_center_any_published() RETURNS boolean
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+    SELECT EXISTS (SELECT 1 FROM trust_center tc WHERE tc.is_published) $$;
+-- Only app_rw may call them (the owner always can). On a cluster where app_rw does not exist
+-- yet, scripts/init_db.py re-runs 33-trust-center.sql after 25 creates the role.
+REVOKE EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text),
+    trust_center_any_published() FROM PUBLIC;
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT EXECUTE ON FUNCTION trust_center_tenant(text), trust_access_tenant(text),
+    trust_center_any_published() TO app_rw;
+    END IF;
+END $$;
 
 DO $$ DECLARE r record; BEGIN
   FOR r IN

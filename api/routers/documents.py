@@ -36,7 +36,7 @@ from api.rendering import branding, docx_export, filenames, imagefile, render, x
 from api.domain import email_outbox, email_templates, vocabularies
 from api.core.auth import Principal
 from api.rendering.html_sanitize import sanitize_document_html
-from api.core.permissions import require
+from api.core.permissions import load_permissions, require
 from api.core.database import engine, get_conn, t
 from api.core.util import (IsoDate, StrictModel, add_months, now_iso, now_plus_days,
                       review_status, today_iso)
@@ -244,6 +244,21 @@ class DocumentIn(StrictModel):
     review_cadence_months: int | None = 12
     content: str | None = None          # optional starting body for v1.0
     content_format: str = "MARKDOWN"
+    trust_visibility: str = "NONE"      # #33: NONE | PRIVATE | PUBLIC on the trust page
+
+
+TRUST_VISIBILITIES = ("NONE", "PRIVATE", "PUBLIC")
+
+
+def _check_trust_visibility(user: Principal, value: str) -> str:
+    """#33. Listing a document on the trust page is an edit; making it downloadable by anyone
+    on the internet is a publishing act, so PUBLIC also needs documents.publish."""
+    if value not in TRUST_VISIBILITIES:
+        raise HTTPException(400, "trust_visibility must be one of: NONE, PRIVATE, PUBLIC")
+    if value == "PUBLIC" and ("documents", "publish") not in load_permissions(user):
+        raise HTTPException(403, "Making a document public on the trust page needs permission "
+                                 "to publish documents.")
+    return value
 
 
 def _clean(content: str | None, fmt: str) -> str | None:
@@ -436,6 +451,7 @@ def create_document(body: DocumentIn, user: Principal = Depends(require("documen
     if body.document_type not in vocabularies.DOCUMENT_TYPES:
         raise HTTPException(400, f"document_type must be one of: "
                                  f"{', '.join(vocabularies.DOCUMENT_TYPES)}")
+    _check_trust_visibility(user, body.trust_visibility)
     with engine.begin() as conn:
         if conn.execute(select(ppl.c.id).where(
                 ppl.c.id == body.owner_person_id,
@@ -447,6 +463,7 @@ def create_document(body: DocumentIn, user: Principal = Depends(require("documen
             document_type=body.document_type, classification=body.classification,
             write_mode="AUTHORED", owner_person_id=body.owner_person_id,
             description=body.description, review_cadence_months=body.review_cadence_months,
+            trust_visibility=body.trust_visibility,
             status="ACTIVE", created_at=now, updated_at=now))
         # every document starts life as a v1.0 DRAFT to author into
         conn.execute(insert(t("document_versions")).values(
@@ -530,6 +547,7 @@ class DocumentPatch(StrictModel):
     review_cadence_months: int | None = None
     next_review_at: IsoDate = None
     status: str | None = None           # ACTIVE | ARCHIVED — retire without deleting
+    trust_visibility: str | None = None  # #33: NONE | PRIVATE | PUBLIC
 
 
 @router.patch("/{doc_id}")
@@ -548,7 +566,11 @@ def update_document(doc_id: str, body: DocumentPatch,
                                  f"{', '.join(vocabularies.DOCUMENT_TYPES)}")
     vals["updated_at"] = now_iso()
     with engine.begin() as conn:
-        _doc(conn, user, doc_id)
+        current = _doc(conn, user, doc_id)
+        if "trust_visibility" in vals and vals["trust_visibility"] != current["trust_visibility"]:
+            _check_trust_visibility(user, vals["trust_visibility"])
+        elif "trust_visibility" in vals:
+            vals.pop("trust_visibility")
         if "owner_person_id" in vals:
             # create_document validates this; update_document didn't, so a foreign
             # person_id reached the DB and raised an unhandled ForeignKeyViolation (500)
@@ -887,6 +909,14 @@ def publish(doc_id: str, version_id: str, user: Principal = Depends(require("doc
                 st.c.document_signature_id.in_(
                     select(ds.c.id).where(ds.c.document_version_id == old_vid))
             ).values(revoked_at=now))
+            # #33: if this is the trust page's NDA, live NDA links were issued for the old
+            # text. Revoke them, so whoever signs always signs the version now published.
+            tc = t("trust_center")
+            if conn.execute(select(tc.c.id).where(
+                    tc.c.tenant_id == user.tenant_id, tc.c.nda_document_id == doc_id)).first():
+                conn.execute(update(st).where(
+                    st.c.tenant_id == user.tenant_id, st.c.purpose == "NDA",
+                    st.c.consumed_at.is_(None), st.c.revoked_at.is_(None)).values(revoked_at=now))
         conn.execute(update(dv).where(dv.c.id == version_id).values(
             status="PUBLISHED", published_at=now, file_id=file_id))
         upd = {"current_published_version_id": version_id}

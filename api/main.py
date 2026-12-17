@@ -5,14 +5,14 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
-from api.core.config import INSECURE_JWT_SECRETS, settings
+from api.core.config import INSECURE_JWT_SECRETS, settings, trust_link_secret_problem
 from api.core.database import TenantScopeMiddleware, engine, reflect_schema
 from api.core.logging import configure_logging, logger
 from api.version import __version__
-from api.routers import (access_reviews, activity, answer_library, assessments, auth, dashboard,
-                         documents, evidence, frameworks, library, lookups, notifications, org,
-                         people, policies, policy_templates, registers, roles, signing, soa,
-                         tasks, templates, training, api_tokens, webhooks)
+from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
+                         evidence, frameworks, library, lookups, notifications, org, people,
+                         policies, registers, roles, signing, tasks, templates, trust_center,
+                         access_reviews, policy_templates, soa, training, api_tokens, webhooks)
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -140,6 +140,9 @@ _REQUIRED_FUNCTIONS: list[tuple[str, str]] = [
     ("signing_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("invite_token_tenant", "db/migrations/25-row-level-security.sql"),
     ("api_token_tenant", "db/migrations/25-row-level-security.sql"),
+    ("trust_center_tenant", "db/migrations/33-trust-center.sql"),
+    ("trust_access_tenant", "db/migrations/33-trust-center.sql"),
+    ("trust_center_any_published", "db/migrations/33-trust-center.sql"),
 ]
 
 _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
@@ -166,6 +169,10 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- create the tables by hand: psql -f db/migrations/28-answer-library.sql"),
     ("responses", "answer_library_entry_id",
      "-- add the column by hand: psql -f db/migrations/28-answer-library.sql"),
+    ("trust_center", "show_certifications",
+     "-- add the column by hand: psql -f db/migrations/33-trust-center.sql"),
+    ("trust_center_document_access", "access_token_hash",
+     "-- add the column by hand: psql -f db/migrations/33-trust-center.sql"),
     ("documents", "template_source_key",
      "-- add the columns by hand: psql -f db/migrations/29-policy-templates.sql"),
     ("documents", "created_from_document_id",
@@ -235,9 +242,10 @@ def _check_schema_drift() -> None:
                        if conn.execute(text("SELECT to_regproc(:n)"),
                                        {"n": name}).scalar() is None]
     if missing_fns:
+        hints = sorted({hint for name, hint in _REQUIRED_FUNCTIONS if name in missing_fns})
         raise RuntimeError(
             f"The database is missing functions this build needs: {', '.join(missing_fns)}.\n"
-            "  Apply db/migrations/25-row-level-security.sql (as the owner).")
+            f"  Apply {' and '.join(hints)} (as the owner).")
     missing = [(tbl, col, sql) for tbl, col, sql in _REQUIRED_COLUMNS
                if (tbl, col) not in present]
     if missing:
@@ -258,11 +266,40 @@ def _check_schema_drift() -> None:
             "do not show them (as the schema owner):\n" + lines)
 
 
+def _check_trust_link_secret(conn=None) -> None:
+    """Refuse to start while a trust page is published without a usable TRUST_LINK_SECRET (#33).
+
+    Its public document links are keyed by that secret alone (never JWT_SECRET), so the page
+    could not serve them. With nothing published, start and say why publishing is unavailable.
+    Never echo the value. `conn` lets a test look at the database inside its own transaction.
+    """
+    problem = trust_link_secret_problem(settings.trust_link_secret, settings.jwt_secret)
+    if not problem:
+        return
+    query = text("SELECT trust_center_any_published()")
+    if conn is not None:
+        published = conn.execute(query).scalar()
+    else:
+        with engine.connect() as c:
+            published = c.execute(query).scalar()
+    if published:
+        raise RuntimeError(
+            f"TRUST_LINK_SECRET is {problem}, but a trust page is published, so the API will not "
+            "start.\n"
+            "  Set a dedicated secret (32+ random characters, not JWT_SECRET) in the API env file\n"
+            "  (.env locally, _docker/env/api.env in Docker):\n"
+            "    TRUST_LINK_SECRET=$(openssl rand -hex 32)\n"
+            "  Keep it stable: changing it changes every public document link.")
+    logger.warning(f"TRUST_LINK_SECRET is {problem}: trust pages can be edited but not published, "
+                   "and the public trust routes answer 404 until it is set.")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
     _check_jwt_secret(settings.jwt_secret)
     _preflight()
+    _check_trust_link_secret()
     reflect_schema()
     from api.core import mailer
     if not mailer.is_configured():
@@ -336,11 +373,16 @@ app.include_router(roles.router, prefix="/api")
 app.include_router(lookups.router, prefix="/api")
 app.include_router(api_tokens.router, prefix="/api")
 app.include_router(webhooks.router, prefix="/api")
+app.include_router(trust_center.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
 app.include_router(signing.router, prefix="/api")
+
+# PUBLIC, unauthenticated: the trust page /trust/{slug} (#33). Every route resolves the tenant
+# from the published slug or the access-token hash before it reads anything.
+app.include_router(trust_center.public_router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password
