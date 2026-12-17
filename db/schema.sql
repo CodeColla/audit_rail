@@ -328,8 +328,13 @@ CREATE TABLE trainings (
     status          text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETIRED')),
     created_at      iso_ts NOT NULL DEFAULT now_iso(),
     updated_at      iso_ts NOT NULL DEFAULT now_iso(),
+    -- #31: the course itself is a link, an uploaded PDF, or both. No player in the app.
+    content_url     text CONSTRAINT trainings_content_url_http CHECK (content_url ~* '^https?://'),
+    content_file_id text,
     UNIQUE (id, tenant_id),
-    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT trainings_content_file_fk FOREIGN KEY (content_file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE SET NULL (content_file_id)
 );
 
 -- Who owes which training by when; completion is evidenced, not asserted.
@@ -345,6 +350,11 @@ CREATE TABLE training_assignments (
                      CHECK (status IN ('ASSIGNED', 'COMPLETED', 'OVERDUE', 'WAIVED')),
     created_at   iso_ts NOT NULL DEFAULT now_iso(),
     updated_at   iso_ts NOT NULL DEFAULT now_iso(),
+    -- #31: the note half of "optional evidence", who did what, and why a waiver was granted.
+    completion_note      text,
+    completed_by_user_id text REFERENCES users(id),
+    waive_note           text,
+    assigned_by_user_id  text REFERENCES users(id),
     UNIQUE (id, tenant_id),
     UNIQUE (training_id, person_id, due_at),
     CONSTRAINT ta_done_needs_ts CHECK (status <> 'COMPLETED' OR completed_at IS NOT NULL),
@@ -2176,6 +2186,7 @@ CREATE INDEX ix_incidents_touched     ON incidents (tenant_id, updated_at);
 CREATE INDEX ix_obligations_touched   ON obligations (tenant_id, updated_at);
 CREATE INDEX ix_findings_touched      ON findings (tenant_id, updated_at);
 CREATE INDEX ix_ta_touched            ON training_assignments (tenant_id, updated_at);
+CREATE INDEX ix_ta_person             ON training_assignments (tenant_id, person_id);
 
 -- ---- THE CROSSWALK + navigation ------------------------------------------------------
 CREATE INDEX idx_qcm_question     ON question_control_map (question_id);
