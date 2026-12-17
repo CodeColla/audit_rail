@@ -62,3 +62,27 @@ release notes § 4. Mockups 07 (campaign list) and 08 (workspace + Decide dialog
 2. Full pytest (rebuilds my DB from schema.sql), then re-init the DB blank + apply 25/32 so the dev stack runs again.
 3. `npx tsc --noEmit`; Playwright standalone on spare ports 18682/18683; full Playwright suite (seeded `chromium` project needs `audit_rail_e2e`, which is not mine — report if not run).
 4. Browser pass on the dev stack, per role. 5. Commit, push, PR into `staging`, Development link check.
+
+## Final summary
+
+- **PR**: https://github.com/CodeColla/audit_rail/pull/61 (into `staging`, mergeable, not merged). Three feature
+  commits plus this note, on top of `4ca5360`.
+- **Tests**: new pytest file 45 passed. Final full pytest run: 748 passed, 1 skipped, 1 failed. The failure is a
+  pre-existing flake, `test_registers_s7.py::test_timeline_holds_its_order_within_a_single_second`, whose premise
+  that two inserts share a second broke under load; it passed 5/5 alone and in the earlier full run.
+  `npx tsc --noEmit` clean. Playwright `standalone` project 45/45 on the spare stack (18682/18683), new spec 17/17
+  there and on the dev stack (18680/18681). Seeded `chromium` project not run: it needs the shared `audit_rail_e2e`
+  DB, which this sprint may not use.
+- **Per role**: Super Admin, Admin, Editor, Viewer and a no-permission role all PASS; details in
+  `docs/testcases/32.md` → Results. TC-17 (psql migration on a 1.2.0-shaped DB) and TC-18 (local mail sink) PASS.
+- **Development link**: the branch `32-access-review-campaigns` is a linked branch of issue #32 (GraphQL
+  `linkedBranches`). `closedByPullRequestsReferences` is **empty**: "Closes #32" is only honoured for PRs into the
+  default branch (`main`), so merging #61 into `staging` will not close #32 automatically. It will close when
+  staging is merged to main with the keyword, or by hand.
+- **Merge order**: #57, #58, #59, #60 and this PR all add to the same lists (schema, main.py router list and
+  `_REQUIRED_COLUMNS`, MODULES, webhook catalogue + its pinned test, email templates, tasks_engine, App.tsx,
+  Shell.tsx, .gitignore). Resolve each conflict by keeping both sides. #57 adds the identical `/vault/` line. Keep
+  this PR's de-duplicated boot-hint join. Run each migration (as owner, after 25) in merge order.
+- **Left for the project owner**: the five open questions in the PR (escalate blocks completion; custom roles not
+  backfilled; mockup's revoke owner/due fields omitted; all-or-nothing import; reviewer person auto-created).
+  Running `32-access-reviews.sql` on dev, `audit_rail_e2e` and prod is a manual step.
