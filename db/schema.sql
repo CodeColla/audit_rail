@@ -2326,6 +2326,74 @@ CREATE INDEX ix_tp_countries     ON third_parties USING gin (countries);
 CREATE INDEX ix_are_roles        ON access_review_entries USING gin (roles);
 
 
+-- ══ 1.4.0 #67 ══ Annual cybersecurity calendar (inside Tasks) ═════════════════════════════
+-- Mirrors db/migrations/67-cyber-calendar.sql; change both together. RLS comes from the loop at
+-- the end of this file. An activity is the plan ("quarterly VAPT"); its occurrences are the
+-- dated instances, materialised per year by api/domain/compliance_calendar.ensure_year() so
+-- each one carries its own status, notes and evidence. Overdue is derived, never stored (the
+-- v_work_queue rule): due_date < today AND status IN ('PLANNED', 'IN_PROGRESS').
+-- Recurrence reuses the tasks vocabulary (half-yearly = MONTHLY x 6); NULL frequency = one-off.
+CREATE TABLE calendar_activities (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    title              text NOT NULL,
+    description        text,
+    activity_type      text NOT NULL,             -- lookup_values kind 'calendar_activity_type'
+    department         text,                      -- lookup_values kind 'department'
+    owner_person_id    text,
+    start_date         iso_ts NOT NULL,
+    end_date           iso_ts,
+    frequency          text CHECK (frequency IN ('DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY')),
+    interval_count     integer CHECK (interval_count IS NULL OR interval_count > 0),
+    task_id            text,
+    control_id         text,
+    status             text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'ARCHIVED')),
+    created_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ca_recurrence_shape CHECK ((frequency IS NULL) = (interval_count IS NULL)),
+    CONSTRAINT ca_end_after_start CHECK (end_date IS NULL OR end_date >= start_date),
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (task_id, tenant_id)    REFERENCES tasks (id, tenant_id) ON DELETE SET NULL (task_id),
+    FOREIGN KEY (control_id, tenant_id) REFERENCES controls (id, tenant_id) ON DELETE SET NULL (control_id)
+);
+
+-- UNIQUE (activity_id, due_date) is what makes ensure_year() idempotent. `rescheduled_from`
+-- keeps the series date an occurrence was moved away from, so regenerating the year does not
+-- put a second occurrence back on the date the user deliberately moved it off.
+CREATE TABLE calendar_occurrences (
+    id                   text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    activity_id          text NOT NULL,
+    due_date             iso_ts NOT NULL,
+    rescheduled_from     iso_ts,
+    status               text NOT NULL DEFAULT 'PLANNED'
+                             CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'DONE', 'SKIPPED')),
+    completed_at         iso_ts,
+    completed_by_user_id text REFERENCES users(id),
+    evidence_id          text,
+    task_run_id          text,
+    notes                text,
+    due_soon_notified_at iso_ts,
+    overdue_notified_at  iso_ts,
+    created_at           iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (activity_id, due_date),
+    CONSTRAINT co_done_has_completed_at CHECK (status <> 'DONE' OR completed_at IS NOT NULL),
+    FOREIGN KEY (activity_id, tenant_id) REFERENCES calendar_activities (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id),
+    FOREIGN KEY (task_run_id, tenant_id) REFERENCES task_runs (id, tenant_id) ON DELETE SET NULL (task_run_id)
+);
+CREATE INDEX ix_cal_occ_year ON calendar_occurrences (tenant_id, due_date);
+CREATE INDEX ix_cal_act_type ON calendar_activities (tenant_id, activity_type);
+CREATE TRIGGER trg_calendar_activities_updated BEFORE UPDATE ON calendar_activities
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_calendar_occurrences_updated BEFORE UPDATE ON calendar_occurrences
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+
 -- =====================================================================================
 -- VIEWS — the dashboard is SELECTs, not hand-written UNIONs in Python.
 -- NOTE: api/database.py reflects with views=False, so t('...') CANNOT see these. They are

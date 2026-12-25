@@ -203,6 +203,11 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
     ("access_review_decisions", "seq",
      "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    # [1.4.0 #67 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/67-cyber-calendar.sql")
+      for tbl, col in (("calendar_activities", "activity_type"),
+                       ("calendar_occurrences", "rescheduled_from"),
+                       ("calendar_occurrences", "overdue_notified_at"))],
 ]
 
 
@@ -316,6 +321,7 @@ async def lifespan(app: FastAPI):
                           minutes=settings.scheduler_interval_minutes)
         scheduler.add_job(flush_due_deliveries, "interval",
                           seconds=settings.webhook_flush_seconds, max_instances=1)
+        from api.jobs import register_all; register_all(scheduler)  # noqa: E702 — one line: the shared 1.4.0 jobs slot
         scheduler.start()
     yield
     if scheduler:
@@ -374,6 +380,10 @@ app.include_router(lookups.router, prefix="/api")
 app.include_router(api_tokens.router, prefix="/api")
 app.include_router(webhooks.router, prefix="/api")
 app.include_router(trust_center.router, prefix="/api")
+
+# [1.4.0 #67 router] the annual compliance calendar, inside Tasks.
+from api.routers import compliance_calendar  # noqa: E402
+app.include_router(compliance_calendar.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the

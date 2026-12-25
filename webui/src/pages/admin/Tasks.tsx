@@ -1,5 +1,6 @@
 import { FormEvent, useState } from "react";
 import { Plus } from "lucide-react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errText, get } from "../../lib/api";
 import { uploadEvidence, UploadTooLarge } from "../../lib/evidence";
@@ -7,6 +8,7 @@ import { inputCls, cn, Card, Drawer, Loading, Modal, PageHead, Pill, Table, Td }
 import { useCan } from "../../lib/auth";
 import { OwnerSelect } from "../registers/Registers";
 import { AttachmentLink } from "../../components/AttachmentLink";
+import AnnualCalendar from "./AnnualCalendar";
 
 type LastDoneRun = {
   id: string; due_at: string; completed_at: string | null; evidence_id: string | null;
@@ -534,20 +536,26 @@ function CalendarView() {
   );
 }
 
+// 1.4.0 #67: the tab lives in the URL so `/tasks?tab=annual&year=2027` deep-links.
+const TABS = { list: "list", calendar: "calendar", annual: "Annual calendar" } as const;
+type TabKey = keyof typeof TABS;
+
 export default function Tasks() {
-  const [tab, setTab] = useState<"list" | "calendar">("list");
+  const [params, setParams] = useSearchParams();
+  const tab: TabKey = (params.get("tab") ?? "") in TABS ? (params.get("tab") as TabKey) : "list";
+  const setTab = (tt: TabKey) => setParams(tt === "list" ? {} : { tab: tt });
   return (
     <>
       <PageHead eyebrow="Compliance calendar" title="Tasks"
         lead="Recurring obligations generate dated tasks. Completing one attaches the artifact it produces — turning cadence into evidence." />
       <div className="mb-5 flex gap-1 border-b border-bd">
-        {(["list", "calendar"] as const).map((tt) => (
+        {(Object.keys(TABS) as TabKey[]).map((tt) => (
           <button key={tt} onClick={() => setTab(tt)}
             className={cn("-mb-px border-b-2 px-3.5 py-2.5 text-sm font-medium capitalize",
               tab === tt ? "border-accent text-ink" : "border-transparent text-txt2")}>
-            {tt}</button>))}
+            {TABS[tt]}</button>))}
       </div>
-      {tab === "list" ? <TaskList /> : <CalendarView />}
+      {tab === "list" ? <TaskList /> : tab === "calendar" ? <CalendarView /> : <AnnualCalendar />}
     </>
   );
 }
