@@ -1,0 +1,19 @@
+# Audit Rail — everything on ONE on-prem host (#56), via Compose `include:` (Compose >= 2.20).
+#
+#   docker network create audit-rail        # once; service_ctl.sh does this for you
+#   docker compose -f _docker/compose/audit-rail-onprem.compose.yml up -d
+#   # with the bundled Fleet + auditrail-agent (OFF by default):
+#   docker compose -f _docker/compose/audit-rail-onprem.compose.yml \
+#     --env-file _docker/env/agent.env --profile agent up -d
+#
+# The included files keep their own comments and their own relative paths (env files, build
+# contexts), so nothing is restated here. A split deployment (API and UI on different servers)
+# keeps using the individual files.
+#
+# The agent services all carry `profiles: ["agent"]`: without `--profile agent` none of them
+# start. `--env-file` supplies their generated secrets; `./_docker/scripts/service_ctl.sh up 5`
+# creates that file (openssl rand) the first time.
+include:
+  - path: ./audit-rail-api.compose.yml
+  - path: ./audit-rail-ui.compose.yml
+  - path: ./audit-rail-agent.compose.yml

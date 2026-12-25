@@ -28,6 +28,9 @@ export type ConnectorTypeDef = {
   object_types: string[]; emits_hosts: boolean;
   min_interval_minutes: number; default_interval_minutes: number;
   setup_steps: string[]; docs_path: string | null; available: boolean;
+  /** [1.4.0 #56] BUNDLED mode is offered to this organisation, and set up by its own pairing
+   *  call (`bundled_setup_path`) rather than the Connect form. */
+  bundled_available?: boolean; bundled_setup_path?: string | null;
 };
 
 export type SyncStatus = "RUNNING" | "SUCCEEDED" | "PARTIAL" | "FAILED";

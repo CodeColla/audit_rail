@@ -60,10 +60,16 @@ function Overview({ c, evidence }: { c: Connector; evidence: CollectedEvidence[]
           <div className="eyebrow mb-2">Connection</div>
           <Row label="Type">{c.type_display_name}{!c.type_installed && " (not installed on this server)"}</Row>
           <Row label="Mode">{titleCase(c.mode)}</Row>
-          <Row label="Base URL"><span className="font-mono">{c.base_url ?? "—"}</span></Row>
+          {/* A bundled tool's address is a private Docker hostname — meaningless to an admin
+              and never something to open. */}
+          <Row label="Base URL">{c.mode === "BUNDLED" && type?.bundled_setup_path
+            ? "Internal to this AuditRail (not exposed)"
+            : <span className="font-mono">{c.base_url ?? "—"}</span>}</Row>
           {Object.entries(c.config).map(([k, v]) => (
             <Row key={k} label={label(k)}>
-              <span className="font-mono">{typeof v === "boolean" ? (v ? "yes" : "no") : String(v ?? "—") || "—"}</span>
+              <span className="font-mono">{typeof v === "boolean" ? (v ? "yes" : "no")
+                : typeof v === "string" && v.includes("-----BEGIN") ? "PEM certificate"
+                : String(v ?? "—") || "—"}</span>
             </Row>))}
           <Row label="TLS">
             {c.verify_tls
@@ -359,7 +365,9 @@ export default function IntegrationDetail() {
             <button onClick={() => test.mutate()} disabled={c.running || test.isPending} className="btn py-1.5 disabled:opacity-50">
               {test.isPending ? "Testing…" : "Test"}</button>
           </>)}
-        {canEdit && type && (
+        {/* A paired bundled tool holds credentials AuditRail generated; the form would only let
+            someone overwrite them. Re-pairing goes through the Integrations card instead. */}
+        {canEdit && type && !(c.mode === "BUNDLED" && type.bundled_setup_path) && (
           <button onClick={() => setEditing(true)} className="btn py-1.5">{gone ? "Reconnect" : "Edit"}</button>)}
         {canEdit && !gone && (
           <button onClick={() => api.patch(`/connectors/${id}`, { enabled: c.status === "DISABLED" })

@@ -4,7 +4,7 @@ import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
   Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe, Plug,
-  BadgeCheck, ShieldAlert, ListChecks,
+  BadgeCheck, Server, ShieldAlert, ListChecks,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../lib/api";
@@ -41,7 +41,9 @@ const NAV: { section: string; items: {
     { to: "/third-parties", label: "Third parties", icon: Truck, module: "third_parties" },
     { to: "/incidents", label: "Incidents", icon: Siren, module: "incidents" },
   ]},
+  // [1.4.0 #56] Security: what AuditRail sees on your servers, through its own agent.
   { section: "Security", items: [
+    { to: "/servers", label: "Servers", icon: Server, module: "servers", badge: "New" },
     { to: "/vulnerabilities", label: "Vulnerabilities", icon: ShieldAlert, module: "vulnerabilities", badge: "New" },
   ]},
   { section: "Organisation", items: [
@@ -56,7 +58,7 @@ const NAV: { section: string; items: {
 const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training", "/access-reviews": "Access reviews",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
-  "/certificates": "Certificates & licences",
+  "/certificates": "Certificates & licences", "/servers": "Servers",
   "/vulnerabilities": "Vulnerabilities", "/findings": "Findings",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",

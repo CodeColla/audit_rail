@@ -6,6 +6,7 @@ import { api, errText, get } from "../../../lib/api";
 import { useCan } from "../../../lib/auth";
 import { Card, Empty, Loading, PageHead, Pill, Table, Td, cn } from "../../../lib/ui";
 import { ConnectModal } from "./ConnectModal";
+import { BundledCardActions, EnableBundledModal } from "./BundledSetup";
 import {
   CATEGORY_LABEL, STATUS_TONE, relative, titleCase,
   type Category, type Connector, type ConnectorTypeDef,
@@ -121,6 +122,7 @@ export default function Integrations() {
   const canEdit = can("connectors", "edit");
   const canDelete = can("connectors", "delete");
   const [connecting, setConnecting] = useState<ConnectorTypeDef | null>(null);
+  const [enabling, setEnabling] = useState<ConnectorTypeDef | null>(null);
   const [rowErr, setRowErr] = useState("");
   const types = useConnectorTypes();
   const list = useQuery({
@@ -167,7 +169,12 @@ export default function Integrations() {
                     {t.evidence_keys.map((k) => <li key={k.key}>{k.title}</li>)}
                   </ul>)}
                 <div className="mt-auto pt-1">
-                  {!t.available ? (
+                  {t.available && t.bundled_setup_path ? (
+                    <BundledCardActions type={t} connected={connected} canAdd={canAdd}
+                      onEnable={() => setEnabling(t)}
+                      // The Connect form only ever does EXTERNAL here; BUNDLED is paired above.
+                      onConnectExternal={() => setConnecting({ ...t, modes: ["EXTERNAL"] })} />
+                  ) : !t.available ? (
                     <span className="text-caption text-txt3">
                       {t.category === "BUNDLED_TOOL" ? "Requires the agent profile" : "Not available on this server"}
                       {t.requires_setting ? ` (${t.requires_setting})` : ""}</span>
@@ -181,6 +188,7 @@ export default function Integrations() {
         </section>
       ))}
 
+      {enabling && <EnableBundledModal type={enabling} onClose={() => setEnabling(null)} />}
       {connecting && (
         <ConnectModal type={connecting} onClose={() => setConnecting(null)}
           onSaved={(c) => { setConnecting(null); nav(`/admin/integrations/${c.id}`); }} />

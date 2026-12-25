@@ -208,7 +208,8 @@ def list_types(include_unavailable: bool = Query(False),
         offered = registry.is_offered(ctype, user.tenant_id)
         if not offered and not include_unavailable:
             continue
-        out.append({**ctype.public(), "available": offered})
+        out.append({**ctype.public(), "available": offered,
+                    "bundled_available": offered and registry.bundled_offered(ctype, user.tenant_id)})
     return out
 
 
@@ -307,6 +308,13 @@ def create_connector(body: ConnectorIn, user: Principal = Depends(require("conne
     mode = body.mode or ctype.modes[0]
     if mode not in ctype.modes:
         raise HTTPException(400, f"{ctype.display_name} supports {', '.join(ctype.modes)} mode only")
+    if mode == "BUNDLED":                                           # [1.4.0 #56]
+        if ctype.bundled_setup_path:
+            raise HTTPException(400, f"the bundled {ctype.display_name} is enabled with its own "
+                                     "pairing step, not this form")
+        if not registry.bundled_offered(ctype, user.tenant_id):
+            raise HTTPException(400, f"the bundled {ctype.display_name} is not available to "
+                                     "this organisation")
     base_url = (body.base_url or "").strip() or None
     if base_url is None and ctype.base_url_required:
         raise HTTPException(400, "Base URL is required")

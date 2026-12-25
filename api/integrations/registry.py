@@ -72,6 +72,12 @@ class ConnectorType:
     docs_path: str | None = None
     # Extra per-tenant gate, e.g. a bundled tool bound to one organisation.
     is_available: Callable[[str], bool] | None = field(default=None, compare=False)
+    # [#56] A type offering both modes can gate BUNDLED alone (the bundled Fleet exists only
+    # with the agent profile, for one organisation) while EXTERNAL stays open to everyone.
+    bundled_available: Callable[[str], bool] | None = field(default=None, compare=False)
+    # [#56] Set when a BUNDLED connection is created by a dedicated pairing endpoint (it
+    # generates the credentials), so the generic Connect form must not create one.
+    bundled_setup_path: str | None = None
 
     def evidence_key(self, key: str) -> EvidenceKey | None:
         return next((e for e in self.evidence_keys if e.key == key), None)
@@ -83,6 +89,7 @@ class ConnectorType:
     def public(self) -> dict:
         d = asdict(self)
         d.pop("is_available", None)
+        d.pop("bundled_available", None)
         for group in ("credential_fields", "config_fields"):
             for f in d[group]:
                 f["options"] = [{"value": v, "label": lbl} for v, lbl in f["options"]]
@@ -171,3 +178,16 @@ def is_offered(ctype: ConnectorType, tenant_id: str) -> bool:
             logger.error(f"connector type {ctype.key} availability check failed: {e}")
             return False
     return True
+
+
+def bundled_offered(ctype: ConnectorType, tenant_id: str) -> bool:
+    """Whether this tenant may have a BUNDLED connection of the type (#56)."""
+    if "BUNDLED" not in ctype.modes or not is_offered(ctype, tenant_id):
+        return False
+    if ctype.bundled_available is None:
+        return True
+    try:
+        return bool(ctype.bundled_available(tenant_id))
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"connector type {ctype.key} bundled availability check failed: {e}")
+        return False
