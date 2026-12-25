@@ -19,6 +19,7 @@ import Assets from "./pages/registers/Assets";
 import DataInventory from "./pages/registers/DataInventory";
 import ThirdParties from "./pages/registers/ThirdParties";
 import Incidents from "./pages/registers/Incidents";
+import Certificates from "./pages/registers/Certificates";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
 import Training from "./pages/people/Training";
@@ -119,6 +120,8 @@ export default function App() {
         <Route path="/assets" element={<Assets />} />
         <Route path="/assets/view/:id" element={<Assets />} />
         <Route path="/data" element={<DataInventory />} />
+        <Route path="/certificates" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
+        <Route path="/certificates/view/:id" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/third-parties" element={<ThirdParties />} />
         <Route path="/third-parties/view/:id" element={<ThirdParties />} />
         <Route path="/incidents" element={<Incidents />} />

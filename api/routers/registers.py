@@ -23,13 +23,13 @@ from sqlalchemy import delete, func, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from api.core import activity, storage
-from api.domain import importer, register_imports, vocabularies
+from api.domain import importer, register_imports, risk_governance, risk_methodology, vocabularies
 from api.rendering import xlsx_io
 from api.core.config import settings
 from api.core.auth import Principal, get_current_user
 from api.core.permissions import MODULE_LABELS, load_permissions, require
 from api.core.database import engine, get_conn, t
-from api.core.util import IsoDate, StrictModel, now_iso, risk_band
+from api.core.util import IsoDate, StrictModel, now_iso, today_iso
 
 router = APIRouter(tags=["registers"])
 
@@ -176,6 +176,7 @@ class RiskIn(StrictModel):
     note: str | None = None
     status: str = "OPEN"
     next_review_at: IsoDate = None
+    review_frequency_months: int | None = None
 
 
 def _validate_risk(vals: dict):
@@ -189,29 +190,54 @@ def _validate_risk(vals: dict):
         raise HTTPException(400, f"treatment must be one of {', '.join(sorted(TREATMENTS))}")
     if vals.get("status") and vals["status"] not in ("OPEN", "CLOSED"):
         raise HTTPException(400, "status must be OPEN or CLOSED")
+    f = vals.get("review_frequency_months")
+    if f is not None and not (1 <= f <= 120):
+        raise HTTPException(400, "review_frequency_months must be between 1 and 120")
 
 
-def _band(d: dict) -> dict:
-    d["inherent_band"] = risk_band(d["inherent_score"])
-    d["residual_band"] = risk_band(d["residual_score"])
-    return d
+def _band(d: dict, bands: list[dict]) -> dict:
+    """Bands and colours follow the organisation's methodology (#66), never util.risk_band:
+    the UI shows exactly what this returns, so an edited band re-colours every risk."""
+    return risk_methodology.decorate(d, bands)
 
 
 @router.get("/risks")
 def list_risks(status: str | None = Query(None), q: str | None = Query(None),
+               approval_status: str | None = Query(None),
+               owner_person_id: str | None = Query(None),
+               category: str | None = Query(None),
                user: Principal = Depends(require("risks", "view")), conn=Depends(get_conn)):
-    rk, ppl, rl = t("risks"), t("people"), t("risk_links")
+    rk, ppl, rl, rta = t("risks"), t("people"), t("risk_links"), t("risk_treatment_actions")
     link_ct = (select(func.count()).select_from(rl)
                .where(rl.c.risk_id == rk.c.id).scalar_subquery())
-    stmt = (select(rk, ppl.c.full_name.label("owner_name"), link_ct.label("link_count"))
+    open_ct = (select(func.count()).select_from(rta)
+               .where(rta.c.risk_id == rk.c.id, rta.c.status.in_(("PLANNED", "IN_PROGRESS")))
+               .scalar_subquery())
+    overdue_ct = (select(func.count()).select_from(rta)
+                  .where(rta.c.risk_id == rk.c.id, rta.c.status.in_(("PLANNED", "IN_PROGRESS")),
+                         rta.c.due_at.isnot(None),
+                         func.substr(rta.c.due_at, 1, 10) < today_iso())
+                  .scalar_subquery())
+    stmt = (select(rk, ppl.c.full_name.label("owner_name"), link_ct.label("link_count"),
+                   open_ct.label("open_actions"), overdue_ct.label("overdue_actions"))
             .select_from(rk).outerjoin(ppl, rk.c.owner_person_id == ppl.c.id)
             .where(rk.c.tenant_id == user.tenant_id)
             .order_by(rk.c.inherent_score.desc().nullslast(), rk.c.title))
     if status:
         stmt = stmt.where(rk.c.status == status)
+    if approval_status:
+        if approval_status not in risk_governance.APPROVAL_STATUSES:
+            raise HTTPException(400, "approval_status must be one of "
+                                + ", ".join(risk_governance.APPROVAL_STATUSES))
+        stmt = stmt.where(rk.c.approval_status == approval_status)
+    if owner_person_id:
+        stmt = stmt.where(rk.c.owner_person_id == owner_person_id)
+    if category:
+        stmt = stmt.where(rk.c.category == category)
     if q:
         stmt = stmt.where(func.lower(rk.c.title).like(f"%{q.lower()}%"))
-    return [_band(dict(r)) for r in conn.execute(stmt).mappings()]
+    bands = risk_methodology.bands_for(conn, user.tenant_id)
+    return [_band(dict(r), bands) for r in conn.execute(stmt).mappings()]
 
 
 @router.post("/risks", status_code=201)
@@ -250,7 +276,8 @@ def risk_detail(risk_id: str, user: Principal = Depends(require("risks", "view")
         .join(re_, re_.c.evidence_id == ev.c.id)
         .where(re_.c.risk_id == risk_id)
         .order_by(ev.c.valid_until.asc().nullslast())).mappings()]
-    return {**_band(r), "owner_name": _owner_name(conn, r["owner_person_id"]),
+    bands = risk_methodology.bands_for(conn, user.tenant_id)
+    return {**_band(r, bands), "owner_name": _owner_name(conn, r["owner_person_id"]),
             "reported_by_name": _owner_name(conn, r["reported_by_person_id"]),
             "reviewed_by_name": _owner_name(conn, r["reviewed_by_person_id"]),
             "links": _resolve_links(conn, risk_id), "evidence": evidence}
@@ -272,6 +299,7 @@ class RiskPatch(StrictModel):
     note: str | None = None
     status: str | None = None
     next_review_at: IsoDate = None
+    review_frequency_months: int | None = None
 
 
 @router.patch("/risks/{risk_id}")
@@ -281,7 +309,7 @@ def update_risk(risk_id: str, body: RiskPatch, user: Principal = Depends(require
         raise HTTPException(400, "nothing to update")
     _validate_risk(vals)
     with engine.begin() as conn:
-        _get(conn, "risks", user.tenant_id, risk_id, "risk")
+        old = _get(conn, "risks", user.tenant_id, risk_id, "risk")
         # all three person refs, not just the owner — reported_by/reviewed_by were a
         # cross-tenant 500 waiting to happen the moment the UI could set them
         for key, label in (("owner_person_id", "owner"),
@@ -289,6 +317,7 @@ def update_risk(risk_id: str, body: RiskPatch, user: Principal = Depends(require
                            ("reviewed_by_person_id", "reviewer")):
             if key in vals:
                 _person_must_exist(conn, user.tenant_id, vals[key], label)
+        changes = risk_governance.diff(old, vals)
         vals["updated_at"] = now_iso()
         try:
             conn.execute(update(t("risks")).where(t("risks").c.id == risk_id).values(**vals))
@@ -296,13 +325,25 @@ def update_risk(risk_id: str, body: RiskPatch, user: Principal = Depends(require
             if not _is_unique_violation(e):
                 raise
             raise HTTPException(409, "that reference is already in use")
-    return {"ok": True}
+        reset = risk_governance.reset_if_material(
+            conn, tenant_id=user.tenant_id, risk=old, changes=changes, actor_user_id=user.user_id)
+    if changes:
+        activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                     action="risk.updated", entity_type="risk", entity_id=risk_id,
+                     detail={"changes": changes})
+    if reset:
+        activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                     action="risk.approval_reset", entity_type="risk", entity_id=risk_id,
+                     detail={"from": old["approval_status"], "to": "DRAFT",
+                             "fields": sorted(k for k in changes
+                                              if k in risk_governance.MATERIAL_FIELDS)})
+    return {"ok": True, "approval_reset": reset}
 
 
 @router.delete("/risks/{risk_id}")
 def delete_risk(risk_id: str, user: Principal = Depends(require("risks", "delete"))):
     with engine.begin() as conn:
-        _get(conn, "risks", user.tenant_id, risk_id, "risk")
+        old = _get(conn, "risks", user.tenant_id, risk_id, "risk")
         try:
             conn.execute(delete(t("risks")).where(t("risks").c.id == risk_id))  # cascades risk_links
         except IntegrityError:
@@ -314,6 +355,9 @@ def delete_risk(risk_id: str, user: Principal = Depends(require("risks", "delete
             raise HTTPException(
                 409, "this risk is cited by an audit finding — close or reassign that "
                      "finding first")
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="risk.deleted", entity_type="risk", entity_id=risk_id,
+                 detail={"title": old["title"], "reference": old["reference"]})
     return {"ok": True}
 
 
@@ -346,7 +390,12 @@ def add_risk_link(risk_id: str, body: LinkIn, user: Principal = Depends(require(
                 note=body.note, created_at=now_iso(), **{col: body.target_id}))
         except IntegrityError:
             raise HTTPException(409, "that link already exists")
-    return {"id": lid, "label": _label_after(user.tenant_id, kind, body.target_id)}
+    label = _label_after(user.tenant_id, kind, body.target_id)
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="risk.link_added", entity_type="risk", entity_id=risk_id,
+                 detail={"link_id": lid, "target_kind": kind, "target_id": body.target_id,
+                         "label": label})
+    return {"id": lid, "label": label}
 
 
 def _label_after(tenant_id, kind, target_id):
@@ -359,8 +408,13 @@ def delete_risk_link(risk_id: str, link_id: str, user: Principal = Depends(requi
     rl = t("risk_links")
     with engine.begin() as conn:
         _get(conn, "risks", user.tenant_id, risk_id, "risk")
-        conn.execute(delete(rl).where(
-            rl.c.id == link_id, rl.c.risk_id == risk_id, rl.c.tenant_id == user.tenant_id))
+        gone = conn.execute(delete(rl).where(
+            rl.c.id == link_id, rl.c.risk_id == risk_id, rl.c.tenant_id == user.tenant_id)
+            .returning(rl.c.target_kind)).first()
+    if gone:
+        activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                     action="risk.link_removed", entity_type="risk", entity_id=risk_id,
+                     detail={"link_id": link_id, "target_kind": gone[0]})
     return {"ok": True}
 
 
@@ -1440,8 +1494,12 @@ def _detach_evidence(join_table: str, owner_table: str, owner_col: str, what: st
 @router.post("/risks/{risk_id}/evidence", status_code=201)
 def attach_risk_evidence(risk_id: str, body: EvidenceLinkIn,
                          user: Principal = Depends(require("risks", "edit"))):
-    return _attach_evidence("risk_evidence", "risks", "risk_id", "risk",
-                            user.tenant_id, risk_id, body.evidence_id)
+    out = _attach_evidence("risk_evidence", "risks", "risk_id", "risk",
+                           user.tenant_id, risk_id, body.evidence_id)
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="risk.evidence_attached", entity_type="risk", entity_id=risk_id,
+                 detail={"evidence_id": body.evidence_id})
+    return out
 
 
 @router.delete("/risks/{risk_id}/evidence/{evidence_id}")
@@ -1449,8 +1507,12 @@ def detach_risk_evidence(risk_id: str, evidence_id: str,
                          user: Principal = Depends(require("risks", "edit"))):
     # `edit`, not `delete`: detaching removes a RELATIONSHIP, not a record, and an Editor
     # (every action except delete) must be able to undo their own attachment.
-    return _detach_evidence("risk_evidence", "risks", "risk_id", "risk",
-                            user.tenant_id, risk_id, evidence_id)
+    out = _detach_evidence("risk_evidence", "risks", "risk_id", "risk",
+                           user.tenant_id, risk_id, evidence_id)
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="risk.evidence_detached", entity_type="risk", entity_id=risk_id,
+                 detail={"evidence_id": evidence_id})
+    return out
 
 
 @router.post("/incidents/{incident_id}/evidence", status_code=201)
