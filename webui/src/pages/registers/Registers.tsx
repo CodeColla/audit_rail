@@ -11,6 +11,8 @@ import { BulkImportModal } from "../../components/BulkImportModal";
 import { LinkedCertificatesCard } from "../../components/LinkedCertificatesCard";
 import { Certificate } from "../../lib/certificates";
 import { Card, cn, Drawer, inputCls, Loading, Modal, Pill, Table, Td } from "../../lib/ui";
+import { RiskGovernance } from "./risk/RiskGovernance";
+import { APPROVAL_STATUSES, APPROVAL_TONE, BandChip, useMethodology } from "./risk/shared";
 
 // ─────────────────────────────────────────────────────────── types
 type Person = { id: string; full_name: string; effective_state: string };
@@ -19,6 +21,9 @@ type Risk = {
   inherent_score: number | null; inherent_band: string | null;
   residual_score: number | null; residual_band: string | null;
   treatment: string | null; status: string; owner_name: string | null; link_count: number;
+  inherent_band_colour: string | null; residual_band_colour: string | null;
+  approval_status: string; open_actions: number; overdue_actions: number;
+  owner_person_id: string | null; review_frequency_months: number | null;
 };
 type LinkRow = { id: string; target_kind: string; target_id: string; label: string | null; note: string | null };
 type RiskDetail = Risk & {
@@ -29,6 +34,7 @@ type RiskDetail = Risk & {
   residual_likelihood: number | null; residual_impact: number | null; links: LinkRow[];
   reported_by_name: string | null; reviewed_by_name: string | null;
   evidence: EvidenceRow[];
+  last_reviewed_at: string | null;
 };
 type EvidenceRow = { id: string; title: string; evidence_type: string; valid_until: string | null };
 type Asset = {
@@ -61,7 +67,6 @@ function useDrawerRoute(base: string) {
 }
 
 // ─────────────────────────────────────────────────────────── shared bits
-const BAND_TONE: Record<string, string> = { LOW: "ok", MEDIUM: "warn", HIGH: "bad", CRITICAL: "bad" };
 const CRIT_TONE: Record<string, string> = { LOW: "na", MEDIUM: "warn", HIGH: "bad", CRITICAL: "bad" };
 const CLASS_TONE: Record<string, string> = { PUBLIC: "na", INTERNAL: "info", CONFIDENTIAL: "warn", SECRET: "bad" };
 const TREATMENTS = ["MITIGATED", "ACCEPTED", "AVOIDED", "TRANSFERRED", "PENDING"];
@@ -69,9 +74,11 @@ const CRITICALITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 const CLASSES = ["PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET"];
 const cap = (s: string | null) => (s ? s.charAt(0) + s.slice(1).toLowerCase() : "—");
 
-function ScoreCell({ score, band }: { score: number | null; band: string | null }) {
+/** #66: the band and its colour come from the API (the organisation's methodology), never
+ *  from a hard-coded tone map, so an edited band re-colours the register. */
+function ScoreCell({ score, band, colour }: { score: number | null; band: string | null; colour: string | null }) {
   if (score == null) return <span className="text-txt3">—</span>;
-  return <Pill tone={BAND_TONE[band ?? ""] ?? "na"}>{score} · {cap(band)}</Pill>;
+  return <BandChip band={band} colour={colour} score={score} />;
 }
 
 /**
@@ -120,23 +127,29 @@ export function OwnerSelect({ value, onChange, label }: {
 }
 
 const LI = (v: number | null) => (v == null ? "—" : v);
+/** #66: each level shows the organisation's methodology label (and its definition on hover). */
 function LikelihoodImpact({ l, i, onL, onI }:
   { l: string; i: string; onL: (v: string) => void; onI: (v: string) => void }) {
-  const sel = (val: string, on: (v: string) => void) => (
-    <select value={val} onChange={(e) => on(e.target.value)} className={inputCls + " mt-1"}>
-      <option value="">—</option>{[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+  const meth = useMethodology();
+  const sel = (val: string, on: (v: string) => void, axis: "likelihood" | "impact") => (
+    <select value={val} onChange={(e) => on(e.target.value)} className={inputCls + " mt-1"}
+      title={meth.data?.[axis].find((x) => String(x.level) === val)?.definition ?? undefined}>
+      <option value="">—</option>{[1, 2, 3, 4, 5].map((n) => {
+        const lvl = meth.data?.[axis].find((x) => x.level === n);
+        return <option key={n} value={n} title={lvl?.definition ?? undefined}>{lvl ? `${n} · ${lvl.label}` : n}</option>;
+      })}
     </select>
   );
   return (
     <div className="grid grid-cols-2 gap-2">
-      <label className="text-label text-txt2">Likelihood {sel(l, onL)}</label>
-      <label className="text-label text-txt2">Impact {sel(i, onI)}</label>
+      <label className="text-label text-txt2">Likelihood {sel(l, onL, "likelihood")}</label>
+      <label className="text-label text-txt2">Impact {sel(i, onI, "impact")}</label>
     </div>
   );
 }
 
 // ─────────────────────────────────────────────────────────── new risk
-function NewRiskModal({ onClose }: { onClose: () => void }) {
+export function NewRiskModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState({ title: "", reference: "", category: "", owner_person_id: "",
     reported_by_person_id: "", reviewed_by_person_id: "",
@@ -223,6 +236,7 @@ function EditRiskModal({ risk, onClose }: { risk: RiskDetail; onClose: () => voi
     ri: risk.residual_impact != null ? String(risk.residual_impact) : "",
     treatment: risk.treatment ?? "", note: risk.note ?? "",
     status: risk.status, next_review_at: risk.next_review_at?.slice(0, 10) ?? "",
+    review_frequency_months: risk.review_frequency_months != null ? String(risk.review_frequency_months) : "",
   });
   const [err, setErr] = useState("");
   const set = (k: string) => (v: string) => setF({ ...f, [k]: v });
@@ -237,6 +251,7 @@ function EditRiskModal({ risk, onClose }: { risk: RiskDetail; onClose: () => voi
       residual_likelihood: f.rl ? +f.rl : null, residual_impact: f.ri ? +f.ri : null,
       treatment: f.treatment || null, note: f.note || null,
       status: f.status, next_review_at: f.next_review_at || null,
+      review_frequency_months: f.review_frequency_months ? +f.review_frequency_months : null,
     }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["risks"] });
@@ -288,9 +303,17 @@ function EditRiskModal({ risk, onClose }: { risk: RiskDetail; onClose: () => voi
               {RISK_STATUSES.map((s) => <option key={s} value={s}>{cap(s)}</option>)}
             </select></label>
         </div>
-        <label className="text-sm font-medium">Next review
-          <input type="date" value={f.next_review_at} onChange={(e) => set("next_review_at")(e.target.value)}
-            className={inputCls + " mt-1"} /></label>
+        {(risk.approval_status === "APPROVED" || risk.approval_status === "ACCEPTED") && (
+          <div className="rounded-md bg-warn-bg px-3 py-2 text-label text-warn">
+            This risk is {risk.approval_status.toLowerCase()}. Changing its scores, treatment or status sends it back to draft for re-approval.</div>)}
+        <div className="grid grid-cols-2 gap-3">
+          <label className="text-sm font-medium">Next review
+            <input type="date" value={f.next_review_at} onChange={(e) => set("next_review_at")(e.target.value)}
+              className={inputCls + " mt-1"} /></label>
+          <label className="text-sm font-medium">Review every (months)
+            <input type="number" min={1} max={120} value={f.review_frequency_months}
+              onChange={(e) => set("review_frequency_months")(e.target.value)} className={inputCls + " mt-1"} /></label>
+        </div>
         <label className="text-sm font-medium">Note
           <textarea value={f.note} onChange={(e) => set("note")(e.target.value)}
             className={cn(inputCls, "mt-1 min-h-[56px]")} /></label>
@@ -438,6 +461,7 @@ function RiskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
     <Drawer open onClose={onClose} sub={`RISK${r.reference ? " · " + r.reference : ""}`} title={r.title}>
       <div className="flex flex-wrap items-center gap-2">
         <Pill tone={r.status === "OPEN" ? "warn" : "ok"}>{cap(r.status)}</Pill>
+        <Pill tone={APPROVAL_TONE[r.approval_status]}>{cap(r.approval_status)}</Pill>
         {r.treatment && <Pill tone="info">{cap(r.treatment)}</Pill>}
         {r.category && <span className="rounded border border-bd bg-canvas px-2 py-0.5 text-caption text-txt2">{r.category}</span>}
         {can("risks", "edit") && !editing && (
@@ -447,15 +471,16 @@ function RiskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
       <div className="grid grid-cols-2 gap-3">
         <Card>
           <div className="eyebrow mb-1.5">Inherent</div>
-          <ScoreCell score={r.inherent_score} band={r.inherent_band} />
+          <ScoreCell score={r.inherent_score} band={r.inherent_band} colour={r.inherent_band_colour} />
           <div className="mt-1 text-caption text-txt3">L {LI(r.inherent_likelihood)} × I {LI(r.inherent_impact)}</div>
         </Card>
         <Card>
           <div className="eyebrow mb-1.5">Residual</div>
-          <ScoreCell score={r.residual_score} band={r.residual_band} />
+          <ScoreCell score={r.residual_score} band={r.residual_band} colour={r.residual_band_colour} />
           <div className="mt-1 text-caption text-txt3">L {LI(r.residual_likelihood)} × I {LI(r.residual_impact)}</div>
         </Card>
       </div>
+      <RiskGovernance riskId={id} />
       <Card>
         <div className="eyebrow mb-2">Links · {r.links.length}</div>
         {r.links.length === 0 && <p className="mb-2 text-label text-txt3">Not linked to anything yet. Link a control to answer "what treats this risk?" — it shows on the control too.</p>}
@@ -500,47 +525,97 @@ function useRegisterList<T>(key: string, path: string, q: string) {
 }
 
 // ─────────────────────────────────────────────────────────── risks tab
+const SUBMIT_COPY = {
+  button: "Submit selected", busy: "Submitting…",
+  confirm: (label: string) => `Submit ${label} for approval?`,
+  errorPrefix: "could not be submitted",
+};
+
 export function RisksTab() {
   const can = useCan();
   const qc = useQueryClient();
-  const [adding, setAdding] = useState(false);
   const [importing, setImporting] = useState(false);
   const [q, setQ] = useState("");
+  const [status, setStatus] = useState("");
+  const [approval, setApproval] = useState("");
+  const [band, setBand] = useState("");
+  const [owner, setOwner] = useState("");
+  const [category, setCategory] = useState("");
+  // DataTable runs one bulk action over the selection; the register offers two, so the
+  // selection bar runs whichever is picked here (submitting is the common one).
+  const [bulk, setBulk] = useState<"submit" | "delete">(can("risks", "edit") ? "submit" : "delete");
   const [openId, setOpenId] = useDrawerRoute("/risks");
-  const { data, isLoading } = useRegisterList<Risk>("risks", "/risks", q);
+  const params = Object.fromEntries(Object.entries({ q, status, approval_status: approval,
+    owner_person_id: owner, category }).filter(([, v]) => v));
+  const { data, isLoading } = useQuery({
+    queryKey: ["risks", q, params],
+    queryFn: () => get<Risk[]>(`/risks${Object.keys(params).length ? `?${new URLSearchParams(params)}` : ""}`),
+    placeholderData: keepPreviousData,
+  });
+  const people = useQuery({ queryKey: ["people"], queryFn: () => get<Person[]>("/people") });
+  const cats = useQuery({
+    queryKey: ["lookups", "risk_category"],
+    queryFn: () => get<{ kinds: Record<string, { label: string; values: { id: string; value: string }[] }> }>(
+      "/lookups?kind=risk_category"),
+  });
   if (isLoading) return <Loading />;
-  const rows = data ?? [];
+  const current = (r: Risk) => (r.residual_score != null ? r.residual_band : r.inherent_band);
+  const rows = (data ?? []).filter((r) => !band || current(r) === band);
+  const filtered = !!(q || status || approval || band || owner || category);
 
   const columns: Column<Risk>[] = [
     { key: "ref", label: "Ref", sortValue: (r) => r.reference,
-      render: (r) => <span className="font-mono text-txt3">{r.reference ?? "—"}</span> },
+      render: (r) => <span className="whitespace-nowrap font-mono text-txt3">{r.reference ?? "—"}</span> },
     { key: "title", label: "Risk", sortValue: (r) => r.title.toLowerCase(),
       render: (r) => <span className="font-medium">{r.title}</span> },
     { key: "inherent", label: "Inherent", sortValue: (r) => r.inherent_score,
-      render: (r) => <ScoreCell score={r.inherent_score} band={r.inherent_band} /> },
+      render: (r) => <ScoreCell score={r.inherent_score} band={r.inherent_band} colour={r.inherent_band_colour} /> },
     { key: "residual", label: "Residual", sortValue: (r) => r.residual_score,
-      render: (r) => <ScoreCell score={r.residual_score} band={r.residual_band} /> },
+      render: (r) => <ScoreCell score={r.residual_score} band={r.residual_band} colour={r.residual_band_colour} /> },
     { key: "treatment", label: "Treatment", sortValue: (r) => r.treatment,
       render: (r) => <span className="text-txt2">{cap(r.treatment)}</span> },
     { key: "owner", label: "Owner", sortValue: (r) => r.owner_name,
       render: (r) => <span className="text-txt2">{r.owner_name ?? "—"}</span> },
+    { key: "actions", label: "Open actions", sortValue: (r) => r.open_actions,
+      render: (r) => r.open_actions === 0 ? <span className="text-txt3 tnum">0</span>
+        : <span className={cn("tnum", r.overdue_actions > 0 ? "font-semibold text-bad" : "text-txt2")}
+            title={r.overdue_actions ? `${r.overdue_actions} overdue` : undefined}>
+            {r.open_actions}{r.overdue_actions > 0 && ` · ${r.overdue_actions} overdue`}</span> },
     { key: "links", label: "Links", sortValue: (r) => r.link_count,
       render: (r) => <span className="text-txt2 tnum">{r.link_count}</span> },
+    { key: "approval", label: "Approval", sortValue: (r) => r.approval_status,
+      render: (r) => <Pill tone={APPROVAL_TONE[r.approval_status]}>{cap(r.approval_status)}</Pill> },
     { key: "status", label: "Status", sortValue: (r) => r.status,
       render: (r) => <Pill tone={r.status === "OPEN" ? "warn" : "ok"}>{cap(r.status)}</Pill> },
   ];
+  const filterSel = (label: string, value: string, on: (v: string) => void, opts: [string, string][]) => (
+    <select aria-label={label} value={value} onChange={(e) => on(e.target.value)} className={cn(inputCls, "w-auto py-1.5")}>
+      <option value="">{label}: all</option>
+      {opts.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+    </select>
+  );
+  const canBulk = bulk === "submit" ? can("risks", "edit") : can("risks", "delete");
 
   return (
     <>
-      <div className="mb-3 flex justify-end">
-        {can("risks", "add") && (
-          <>
-            <button onClick={() => setImporting(true)} className="btn">⬆ Import</button>
-            <button onClick={() => setAdding(true)} className="btn btn-primary"><Plus size={15} strokeWidth={2.4} /> New risk</button>
-          </>
-        )}
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        {filterSel("Status", status, setStatus, [["OPEN", "Open"], ["CLOSED", "Closed"]])}
+        {filterSel("Approval", approval, setApproval, APPROVAL_STATUSES.map((a) => [a, cap(a)]))}
+        {filterSel("Band", band, setBand, ["LOW", "MEDIUM", "HIGH", "CRITICAL"].map((b) => [b, cap(b)]))}
+        {filterSel("Owner", owner, setOwner, (people.data ?? []).map((p) => [p.id, p.full_name]))}
+        {filterSel("Category", category, setCategory,
+          (cats.data?.kinds?.risk_category?.values ?? []).map((v) => [v.value, v.value]))}
+        <div className="ml-auto flex items-center gap-2">
+          {can("risks", "edit") && can("risks", "delete") && (
+            <label className="flex items-center gap-1.5 text-label text-txt2">With selected
+              <select aria-label="Bulk action" value={bulk} onChange={(e) => setBulk(e.target.value as "submit" | "delete")}
+                className={cn(inputCls, "w-auto py-1.5")}>
+                <option value="submit">Submit for approval</option><option value="delete">Delete</option>
+              </select></label>)}
+          {can("risks", "add") && <button onClick={() => setImporting(true)} className="btn">⬆ Import</button>}
+        </div>
       </div>
-      {rows.length === 0 && !q ? (
+      {rows.length === 0 && !filtered ? (
         <div className="rounded-xl border border-dashed border-bd bg-paper p-10 text-center text-sm text-txt2">
           No risks yet. This is the register a bank asks for first — add your top risks, score them, and link the controls that treat them.
         </div>
@@ -549,17 +624,21 @@ export function RisksTab() {
           rows={rows} getId={(r) => r.id} columns={columns}
           onSearch={setQ} searchPlaceholder="Search risks…"
           onRowClick={(r) => setOpenId(r.id)}
-          canDelete={can("risks", "delete")}
-          // A risk cited by an audit finding is refused with a 409 (see delete_risk).
-          // DataTable reports each failure against its own row, which is exactly why that
-          // guard had to land before this rollout — otherwise it would be a row of 500s.
-          onDeleteOne={(id) => api.delete(`/risks/${id}`).then(() => {
+          canDelete={canBulk}
+          getRowLabel={(r) => r.reference ? `${r.reference} ${r.title}` : r.title}
+          bulkActionCopy={bulk === "submit" ? SUBMIT_COPY : undefined}
+          // A risk cited by an audit finding is refused with a 409 (see delete_risk), and a
+          // risk that is not a scored draft is refused on submit; DataTable reports each
+          // failure against its own row.
+          onDeleteOne={(id) => (bulk === "submit"
+            ? api.post(`/risks/${id}/submit`, {}) : api.delete(`/risks/${id}`)).then(() => {
             qc.invalidateQueries({ queryKey: ["risks"] });
+            qc.invalidateQueries({ queryKey: ["risk", id] });
           })}
+          emptyMessage="No risks match these filters."
           noMatchMessage={`No risks match "${q}".`}
         />
       )}
-      {adding && <NewRiskModal onClose={() => setAdding(false)} />}
       {importing && (
         <BulkImportModal register="risks" onClose={() => setImporting(false)} />
       )}

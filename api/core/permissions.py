@@ -53,7 +53,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     "soa":           (VIEW, EDIT),
     "evidence":      CRUD,
     "documents":     CRUD + (APPROVE, PUBLISH),
-    "risks":         CRUD,
+    # #66: APPROVE = decide a submitted risk (approve, accept, return) and edit the risk
+    # methodology. Submitting for approval is EDIT.
+    "risks":         CRUD + (APPROVE,),
     "assets":        CRUD,
     "data":          CRUD,
     # #68: TLS certificates, software licences and subscriptions. EDIT also covers renewing,
@@ -91,7 +93,8 @@ ADMIN_MODULES = ("users", "roles", "org")
 
 #: Single permissions an Editor does not get even though the module is not an admin module.
 #: Changing or publishing the trust page is an admin act; an Editor still works its queue.
-EDITOR_EXCLUDED = {("trust_center", EDIT)}
+#: Approving a risk is a sign-off (#66): an Editor submits, an Admin decides.
+EDITOR_EXCLUDED = {("trust_center", EDIT), ("risks", APPROVE)}
 
 
 def all_permissions() -> set[tuple[str, str]]:

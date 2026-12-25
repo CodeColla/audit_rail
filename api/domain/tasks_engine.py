@@ -23,6 +23,7 @@ from api.core.database import engine, t, tenant_scope
 from api.core.util import add_days, add_months, now_iso, today_iso
 from api.domain import access_reviews, email_outbox, email_templates, training
 from api.jobs import certificate_expiry
+from api.jobs import risk_reviews
 
 
 def _uid() -> str:
@@ -289,6 +290,7 @@ def run_maintenance() -> None:
             webhooks.fire_expired_evidence(conn, today_iso())
             access_reviews.queue_reminders(conn, tid)
             certificate_expiry.check_certificate_expiries(conn, tid)
+            risk_reviews.run(conn, tid)
         # After that tenant's write transaction commits, and in its own scope: the outbox
         # is RLS-protected and there is no bypass role, so dispatch runs once per tenant.
         with tenant_scope(tid):
