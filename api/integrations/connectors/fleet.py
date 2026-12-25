@@ -542,6 +542,14 @@ class Connector(BaseConnector):
                 scan_id = _vuln_scan(conn, vulnerabilities, tid, cid, ctx.connector.get("name"),
                                      len(items))
                 vulnerabilities.ingest(conn, tenant_id=tid, scan_id=scan_id, items=items)
+                # #69's create_scan opens the row as RUNNING; the sync's ingest is done now.
+                from sqlalchemy import update
+
+                from api.core.util import now_iso
+                vs = t("vuln_scans")
+                conn.execute(update(vs).where(vs.c.id == scan_id, vs.c.tenant_id == tid,
+                                              vs.c.status.in_(("QUEUED", "RUNNING")))
+                             .values(status="COMPLETED", progress_pct=100, finished_at=now_iso()))
         except Exception as e:  # noqa: BLE001 — the register is a consumer; the sync stands
             ctx.log.error(f"vulnerability ingest failed: {e!r}")
             ctx.error("INTERNAL", "host CVEs could not be added to the vulnerability register "

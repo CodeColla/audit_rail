@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../../../lib/api";
 import { Card, Empty, Pill, Table, Td, cn } from "../../../lib/ui";
@@ -83,7 +84,11 @@ export function VulnPanel({ evidence, prefix, title }: PanelProps & { prefix: st
         ))}
       </div>
       <div className="mt-1.5 text-caption text-txt3">
-        {num(vulns?.findings)} deduplicated findings on {num(vulns?.hosts_affected)} hosts.
+        {num(vulns?.findings)} deduplicated findings on {num(vulns?.hosts_affected)} hosts.{" "}
+        {/* [1.4.0 #70 ↔ #69] prefix is the register's rule_source (nessus | openvas). */}
+        <Link to={`/vulnerabilities?source=${encodeURIComponent(prefix)}`} className="text-accent hover:underline">
+          View in Vulnerabilities
+        </Link>
       </div>
       {recent.length > 0 && (
         <div className="mt-4">

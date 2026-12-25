@@ -451,50 +451,39 @@ def test_policy_results_become_host_check_results(bundled, app_client):
 
 
 def test_cves_go_to_the_register_through_the_guarded_ingest(bundled, app_client, monkeypatch):
-    import dataclasses
-    received = {}
+    """#56 ↔ #69: once Vulnerability Management is installed, a Fleet sync files host CVEs in
+    #69's real register (this test used to stand a fake module in through sys.modules, which
+    stopped working once #69's router imported the real module onto the api.domain package)."""
+    from api.domain import vulnerabilities as vm
 
-    @dataclasses.dataclass
-    class VulnItem:
-        title: str
-        severity: str
-        rule_source: str
-        rule_id: str
-        cve_ids: list
-        cvss_score: float | None = None
-        host: str | None = None
-        ip_address: str | None = None
-        integration_host_id: str | None = None
-
-    def ensure_scan(conn, *, tenant_id, source, connector_id, name):
-        received["scan"] = (tenant_id, source, connector_id)
-        return "scan-1"
-
-    def ingest(conn, *, tenant_id, scan_id, items):
-        received.setdefault("calls", []).append((tenant_id, scan_id, items))
-
-    fake = types.ModuleType("api.domain.vulnerabilities")
-    fake.VulnItem, fake.ensure_scan, fake.ingest = VulnItem, ensure_scan, ingest
-    monkeypatch.setitem(sys.modules, "api.domain.vulnerabilities", fake)
     _seed_hosts(bundled["stack"])
     sync = _sync(app_client, bundled)
     assert sync["status"] == "SUCCEEDED", sync
-    assert received["scan"] == (bundled["tid"], "FLEET", bundled["cid"])
-    [(tid, scan_id, items)] = received["calls"]                      # one ingest per sync
-    assert (tid, scan_id) == (bundled["tid"], "scan-1")
+    scans = _q("SELECT id, source, status, scope_key, connector_id FROM vuln_scans WHERE tenant_id=:t",
+               t=bundled["tid"])
+    assert len(scans) == 1                                                   # one ingest per sync
+    assert (scans[0]["source"], scans[0]["status"], scans[0]["scope_key"], scans[0]["connector_id"]) == \
+        ("FLEET", "COMPLETED", "FLEET", bundled["cid"])
+    rows = _q("SELECT rule_id, title, severity, rule_source, host, integration_host_id, status "
+              "FROM vulnerabilities WHERE tenant_id=:t ORDER BY rule_id", t=bundled["tid"])
     # CVE-2024-0001 is on two packages of one host: ONE item; the lower-case id is normalised
-    assert [i.rule_id for i in items] == ["CVE-2024-0001", "CVE-2024-0002"]
-    crit, unscored = items
-    assert crit.severity == "CRITICAL" and crit.title == "CVE-2024-0001 in libssl3 3.0.2, openssl 3.0.2"
-    assert unscored.severity == "MEDIUM" and unscored.cvss_score is None
+    assert [r["rule_id"] for r in rows] == ["CVE-2024-0001", "CVE-2024-0002"]
+    crit, unscored = rows
+    assert crit["severity"] == "CRITICAL" and crit["title"] == "CVE-2024-0001 in libssl3 3.0.2, openssl 3.0.2"
+    assert unscored["severity"] == "MEDIUM"
     host_id = _scalar("SELECT id FROM integration_hosts WHERE connector_id=:c AND external_id='1'",
                       c=bundled["cid"])
-    assert {i.integration_host_id for i in items} == {host_id} and crit.host == "web-01"
-    assert all(i.rule_source == "fleet" for i in items)
+    assert {r["integration_host_id"] for r in rows} == {host_id} and crit["host"] == "web-01"
+    assert all(r["rule_source"] == "fleet" and r["status"] == "OPEN" for r in rows)
+
+    # a second sync of the same hosts dedupes instead of duplicating
+    sync = _sync(app_client, bundled)
+    assert sync["status"] == "SUCCEEDED", sync
+    assert _scalar("SELECT count(*) FROM vulnerabilities WHERE tenant_id=:t", t=bundled["tid"]) == 2
 
     def broken(conn, **kw):
         raise RuntimeError("register is down")
-    fake.ingest = broken
+    monkeypatch.setattr(vm, "ingest", broken)
     sync = _sync(app_client, bundled)
     assert sync["status"] == "PARTIAL" and any(e["kind"] == "INTERNAL" for e in sync["errors"])
     assert "register is down" not in json.dumps(sync)

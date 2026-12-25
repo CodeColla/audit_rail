@@ -449,7 +449,9 @@ function RegisterTab({ kpi, setKpi }: { kpi: string; setKpi: (k: string) => void
   const qc = useQueryClient();
   const [status, setStatus] = useState("ACTIVE");
   const [owner, setOwner] = useState("");
-  const [source, setSource] = useState("");
+  // [1.4.0 #70] the Nessus / OpenVAS connection panels link here as /vulnerabilities?source=nessus|openvas
+  const [urlParams] = useSearchParams();
+  const [source, setSource] = useState(() => urlParams.get("source") ?? "");
   const [q, setQ] = useState("");
   const people = useQuery({ queryKey: ["people"], queryFn: () => get<{ id: string; full_name: string }[]>("/people"),
     enabled: can("people", "view") });

@@ -424,7 +424,19 @@ def _to_vm_items(mod, items: Iterable[ParsedVuln]) -> list:
 
 def _scan_row(conn, *, tenant_id: str, connector_id: str, source: str, external_scan_id: str,
               scan_name: str, scan_date: str) -> str:
-    """Find or create #69's `vuln_scans` row (PLAN.md §5.6), unique per tenant/source/external id."""
+    """Find or create #69's `vuln_scans` row (PLAN.md §5.6), unique per tenant/source/external id.
+
+    Goes through #69's own `find_scan` / `create_scan` when it offers them, so the row gets
+    #69's defaults (scope_key = the source, which lets a later sync of the same connector
+    close findings it no longer detects). The direct insert is the fallback."""
+    mod = vm_module()
+    if mod is not None and hasattr(mod, "find_scan") and hasattr(mod, "create_scan"):
+        found = mod.find_scan(conn, tenant_id, source, external_scan_id)
+        if found:
+            return found["id"]
+        return mod.create_scan(conn, tenant_id=tenant_id, name=scan_name, source=source,
+                               scan_date=scan_date or None, status="COMPLETED",
+                               connector_id=connector_id, external_scan_id=external_scan_id)
     from sqlalchemy import select
     from sqlalchemy.dialects.postgresql import insert as pg_insert
 

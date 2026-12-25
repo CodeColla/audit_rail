@@ -700,8 +700,22 @@ def test_nessus_test_uses_server_properties_and_flags_professional():
     assert pro.ok and "not officially supported" in pro.message
 
 
+def _seed_ctx_connector(key: str) -> None:
+    """#70 ↔ #69: the direct-sync tests use the fixed context ids t-70 / c-70. Once #69 is
+    installed, the sync files its findings in the register, whose vuln_scans row references
+    the tenant and the connector, so both must exist (a real sync always has them)."""
+    with _owner().begin() as c:
+        c.execute(sqltext("INSERT INTO tenants (id,name,slug,status,created_at) "
+                          "VALUES ('t-70','BYO direct','byo-direct-70','active',now_iso()) "
+                          "ON CONFLICT (id) DO NOTHING"))
+        c.execute(sqltext("INSERT INTO connectors (id,tenant_id,connector_type,name,mode,status) "
+                          "VALUES ('c-70','t-70',:k,:n,'EXTERNAL','ACTIVE') "
+                          "ON CONFLICT (id) DO NOTHING"), {"k": key, "n": f"{key} direct"})
+
+
 def test_nessus_sync_exports_polls_downloads_and_dedupes(no_sleep):
     fake = FakeNessus()
+    _seed_ctx_connector("nessus")
     ctx = _nessus_ctx(fake)
     nessus.Connector().sync(ctx)
     assert ctx.errors == []
@@ -866,6 +880,7 @@ def test_gmp_escapes_credentials_in_the_command(gvmd, tls_material):
 
 def test_openvas_sync_parses_and_dedupes(gvmd, tls_material):
     ctx = _gmp_ctx(gvmd, ca_pem=tls_material["ca_pem"])
+    _seed_ctx_connector("openvas")
     openvas.Connector().sync(ctx)
     assert ctx.errors == []
     scans = _objects(ctx, "openvas.vuln_scan")
