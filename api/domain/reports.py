@@ -11,6 +11,8 @@ from __future__ import annotations
 from html import escape
 
 STATE_LABEL = {"covered": "Covered", "stale": "No current proof", "uncovered": "Not mapped"}
+STALE_REASON_LABEL = {"evidence": "Evidence missing or expired",
+                      "failing_test": "Automated test failing"}
 FRESHNESS_LABEL = {"valid": "Current", "expiring": "Expiring soon", "expired": "Expired",
                    "no_expiry": "No expiry date", "none": "No evidence"}
 TEMPLATE_STATUS_LABEL = {"in_use": "in use", "draft": "draft started", "missing": "missing"}
@@ -44,7 +46,8 @@ def readiness_html(framework: dict, data: dict, generated_on: str) -> str:
         "<p>Per clause: is an applicable control mapped, and is the evidence behind it still "
         "current? <strong>Covered</strong> means mapped and backed by evidence that has not "
         "expired; <strong>No current proof</strong> means mapped but the evidence is missing or "
-        "expired; <strong>Not mapped</strong> means no applicable control answers the clause.</p>",
+        "expired, or every mapped control's automated tests are failing; <strong>Not mapped</strong> "
+        "means no applicable control answers the clause.</p>",
         "<h2>Summary</h2>",
         _table(["Clauses", "Covered", "No current proof", "Not mapped"],
                [[str(total), f"{s['covered']} ({_pct(s['covered'], total)})",
@@ -58,9 +61,12 @@ def readiness_html(framework: dict, data: dict, generated_on: str) -> str:
         fresh = FRESHNESS_LABEL.get(ev["freshness"], ev["freshness"])
         if ev["latest_valid_until"]:
             fresh += f" (valid until {escape(ev['latest_valid_until'][:10])})"
+        reason = STALE_REASON_LABEL.get(c.get("stale_reason") or "", "—")
+        if c.get("stale_reason") == "failing_test" and c.get("failing_tests"):
+            reason += ": " + ", ".join(escape(n) for n in c["failing_tests"])
         rows.append([escape(c["ref"]), escape(c["title"]), STATE_LABEL[c["state"]],
-                     controls, fresh])
-    parts.append(_table(["Ref", "Clause", "State", "Mapped controls", "Evidence"], rows))
+                     reason, controls, fresh])
+    parts.append(_table(["Ref", "Clause", "State", "Reason", "Mapped controls", "Evidence"], rows))
 
     gaps = [(c, tpl) for c in data["clauses"] if c["state"] != "covered"
             for tpl in c["suggested_templates"] if tpl["status"] != "in_use"]

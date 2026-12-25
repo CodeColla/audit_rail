@@ -7,6 +7,7 @@ import { useCan } from "../../lib/auth";
 import { useDebounced } from "../../lib/useDebounced";
 import { OwnerSelect } from "../registers/Registers";
 import { Card, cn, inputCls, Loading, Pill, Table, Td } from "../../lib/ui";
+import { ControlTest, RESULT_LABEL, RESULT_TONE, TestRun, fmtWhen, resultKey } from "../../lib/controlTests";
 
 /**
  * The control master-record page (P4-S5). Used to be a cramped Drawer — a control is the
@@ -448,6 +449,48 @@ function SatisfiesClauses({ controlId, linked, canEdit }:
 }
 
 // ─────────────────────────────────────────────────────── page
+/** #37: the automated tests that prove this control, their last result, and a way to run them. */
+function AutomatedTests({ controlId }: { controlId: string }) {
+  const can = useCan();
+  const qc = useQueryClient();
+  const [err, setErr] = useState("");
+  const tests = useQuery({ queryKey: ["control-tests", "list", `control_id=${controlId}`],
+    queryFn: () => get<ControlTest[]>(`/control-tests?control_id=${controlId}`),
+    enabled: can("control_tests", "view") });
+  const run = useMutation({
+    mutationFn: (id: string) => api.post<{ run: TestRun }>(`/control-tests/${id}/run`).then((r) => r.data),
+    onSuccess: () => { setErr(""); qc.invalidateQueries({ queryKey: ["control-tests"] }); qc.invalidateQueries({ queryKey: ["control", controlId] }); },
+    onError: (e) => setErr(errText(e, "Could not run the test.")),
+  });
+  if (!can("control_tests", "view") || !tests.data || tests.data.length === 0) return null;
+  return (
+    <Card>
+      <div className="mb-2.5 flex items-center justify-between">
+        <div className="eyebrow">Automated tests</div>
+        <Link to="/control-tests" className="text-caption text-txt3 hover:text-accent">All control tests</Link>
+      </div>
+      {tests.data.map((t) => {
+        const k = resultKey(t.last_result);
+        return (
+          <div key={t.id} className="flex items-center gap-2.5 border-t border-bd py-2 text-label first:border-t-0">
+            <Link to={`/control-tests/${t.id}`} className="min-w-0 flex-1 hover:text-accent">
+              <div className="truncate font-medium text-ink">{t.name}</div>
+              <div className="truncate text-caption text-txt3" title={t.latest_run?.summary ?? ""}>
+                {t.source_label} · {t.enabled ? `last run ${fmtWhen(t.last_run_at)}` : "disabled"}
+                {t.exception && " · exception active"}
+              </div>
+            </Link>
+            <Pill tone={RESULT_TONE[k]}>{RESULT_LABEL[k]}</Pill>
+            {can("control_tests", "edit") && t.enabled && (
+              <button onClick={() => run.mutate(t.id)} disabled={run.isPending}
+                className="shrink-0 text-caption font-semibold text-accent hover:underline disabled:opacity-50">
+                {run.isPending && run.variables === t.id ? "Running…" : "Run now"}</button>)}
+          </div>);
+      })}
+      {err && <div className="mt-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-caption text-bad">{err}</div>}
+    </Card>);
+}
+
 export default function ControlDetail() {
   const { id } = useParams();
   const qc = useQueryClient();
@@ -533,6 +576,7 @@ export default function ControlDetail() {
       </Card>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        <AutomatedTests controlId={doc.id} />
         {(doc.linked_risks?.length ?? 0) > 0 && (
           <Card>
             <div className="eyebrow mb-2.5">Risks this control treats</div>

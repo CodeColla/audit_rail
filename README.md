@@ -48,12 +48,81 @@ sends a different questionnaire asking the same things in different words.
 | **Controls** | One library of 95 canonical controls across 16 domains, each tagged with the framework clauses it satisfies (ISO 27001:2022, SOC 2 TSC, RBI-ITO — 113 clauses). One control, many certifications — not a separate set per framework. |
 | **Documents** | Policies and registers authored in the app: a rich-text editor for prose, a spreadsheet surface for registers. Versioned, M-of-N approval, published as a frozen PDF/DOCX whose hash backs an electronic signature. |
 | **Evidence** | The artifacts that prove a control works, with validity windows so you know what has gone stale before the auditor does. |
+| **Control tests** | Automated checks that prove a control still works — 2FA enforced, disks encrypted, agents reporting, no critical vulnerability past its SLA — run on a schedule against what the integrations collect. A pass that turns into a fail is drift: the owner gets a bell, webhooks fire, a finding opens, and the readiness clause shows why. |
 | **Tasks** | The recurring half of compliance — quarterly access reviews, annual policy reviews — generated on a schedule and chased when overdue. |
 | **Registers** | Risks, assets, data inventory, third parties and incidents, each importable in bulk from a spreadsheet. |
 | **People** | Who works here, what they can see, and who has attested to which policy. Attestation goes out as a magic link that needs no account. |
 
 Multi-tenant throughout: every row is scoped to an organisation, and signing up creates one
 seeded with its own roles, vocabularies, domains, controls and frameworks.
+
+## Solution architecture (1.4.0)
+
+AuditRail 1.4.0 is one compliance workspace that also collects its own proof. Every screen,
+report and alert lives inside AuditRail: integrations are read-only collectors behind the API,
+the bundled scanners and Fleet run headless, and nothing ships a second UI. Outbound email
+stays off in production; alerts are the in-app bell and signed webhooks.
+
+```mermaid
+flowchart LR
+    subgraph SRC["Your estate (read-only)"]
+        GH["GitHub org<br/>2FA, branch protection"]
+        WZ["Wazuh<br/>agents, SCA, alerts"]
+        ZB["Zabbix<br/>hosts, problems"]
+        NS["Nessus / OpenVAS<br/>scan results"]
+        HOSTS["Servers and laptops"]
+    end
+
+    subgraph APPLIANCE["AuditRail on-prem appliance (air-gapped capable) — AuditRail is the only UI"]
+        direction LR
+        subgraph BUNDLED["Bundled, headless, opt-in compose profiles"]
+            VAPT["vapt profile<br/>Nuclei · naabu · Trivy runner"]
+            FLEET["agent profile<br/>headless Fleet + osquery<br/>auditrail-agent gateway + TUF mirror"]
+        end
+
+        subgraph API["AuditRail API (FastAPI)"]
+            CONN["Integrations engine<br/>BYO connectors<br/>encrypted creds, leases, syncs"]
+            VM["Vulnerability register<br/>dedupe, SLA, risk acceptance"]
+            CT["Control tests<br/>catalogue · scheduler (15 min)<br/>drift · exceptions"]
+            GRC["Core GRC<br/>controls · frameworks · evidence vault<br/>audits · findings / CAPA · risks · tasks"]
+            ALERT["Alerts<br/>in-app bell · webhooks<br/>(email outbox off in prod)"]
+        end
+
+        UI["AuditRail web UI<br/>Control tests · Readiness · Dashboard<br/>native PDF / CSV reports"]
+        DB[("PostgreSQL 16<br/>row-level security per tenant")]
+    end
+
+    GH & WZ & ZB & NS -- "API pull (connect, collect)" --> CONN
+    HOSTS -- "osquery / offline agent bundles" --> FLEET
+    FLEET -- "hosts, policy checks, CVEs" --> CONN
+    VAPT -- "scan jobs" --> VM
+    CONN -- "scanner findings" --> VM
+    CONN -- "evidence snapshots, objects, hosts" --> GRC
+    CONN --> CT
+    VM --> CT
+    CT -- "test results, drift" --> GRC
+    CT --> ALERT
+    GRC & VM & CT & ALERT --> DB
+    UI <--> API
+```
+
+**The 1.4.0 data flow** — one loop, every step auditable in the activity log:
+
+| Step | Where | What happens |
+|---|---|---|
+| 1. Connect | Admin → Integrations | A read-only connection (GitHub, Wazuh, Zabbix, Nessus, OpenVAS) or a bundled profile (`vapt`, `agent`). Credentials are encrypted per tenant; the UI never shows them back. |
+| 2. Collect | Integrations engine | Scheduled syncs pull settings, inventory, host posture and scan results; scanner findings land in the vulnerability register with SLA dates. |
+| 3. Store evidence | Evidence vault | Each sync freezes a hashed, read-only evidence snapshot with its source and validity window. |
+| 4. Map | Controls / Frameworks | Evidence and tests attach to controls; controls map to framework clauses (ISO 27001, SOC 2, RBI-ITO). |
+| 5. Test | Control tests | 18 catalogue tests run on their own interval against the collected data. No source → **Skipped**; failed or stale sync → **Error**, never a false Pass. |
+| 6. Drift | Control tests | A Pass that becomes a Fail (or, opted in, an Error) is drift: a bell to the control owner, `control_test.failed` / `control_test.drifted` webhooks. An Admin exception (≤ 90 days) silences it, recorded on every run. |
+| 7. Finding | Findings | A failing test opens one finding (owner, due date, linked control); readiness marks the clause **No current proof — automated test failing**. |
+| 8. Corrective action | Findings → CAPA | Root cause and fix are recorded; when the test passes again the link resolves and the finding is closed after the effectiveness check. |
+
+Deployment shapes: split (API and UI on different servers, your Postgres) or a single on-prem
+host via `_docker/compose/audit-rail-onprem.compose.yml`, with the `agent` and `vapt` profiles
+off unless asked for. See [`_docker/README.md`](_docker/README.md), [`_docker/AGENT.md`](_docker/AGENT.md)
+and [`_docker/VAPT.md`](_docker/VAPT.md).
 
 ---
 

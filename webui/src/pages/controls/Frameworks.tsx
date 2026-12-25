@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, Download } from "lucide-react";
+import { ChevronDown, Download, FlaskConical } from "lucide-react";
 import { api, downloadFile, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { BulkImportModal } from "../../components/BulkImportModal";
@@ -34,6 +34,9 @@ type SuggestedTemplate = {
 };
 type ReadinessClause = {
   id: string; ref: string; title: string; state: "covered" | "stale" | "uncovered";
+  /** #37: why a clause is stale — its evidence, or every mapped control failing its tests. */
+  stale_reason?: "evidence" | "failing_test" | null;
+  failing_tests?: string[];
   controls: { id: string; code: string; statement: string }[];
   suggested_templates?: SuggestedTemplate[];
 };
@@ -238,7 +241,16 @@ function FrameworkDetail({ id }: { id: string }) {
                 <tr key={c.id} data-testid="readiness-row" className="border-b border-bd last:border-b-0">
                   <td className="w-20 px-3.5 py-3 align-top font-mono text-label font-medium">{c.ref}</td>
                   <td className="px-3.5 py-3 align-top font-medium">{c.title}</td>
-                  <td className="px-3.5 py-3 align-top"><Pill tone={STATE[c.state].tone}>{STATE[c.state].label}</Pill></td>
+                  <td className="px-3.5 py-3 align-top">
+                    <div className="flex flex-col items-start gap-1">
+                      <Pill tone={STATE[c.state].tone}>{STATE[c.state].label}</Pill>
+                      {c.stale_reason === "failing_test" && (
+                        <span data-testid="failing-test-badge"
+                          title={`Every mapped control's automated tests are failing: ${(c.failing_tests ?? []).join(", ")}`}
+                          className="inline-flex cursor-help items-center gap-1 rounded-full border border-bad/40 px-1.5 py-px text-micro font-semibold text-bad">
+                          <FlaskConical size={11} strokeWidth={2.4} /> failing test</span>)}
+                    </div>
+                  </td>
                   <td className="px-3.5 py-3 align-top">
                     {c.controls.length ? (
                       <div className="flex flex-wrap gap-1.5">
