@@ -13,6 +13,7 @@ from api.routers import (activity, answer_library, assessments, auth, dashboard,
                          evidence, frameworks, library, lookups, notifications, org, people,
                          policies, registers, roles, signing, tasks, templates, trust_center,
                          access_reviews, policy_templates, soa, training, api_tokens, webhooks)
+from api.routers import risk_assessment
 
 
 def _check_jwt_secret(secret: str) -> None:
@@ -203,6 +204,15 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
     ("access_review_decisions", "seq",
      "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    *[(tbl, col, "-- add the columns and tables by hand: psql -f db/migrations/66-risk-assessment.sql")
+      for tbl, col in (("risks", "approval_status"), ("risks", "submitted_by_user_id"),
+                       ("risks", "approved_by_user_id"), ("risks", "approval_comment"),
+                       ("risks", "review_frequency_months"), ("risks", "last_reviewed_at"),
+                       ("risks", "review_reminded_for"),
+                       ("risk_methodologies", "appetite_max_score"),
+                       ("risk_scale_levels", "label"), ("risk_bands", "colour"),
+                       ("risk_treatment_actions", "overdue_notified_at"),
+                       ("risk_reviews", "actions_snapshot"), ("risk_approval_events", "seq"))],
 ]
 
 
@@ -374,6 +384,11 @@ app.include_router(lookups.router, prefix="/api")
 app.include_router(api_tokens.router, prefix="/api")
 app.include_router(webhooks.router, prefix="/api")
 app.include_router(trust_center.router, prefix="/api")
+# [1.4.0 #66] Aggregates live under /risk-assessment, not /risks: registers.router is mounted
+# first and its GET /risks/{risk_id} would capture /risks/heatmap. The per-risk governance
+# routes (/risks/{id}/reviews ...) have a second segment, so they cannot be shadowed.
+app.include_router(risk_assessment.router, prefix="/api")
+app.include_router(risk_assessment.risks_router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the

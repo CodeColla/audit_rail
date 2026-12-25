@@ -2327,6 +2327,160 @@ CREATE INDEX ix_are_roles        ON access_review_entries USING gin (roles);
 
 
 -- =====================================================================================
+-- ══ 1.4.0 #66 ══ RISK ASSESSMENT — methodology, treatment actions, reviews, approval
+-- Mirrored by db/migrations/66-risk-assessment.sql. If you change one, change the other.
+-- =====================================================================================
+
+-- Approval workflow on the risk itself. Every pre-1.4.0 risk starts as DRAFT: none was ever
+-- approved in the tool, and backfilling APPROVED would claim a sign-off that never happened.
+-- review_reminded_for is the job's dedupe marker (api/jobs/risk_reviews.py): the review date a
+-- due-soon reminder went out for, or the day an overdue one did.
+ALTER TABLE risks
+    ADD COLUMN approval_status text NOT NULL DEFAULT 'DRAFT'
+        CONSTRAINT risks_approval_status_check
+        CHECK (approval_status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'ACCEPTED')),
+    ADD COLUMN submitted_at            iso_ts,
+    ADD COLUMN submitted_by_user_id    text REFERENCES users(id),
+    ADD COLUMN approved_at             iso_ts,
+    ADD COLUMN approved_by_user_id     text REFERENCES users(id),
+    ADD COLUMN approval_comment        text,
+    ADD COLUMN review_frequency_months smallint
+        CONSTRAINT risks_review_frequency_months_check CHECK (review_frequency_months > 0),
+    ADD COLUMN last_reviewed_at        iso_ts,
+    ADD COLUMN review_reminded_for     iso_ts,
+    ADD CONSTRAINT risks_approved_needs_who CHECK (approval_status NOT IN ('APPROVED', 'ACCEPTED')
+        OR (approved_at IS NOT NULL AND approved_by_user_id IS NOT NULL));
+
+-- One row per organisation; no row means the code defaults in api/domain/risk_methodology.py.
+-- matrix_size is pinned to 5 for 1.4.0 and kept as a column so a later 3x3 is a CHECK change.
+CREATE TABLE risk_methodologies (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE RESTRICT,
+    matrix_size        smallint NOT NULL DEFAULT 5 CHECK (matrix_size = 5),
+    appetite_max_score smallint NOT NULL DEFAULT 8 CHECK (appetite_max_score BETWEEN 1 AND 25),
+    updated_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+
+CREATE TABLE risk_scale_levels (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    axis       text NOT NULL CHECK (axis IN ('LIKELIHOOD', 'IMPACT')),
+    level      smallint NOT NULL CHECK (level BETWEEN 1 AND 5),
+    label      text NOT NULL,
+    definition text,
+    PRIMARY KEY (tenant_id, axis, level)
+);
+
+-- Coverage of 1..25 with no gap or overlap is checked by the API (a set-wide rule a row
+-- CHECK cannot express); the row CHECKs keep each band sane on its own.
+CREATE TABLE risk_bands (
+    tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    band      text NOT NULL CHECK (band IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    min_score smallint NOT NULL,
+    max_score smallint NOT NULL,
+    colour    text NOT NULL CHECK (colour ~ '^#[0-9a-fA-F]{6}$'),
+    PRIMARY KEY (tenant_id, band),
+    CHECK (1 <= min_score AND min_score <= max_score AND max_score <= 25)
+);
+
+CREATE TABLE risk_treatment_actions (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id             text NOT NULL,
+    title               text NOT NULL,
+    description         text,
+    owner_person_id     text,
+    due_at              iso_ts,
+    status              text NOT NULL DEFAULT 'PLANNED'
+                            CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'DONE', 'CANCELLED')),
+    completed_at        iso_ts,
+    completion_note     text,
+    evidence_id         text,
+    task_id             text,
+    overdue_notified_at iso_ts,
+    created_by_user_id  text REFERENCES users(id),
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT rta_done_has_completed_at CHECK (status <> 'DONE' OR completed_at IS NOT NULL),
+    FOREIGN KEY (risk_id, tenant_id)         REFERENCES risks    (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people   (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (evidence_id, tenant_id)     REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id),
+    FOREIGN KEY (task_id, tenant_id)         REFERENCES tasks    (id, tenant_id) ON DELETE SET NULL (task_id)
+);
+
+-- Append-only reassessment snapshots: the scores, treatment and actions AS AT each review.
+-- before_scores holds the scores the review replaced, so a timeline shows before -> after.
+-- Person and user references are RESTRICT, never SET NULL: SET NULL is an UPDATE, which the
+-- immutability trigger refuses, so it would make the person undeletable with an opaque error.
+CREATE TABLE risk_reviews (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id             text NOT NULL,
+    reviewed_at         iso_ts NOT NULL,
+    reviewer_person_id  text,
+    reviewer_user_id    text REFERENCES users(id),
+    inherent_likelihood smallint,
+    inherent_impact     smallint,
+    inherent_score      smallint,
+    inherent_band       text,
+    residual_likelihood smallint,
+    residual_impact     smallint,
+    residual_score      smallint,
+    residual_band       text,
+    treatment           text,
+    status              text,
+    approval_status     text,
+    outcome             text NOT NULL DEFAULT 'NO_CHANGE'
+                            CHECK (outcome IN ('NO_CHANGE', 'RESCORED', 'CLOSED', 'ESCALATED')),
+    notes               text,
+    next_review_at      iso_ts,
+    before_scores       jsonb NOT NULL DEFAULT '{}',
+    actions_snapshot    jsonb NOT NULL DEFAULT '[]',
+    seq                 bigserial NOT NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (risk_id, tenant_id)            REFERENCES risks  (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (reviewer_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- Append-only approval trail. seq orders events inside one second.
+CREATE TABLE risk_approval_events (
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id     text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id       text NOT NULL,
+    action        text NOT NULL CHECK (action IN ('SUBMITTED', 'APPROVED', 'ACCEPTED', 'RETURNED', 'RESET')),
+    from_status   text,
+    to_status     text,
+    actor_user_id text NOT NULL REFERENCES users(id),
+    comment       text,
+    created_at    iso_ts NOT NULL DEFAULT now_iso(),
+    seq           bigserial NOT NULL,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (risk_id, tenant_id) REFERENCES risks (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_rta_open ON risk_treatment_actions (tenant_id, due_at)
+    WHERE status IN ('PLANNED', 'IN_PROGRESS');
+CREATE INDEX ix_rta_risk ON risk_treatment_actions (risk_id);
+CREATE INDEX ix_risk_reviews_risk ON risk_reviews (risk_id, reviewed_at DESC, seq DESC);
+CREATE INDEX ix_risk_approval_events_risk ON risk_approval_events (risk_id, seq);
+CREATE INDEX ix_risks_approval ON risks (tenant_id, approval_status);
+
+CREATE TRIGGER trg_risk_methodologies_updated BEFORE UPDATE ON risk_methodologies
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_risk_treatment_actions_updated BEFORE UPDATE ON risk_treatment_actions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: both cascade from risks (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_risk_reviews_immutable BEFORE UPDATE ON risk_reviews
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+CREATE TRIGGER trg_risk_approval_events_immutable BEFORE UPDATE ON risk_approval_events
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+
+-- =====================================================================================
 -- VIEWS — the dashboard is SELECTs, not hand-written UNIONs in Python.
 -- NOTE: api/database.py reflects with views=False, so t('...') CANNOT see these. They are
 -- for raw-SQL reads (conn.execute(text(...))), exports and reporting — not Core queries.
