@@ -234,6 +234,17 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # [1.4.0 #56 columns]
     ("agent_enrollments", "download_token_hash",
      "-- create the table by hand: psql -f db/migrations/56-fleet-agent.sql"),
+    # [1.4.0 #69 columns] one sentinel per new table.
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/69-vulnerability-management.sql")
+      for tbl, col in (("vuln_sla_policies", "days"), ("vuln_scan_targets", "approved_by_user_id"),
+                       ("vuln_scan_schedules", "next_run_at"), ("vuln_schedule_targets", "target_id"),
+                       ("vuln_scans", "scope_key"), ("vuln_scan_scope", "target_id"),
+                       ("vulnerabilities", "decision_note"),
+                       ("vulnerability_occurrences", "raw_excerpt"),
+                       ("vulnerability_controls", "control_id"),
+                       ("vulnerability_findings", "finding_id"), ("vulnerability_risks", "risk_id"),
+                       ("vulnerability_tasks", "task_id"), ("vulnerability_evidence", "kind"),
+                       ("vulnerability_sla_marks", "notified_at"))],
 ]
 
 
@@ -468,6 +479,10 @@ app.include_router(connectors.router, prefix="/api")
 # [1.4.0 #56 router] Security → Servers: inventory, enrolment packages, posture reports.
 from api.routers import servers  # noqa: E402
 app.include_router(servers.router, prefix="/api")
+# [1.4.0 #69 router] vulnerability management (Security) and the org-wide findings register.
+from api.routers import findings, vulnerabilities  # noqa: E402
+app.include_router(vulnerabilities.router, prefix="/api")
+app.include_router(findings.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the

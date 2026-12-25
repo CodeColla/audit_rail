@@ -9,9 +9,11 @@ _docker/
   dockerfile/  audit-rail-api.Dockerfile        python:3.12-slim + uvicorn
                audit-rail-ui.Dockerfile         node build -> nginx:alpine serving the SPA
                audit-rail-landing.Dockerfile    node build -> nginx:alpine serving the landing site
+               audit-rail-vapt.Dockerfile       OPTIONAL bundled scanner (Nuclei, naabu, Trivy)
   compose/     audit-rail-api.compose.yml       API service
                audit-rail-ui.compose.yml        UI service
                audit-rail-landing.compose.yml   Landing page service
+               audit-rail-vapt.compose.yml      bundled scanner, compose profile `vapt` (off by default)
                audit-rail-postgres.compose.yml  LOCAL DEV database only — not a deployment
   scripts/     service_ctl.sh                   build / up / down / logs / push, by numeric id
   ui/          nginx.conf                       the UI container's server block
@@ -19,6 +21,7 @@ _docker/
                                                 then execs nginx
   landing/     nginx.conf                       the landing container's server block — no
                                                 entrypoint.sh, no runtime config
+  vapt/        runner.py                        the scanner's job API — see VAPT.md
   env/         api.env.example                  copy to api.env and fill in
                ui.env.example                   copy to ui.env
   host.sql     GENERATED from db/schema.sql; apply once to your database
@@ -30,11 +33,12 @@ each one you bring up only what belongs there.
 
 | ID | Component | Description | Port |
 | -- | --------- | ----------- | ---- |
-| 0  | all       | api + ui + landing (never postgres) | — |
+| 0  | all       | api + ui + landing (never postgres, never vapt) | — |
 | 1  | api       | FastAPI backend | 5007 |
 | 2  | ui        | SPA served by nginx | 8080 |
 | 3  | postgres  | **Local dev database only** | 5434 |
 | 4  | landing   | Static marketing site served by nginx | 8081 |
+| 6  | vapt      | Optional bundled vulnerability scanner — [VAPT.md](VAPT.md) | internal only |
 
 ```bash
 ./_docker/scripts/service_ctl.sh build 0     # build both images, tag derived from git

@@ -79,6 +79,12 @@ MODULES: dict[str, tuple[str, ...]] = {
     # enrolment packages. ADD = build a package / issue an install link. Pairing the bundled
     # Fleet itself is a `connectors` act.
     "servers":       CRUD,
+    # [1.4.0 #69] Vulnerability management. ADD = import a scanner report; EDIT = triage
+    # (owner, status, retest evidence, links to controls/findings/risks/tasks); APPROVE = accept
+    # a risk, mark a false positive, manage the scan allow-list, start or schedule a bundled
+    # scan, and set the SLA policy. Active scanning needs written authorisation, so APPROVE is
+    # an admin act (EDITOR_EXCLUDED).
+    "vulnerabilities": CRUD + (APPROVE,),
 }
 
 #: Human labels for the role editor.
@@ -94,6 +100,7 @@ MODULE_LABELS = {
     "reports": "Reports", "trust_center": "Trust page",
     "connectors": "Integrations",                                   # [1.4.0 #36]
     "servers": "Server inventory & agents",                         # [1.4.0 #56]
+    "vulnerabilities": "Vulnerabilities",                           # [1.4.0 #69]
 }
 
 
@@ -107,6 +114,7 @@ EDITOR_EXCLUDED = {
     ("trust_center", EDIT),
     ("risks", APPROVE),                                             # [#66]
     ("connectors", ADD), ("connectors", EDIT),                      # [1.4.0 #36]
+    ("vulnerabilities", APPROVE),                                   # [1.4.0 #69]
 }
 
 

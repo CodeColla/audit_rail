@@ -158,13 +158,16 @@ export function ConnectModal({ type, existing, onClose, onSaved }: {
             </select>
           </div>
         )}
-        <div>
-          <label htmlFor="conn-url" className="text-sm font-medium">Base URL{type.base_url_required ? " *" : ""}</label>
-          <input id="conn-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder={type.default_base_url ?? "https://"} className={inputCls + " mt-1"} />
-          {type.default_base_url && (
-            <div className="mt-1 text-caption text-txt3">Leave blank for {type.default_base_url}.</div>)}
-        </div>
+        {/* A type that neither needs nor defaults a base URL (OpenVAS: GMP host + port are
+            settings) gets no field for one, rather than an optional box that does nothing. */}
+        {(type.base_url_required || type.default_base_url || baseUrl) && (
+          <div>
+            <label htmlFor="conn-url" className="text-sm font-medium">Base URL{type.base_url_required ? " *" : ""}</label>
+            <input id="conn-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder={type.default_base_url ?? "https://"} className={inputCls + " mt-1"} />
+            {type.default_base_url && (
+              <div className="mt-1 text-caption text-txt3">Leave blank for {type.default_base_url}.</div>)}
+          </div>)}
         {type.config_fields.map((f) => field(f, "config"))}
         {type.credential_fields.length > 0 && (
           <div className="flex flex-col gap-3 rounded-md border border-bd p-3">

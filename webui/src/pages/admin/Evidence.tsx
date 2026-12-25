@@ -16,14 +16,15 @@ type Ev = {
   status: string; linked_controls: number; linked_audits: number; medium: string;
   original_name: string | null; size_bytes: number | null; mime_type: string | null;
   // [1.4.0 #36] null = uploaded by a person. Collected rows are locked: the API refuses edit/delete.
-  source: { type: "CONNECTOR" | "REPORT_IMPORT"; label: string | null; connector_type: string | null } | null;
+  source: { type: "CONNECTOR" | "REPORT_IMPORT" | "BUNDLED_VAPT"; label: string | null; connector_type: string | null } | null;
   locked: boolean;
 };
 
 type SourceFilter = "" | "manual" | "connector" | "import";
 
 const sourceLabel = (e: Ev) =>
-  !e.source ? "Manual" : e.source.type === "REPORT_IMPORT" ? "Report import" : (e.source.label ?? "Integration");
+  !e.source ? "Manual" : e.source.type === "REPORT_IMPORT" ? "Report import"
+    : e.source.type === "BUNDLED_VAPT" ? "Vulnerability scan" : (e.source.label ?? "Integration");
 
 
 

@@ -11,6 +11,7 @@
 #
 #   IDs        0  all          1  api          2  ui          3  postgres (local dev only)
 #              4  landing      5  agent (bundled Fleet + agent gateway; never part of `all`)
+#              6  vapt (optional bundled scanner, compose profile `vapt`)
 #
 #   REGISTRY=registry.example.com/you ./_docker/scripts/service_ctl.sh push 0
 #
@@ -30,6 +31,7 @@ UI_IMAGE="${UI_IMAGE:-audit-rail-ui}"
 LANDING_IMAGE="${LANDING_IMAGE:-audit-rail-landing}"
 AGENT_BUILDER_IMAGE="${AGENT_BUILDER_IMAGE:-audit-rail-agent-builder}"
 AGENT_ENV="${REPO}/_docker/env/agent.env"
+VAPT_IMAGE="${VAPT_IMAGE:-audit-rail-vapt}"
 
 RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'
 CYAN=$'\033[0;36m'; BOLD=$'\033[1m'; DIM=$'\033[2m'; NC=$'\033[0m'
@@ -48,6 +50,9 @@ ${BOLD}Audit Rail — service control${NC}
   4    landing     Static marketing site served by nginx  8081
   5    agent       Bundled Fleet + agent gateway       \${AGENT_PORT:-8443}
                    ${DIM}profile "agent", OFF unless asked for; see _docker/AGENT.md${NC}
+  6    vapt        ${DIM}Optional bundled scanner (Nuclei, naabu, Trivy)${NC}  internal only
+
+  ${DIM}vapt is never part of \`all\`: it is opt-in per install. See _docker/VAPT.md.${NC}
 
   The image tag is derived from git automatically — see below.
 EOF
@@ -60,12 +65,13 @@ case "$CMD" in -h|--help|help) usage; exit 0 ;; esac
 
 # id -> service name
 case "$TARGET" in
-  0) SERVICES=(api ui landing) ;;        # postgres is dev-only and agent is opt-in; `all` touches neither
+  0) SERVICES=(api ui landing) ;;        # postgres is dev-only; agent and vapt are opt-in; `all` touches none of them
   1) SERVICES=(api) ;;
   2) SERVICES=(ui) ;;
   3) SERVICES=(postgres) ;;
   4) SERVICES=(landing) ;;
   5) SERVICES=(agent) ;;
+  6) SERVICES=(vapt) ;;
   *) echo "${RED}unknown id: $TARGET${NC}"; usage; exit 2 ;;
 esac
 
@@ -124,7 +130,7 @@ generate_host_sql() {
   echo "  host.sql  $(wc -l < "$out") lines"
 }
 
-image_for() { case "$1" in api) echo "$API_IMAGE" ;; ui) echo "$UI_IMAGE" ;; landing) echo "$LANDING_IMAGE" ;; agent) echo "$AGENT_BUILDER_IMAGE" ;; esac; }
+image_for() { case "$1" in api) echo "$API_IMAGE" ;; ui) echo "$UI_IMAGE" ;; landing) echo "$LANDING_IMAGE" ;; agent) echo "$AGENT_BUILDER_IMAGE" ;; vapt) echo "$VAPT_IMAGE" ;; esac; }
 # The agent stack's only image of our own is its package builder; Fleet, MySQL, Redis and
 # nginx are pinned stock images.
 dockerfile_for() { case "$1" in agent) echo "_docker/dockerfile/audit-rail-agent-builder.Dockerfile" ;; *) echo "_docker/dockerfile/audit-rail-$1.Dockerfile" ;; esac; }
@@ -220,10 +226,15 @@ case "$CMD" in
       [ -f "$f" ] || { echo "${RED}no compose file: $f${NC}" >&2; exit 1; }
       [ "$s" = agent ] && ensure_agent_env
       # shellcheck disable=SC2046  # compose_args is a fixed list of flags, split on purpose
+      # The scanner's service sits behind a compose profile so nothing else can start it by
+      # accident; asking for id 6 by name is the explicit opt-in. compose_args adds the agent
+      # profile and its secrets for id 5.
+      PROFILE_ARGS=(); [ "$s" = vapt ] && PROFILE_ARGS=(--profile vapt)
+      # shellcheck disable=SC2046  # compose_args is a fixed list of flags, split on purpose
       case "$CMD" in
-        up)   docker compose -f "$f" $(compose_args "$s") up -d ;;
-        down) docker compose -f "$f" $(compose_args "$s") down ;;
-        logs) docker compose -f "$f" $(compose_args "$s") logs -f ;;
+        up)   docker compose -f "$f" "${PROFILE_ARGS[@]}" $(compose_args "$s") up -d ;;
+        down) docker compose -f "$f" "${PROFILE_ARGS[@]}" $(compose_args "$s") down ;;
+        logs) docker compose -f "$f" "${PROFILE_ARGS[@]}" $(compose_args "$s") logs -f ;;
       esac
     done
     ;;

@@ -26,7 +26,7 @@ type EvidenceDetailRow = {
 };
 // [1.4.0 #36] Set when an integration (or a report import) produced this row.
 type EvidenceSource = {
-  type: "CONNECTOR" | "REPORT_IMPORT"; label: string | null; connector_id: string | null;
+  type: "CONNECTOR" | "REPORT_IMPORT" | "BUNDLED_VAPT"; label: string | null; connector_id: string | null;
   connector_type: string | null; evidence_key: string | null; source_ref: string | null;
   first_collected_at: string | null; last_collected_at: string | null;
 };
@@ -281,7 +281,9 @@ function SourceCard({ ev }: { ev: EvidenceDetailRow }) {
           ? <>Collected automatically by <span className="font-medium text-ink">{src.label ?? "a removed integration"}</span>
               {src.connector_type && <span className="text-txt3"> ({src.connector_type})</span>}.
               {" "}Its title, dates and file are kept up to date by each sync and cannot be edited here.</>
-          : <>Imported from a scanner report. It cannot be edited here.</>}
+          : src.type === "BUNDLED_VAPT"
+            ? <>The report of a scan run by AuditRail's bundled vulnerability scanner. It cannot be edited here; the findings are on <Link to="/vulnerabilities" className="text-accent hover:underline">Vulnerabilities</Link>.</>
+            : <>Imported from a scanner report. It cannot be edited here; the findings are on <Link to="/vulnerabilities" className="text-accent hover:underline">Vulnerabilities</Link>.</>}
       </p>
       <div className="flex flex-col">
         {([["First collected", stamp(src.first_collected_at)], ["Last collected", stamp(src.last_collected_at)],

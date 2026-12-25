@@ -1,0 +1,174 @@
+"""Native exports of the vulnerability register (#69): CSV, XLSX, the SLA report PDF and the
+per-scan report PDF. Everything an auditor asks for comes out of AuditRail itself, letterheaded
+with the organisation's branding; no third-party scanner report is ever needed."""
+
+from __future__ import annotations
+
+import csv
+import io
+
+from sqlalchemy import select
+
+from api.core.database import t
+from api.domain import vulnerabilities as vm
+
+EXPORT_COLUMNS = ["Severity", "Title", "Status", "CVE", "CVSS", "Host", "IP", "Port", "Protocol",
+                  "URL", "Asset", "Owner", "SLA due", "SLA status", "Source", "Rule",
+                  "First seen", "Last seen", "Times seen", "Reopened", "Closed reason",
+                  "Accepted until", "Remediation"]
+SLA_LABEL = {"overdue": "Overdue", "due_soon": "Due soon", "ok": "Within SLA", "none": "No SLA",
+             "closed": "—"}
+
+
+def export_row(r: dict) -> dict:
+    return {
+        "Severity": r["severity"], "Title": r["title"], "Status": r["status"],
+        "CVE": " ".join(r.get("cve_ids") or []),
+        "CVSS": "" if r.get("cvss_score") is None else f"{float(r['cvss_score']):.1f}",
+        "Host": r.get("host") or "", "IP": r.get("ip_address") or "",
+        "Port": "" if r.get("port") is None else str(r["port"]), "Protocol": r.get("protocol") or "",
+        "URL": r.get("url") or "", "Asset": r.get("asset_name") or "",
+        "Owner": r.get("owner_name") or "", "SLA due": (r.get("sla_due_at") or "")[:10],
+        "SLA status": SLA_LABEL.get(r.get("sla_state") or "", ""),
+        "Source": r.get("rule_source") or "", "Rule": r.get("rule_id") or "",
+        "First seen": (r.get("first_seen_at") or "")[:10],
+        "Last seen": (r.get("last_seen_at") or "")[:10], "Times seen": str(r.get("times_seen") or 0),
+        "Reopened": str(r.get("reopened_count") or 0), "Closed reason": r.get("closed_reason") or "",
+        "Accepted until": (r.get("accepted_until") or "")[:10],
+        "Remediation": (r.get("remediation") or "")[:2000],
+    }
+
+
+def _cell(v: str) -> str:
+    # A cell starting with one of these is run as a formula by Excel (CSV injection).
+    return "'" + v if v and v[0] in "=+-@\t\r" else v
+
+
+def to_csv(rows: list[dict]) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(EXPORT_COLUMNS)
+    for r in rows:
+        e = export_row(r)
+        w.writerow([_cell(e[c]) for c in EXPORT_COLUMNS])
+    return buf.getvalue().encode("utf-8-sig")
+
+
+def to_xlsx(rows: list[dict], *, summary: dict) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Vulnerabilities"
+    ws.append(EXPORT_COLUMNS)
+    for c in ws[1]:
+        c.font = Font(bold=True)
+        c.fill = PatternFill("solid", fgColor="E8EEF6")
+    for r in rows:
+        e = export_row(r)
+        ws.append([_cell(e[c]) for c in EXPORT_COLUMNS])
+    ws.freeze_panes = "A2"
+    for col, width in zip("ABCDEFGH", (10, 60, 20, 22, 7, 28, 16, 7)):
+        ws.column_dimensions[col].width = width
+    s = wb.create_sheet("Summary")
+    s.append(["Severity", "Open", "Past SLA"])
+    for c in s[1]:
+        c.font = Font(bold=True)
+    for sev in vm.SEVERITIES:
+        s.append([sev, summary[sev]["open"], summary[sev]["overdue"]])
+    out = io.BytesIO()
+    wb.save(out)
+    return out.getvalue()
+
+
+def _md(v) -> str:
+    return (str(v) if v is not None else "").replace("\\", "\\\\").replace("|", "\\|") \
+        .replace("\n", " ").strip() or "—"
+
+
+def _pdf(conn, tenant_id: str, title: str, body: list[str], version_label: str) -> bytes:
+    from api.rendering import branding, render
+    lh = branding.letterhead(conn, tenant_id)
+    pdf, _engine = render.render_pdf(
+        title=title, body_md="\n".join(body), classification="CONFIDENTIAL",
+        version_label=version_label, status="REPORT", org=lh["org"],
+        logo_data_uri=lh["logo_data_uri"], logo_w=lh["width"], logo_h=lh["height"])
+    return pdf
+
+
+def sla_report_pdf(conn, tenant_id: str, rows: list[dict], policy: dict, today: str) -> bytes:
+    open_rows = [r for r in rows if r["status"] in vm.OPEN_STATUSES]
+    late = [r for r in open_rows if r.get("sla_state") == "overdue"]
+    soon = [r for r in open_rows if r.get("sla_state") == "due_soon"]
+    counts = vm.open_counts(conn, tenant_id, today)
+    body = [f"Generated {today}. {len(open_rows)} open vulnerabilit{'y' if len(open_rows) == 1 else 'ies'} "
+            f"in this view; {len(late)} past their SLA, {len(soon)} due within 7 days.", "",
+            "## SLA policy", "", "| Severity | Days to remediate | Open | Past SLA |", "|---|---|---|---|"]
+    for sev in vm.SEVERITIES:
+        d = policy[sev]["days"]
+        body.append(f"| {sev} | {d if d else 'No SLA'}{' (custom)' if policy[sev]['overridden'] else ''} | "
+                    f"{counts[sev]['open']} | {counts[sev]['overdue']} |")
+    for heading, subset in (("Past SLA", late), ("Due within 7 days", soon)):
+        body += ["", f"## {heading}", ""]
+        if not subset:
+            body.append("None.")
+            continue
+        body += ["| Severity | Title | Host | Owner | SLA due | Status |", "|---|---|---|---|---|---|"]
+        for r in sorted(subset, key=lambda x: (x.get("sla_due_at") or "", vm.SEVERITY_RANK[x["severity"]])):
+            where = r.get("host") or r.get("ip_address") or ""
+            if r.get("port"):
+                where += f":{r['port']}"
+            body.append(f"| {r['severity']} | {_md(r['title'])} | {_md(where)} | {_md(r.get('owner_name'))} | "
+                        f"{_md((r.get('sla_due_at') or '')[:10])} | {_md(r['status'])} |")
+    accepted = [r for r in rows if r["status"] == "RISK_ACCEPTED"]
+    body += ["", "## Accepted risks", ""]
+    if accepted:
+        body += ["| Severity | Title | Accepted until | Reason |", "|---|---|---|---|"]
+        for r in accepted:
+            body.append(f"| {r['severity']} | {_md(r['title'])} | {_md((r.get('accepted_until') or '')[:10])} | "
+                        f"{_md(r.get('accept_reason'))} |")
+    else:
+        body.append("None.")
+    return _pdf(conn, tenant_id, "Vulnerability SLA report", body, today)
+
+
+def scan_report_pdf(conn, tenant_id: str, scan: dict) -> bytes:
+    v, occ = t("vulnerabilities"), t("vulnerability_occurrences")
+    rows = [dict(r) for r in conn.execute(
+        select(v.c.title, v.c.host, v.c.ip_address, v.c.port, v.c.protocol, v.c.status,
+               v.c.cve_ids, v.c.remediation, occ.c.severity, occ.c.cvss_score)
+        .join(occ, (occ.c.vulnerability_id == v.c.id) & (occ.c.tenant_id == v.c.tenant_id))
+        .where(occ.c.scan_id == scan["id"], occ.c.tenant_id == tenant_id)).mappings()]
+    rows.sort(key=lambda r: (vm.SEVERITY_RANK[r["severity"]], r["host"] or r["ip_address"] or "", r["title"]))
+    counts = scan.get("counts") or {}
+    by_sev = counts.get("by_severity") or {}
+    tv = scan.get("tool_versions") or {}
+    body = [f"Scan **{_md(scan['name'])}** · source {scan['source']}"
+            + (f" · profile {scan['profile']}" if scan.get("profile") else "")
+            + f" · status {scan['status']} · scan date {(scan.get('scan_date') or '')[:10]}.", "",
+            "| Findings | New | Seen again | Reopened | Closed (no longer detected) |",
+            "|---|---|---|---|---|",
+            f"| {counts.get('distinct', len(rows))} | {counts.get('new', 0)} | {counts.get('seen_again', 0)} | "
+            f"{counts.get('reopened', 0)} | {counts.get('closed', 0)} |", "",
+            "| " + " | ".join(vm.SEVERITIES) + " |", "|" + "---|" * len(vm.SEVERITIES),
+            "| " + " | ".join(str(by_sev.get(s, 0)) for s in vm.SEVERITIES) + " |"]
+    if tv:
+        body += ["", "## Scanner", ""]
+        for k in sorted(tv):
+            body.append(f"- **{_md(k)}**: {_md(tv[k] if not isinstance(tv[k], dict) else ', '.join(f'{a} {b}' for a, b in sorted(tv[k].items())))}")
+    if scan.get("covered_hosts"):
+        hosts = scan["covered_hosts"]
+        body += ["", f"Hosts covered ({len(hosts)}): " + _md(", ".join(hosts[:200]))]
+    body += ["", "## Findings", ""]
+    if not rows:
+        body.append("No findings.")
+    else:
+        body += ["| Severity | CVSS | Title | Host | CVE | Status |", "|---|---|---|---|---|---|"]
+        for r in rows:
+            where = r["host"] or r["ip_address"] or ""
+            if r["port"]:
+                where += f":{r['port']}/{r['protocol'] or ''}"
+            body.append(f"| {r['severity']} | {'' if r['cvss_score'] is None else float(r['cvss_score'])} | "
+                        f"{_md(r['title'])} | {_md(where)} | {_md(' '.join(r['cve_ids'] or []))} | {r['status']} |")
+    return _pdf(conn, tenant_id, f"Vulnerability scan report — {scan['name']}", body,
+                (scan.get("scan_date") or "")[:10])

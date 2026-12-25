@@ -102,7 +102,8 @@ def _with_file(stmt, ev, files):
 
 
 #: `?source=` on the list → evidence_sources.source_type (NULL = uploaded by a person).
-_SOURCES = {"manual": None, "connector": "CONNECTOR", "import": "REPORT_IMPORT"}
+#: #69: a bundled scan's report is "import"-like evidence too — a file AuditRail was handed.
+_SOURCES = {"manual": None, "connector": ("CONNECTOR",), "import": ("REPORT_IMPORT", "BUNDLED_VAPT")}
 
 
 def _refuse_if_collected(conn, tenant_id: str, evidence_id: str) -> None:
@@ -113,8 +114,11 @@ def _refuse_if_collected(conn, tenant_id: str, evidence_id: str) -> None:
     label = conn.execute(select(es.c.source_label, es.c.source_type).where(
         es.c.evidence_id == evidence_id, es.c.tenant_id == tenant_id)).first()
     if label is not None:
-        what = "integration" if label[1] == "CONNECTOR" else "report import"
-        raise HTTPException(409, f"collected by {what} {label[0]} — change it from Integrations")
+        if label[1] == "CONNECTOR":
+            raise HTTPException(409, f"collected by integration {label[0]} — change it from Integrations")
+        what = "the bundled scanner" if label[1] == "BUNDLED_VAPT" else f"report import {label[0]}"
+        raise HTTPException(409, f"collected by {what} — it is the scan's record; manage it "
+                                 "from Vulnerabilities")
 
 
 def _source(row) -> dict | None:
@@ -159,7 +163,7 @@ def list_evidence(
         es = t("evidence_sources")
         wanted = _SOURCES[source]
         stmt = stmt.where(es.c.source_type.is_(None) if wanted is None
-                          else es.c.source_type == wanted)
+                          else es.c.source_type.in_(wanted))
     rows = conn.execute(
         stmt.order_by(ev.c.valid_until.is_(None), ev.c.valid_until)
     ).mappings()
