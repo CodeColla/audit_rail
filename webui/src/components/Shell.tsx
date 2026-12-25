@@ -4,7 +4,7 @@ import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
   Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe, Plug,
-  BadgeCheck,
+  BadgeCheck, ShieldAlert, ListChecks,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../lib/api";
@@ -29,6 +29,8 @@ const NAV: { section: string; items: {
     { to: "/controls", label: "Controls", icon: Diamond, module: "controls" },
     { to: "/documents", label: "Documents", icon: FileText, module: "documents" },
     { to: "/evidence", label: "Evidence", icon: FolderCheck, module: "evidence" },
+    // #69: every finding in the organisation — audit, vulnerability or manual — with its CAPA.
+    { to: "/findings", label: "Findings", icon: ListChecks, module: "audits", badge: "New" },
     { to: "/tasks", label: "Tasks", icon: CalendarClock, module: "tasks" },
   ]},
   { section: "Registers", items: [
@@ -38,6 +40,9 @@ const NAV: { section: string; items: {
     { to: "/certificates", label: "Certificates & licences", icon: BadgeCheck, module: "certificates", badge: "New" },
     { to: "/third-parties", label: "Third parties", icon: Truck, module: "third_parties" },
     { to: "/incidents", label: "Incidents", icon: Siren, module: "incidents" },
+  ]},
+  { section: "Security", items: [
+    { to: "/vulnerabilities", label: "Vulnerabilities", icon: ShieldAlert, module: "vulnerabilities", badge: "New" },
   ]},
   { section: "Organisation", items: [
     { to: "/people", label: "People", icon: Users, module: "people" },
@@ -52,6 +57,7 @@ const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training", "/access-reviews": "Access reviews",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
   "/certificates": "Certificates & licences",
+  "/vulnerabilities": "Vulnerabilities", "/findings": "Findings",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
   "/admin/trust": "Trust page", "/admin/integrations": "Integrations",

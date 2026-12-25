@@ -20,6 +20,9 @@ import DataInventory from "./pages/registers/DataInventory";
 import ThirdParties from "./pages/registers/ThirdParties";
 import Incidents from "./pages/registers/Incidents";
 import Certificates from "./pages/registers/Certificates";
+import Vulnerabilities from "./pages/security/Vulnerabilities";
+import ScanDetail from "./pages/security/ScanDetail";
+import Findings from "./pages/audits/Findings";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
 import Training from "./pages/people/Training";
@@ -146,6 +149,12 @@ export default function App() {
         <Route path="/admin" element={<RequireCan module="users" what="Administration"><Admin /></RequireCan>} />
         <Route path="/admin/api-tokens" element={<RequireCan module="org" what="API tokens"><ApiTokens /></RequireCan>} />
         <Route path="/admin/trust" element={<RequireCan module="trust_center" what="the trust page"><TrustSettings /></RequireCan>} />
+        {/* [1.4.0 #69 routes] Security → Vulnerabilities, and the org-wide findings register. */}
+        <Route path="/vulnerabilities" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><Vulnerabilities /></RequireCan>} />
+        <Route path="/vulnerabilities/view/:id" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><Vulnerabilities /></RequireCan>} />
+        <Route path="/vulnerabilities/scans/:id" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><ScanDetail /></RequireCan>} />
+        <Route path="/findings" element={<RequireCan module="audits" what="findings"><Findings /></RequireCan>} />
+        <Route path="/findings/view/:id" element={<RequireCan module="audits" what="findings"><Findings /></RequireCan>} />
         {/* [1.4.0 #36 routes] */}
         <Route path="/admin/integrations" element={<RequireCan module="connectors" what="Integrations"><Integrations /></RequireCan>} />
         <Route path="/admin/integrations/:id" element={<RequireCan module="connectors" what="Integrations"><IntegrationDetail /></RequireCan>} />

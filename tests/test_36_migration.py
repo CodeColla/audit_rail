@@ -27,6 +27,17 @@ def _apply(conn):
         conn.execute(sqltext(stmt))
 
 
+# #69 widens evidence_sources.source_type (BUNDLED_VAPT) after 36 has run, so schema.sql is the
+# shape of "36, then 69". A real upgrade runs both; comparing 36 alone would always differ.
+MIG_69 = REPO / "db" / "migrations" / "69-vulnerability-management.sql"
+
+
+def _apply_later(conn):
+    from _db import split_sql
+    for stmt in split_sql(MIG_69.read_text()):
+        conn.execute(sqltext(stmt))
+
+
 def _shape(c) -> dict:
     """Everything the migration is supposed to create, as the catalog describes it."""
     cols = c.execute(sqltext(
@@ -65,8 +76,10 @@ def test_migration_builds_everything_twice_and_matches_schema_sql(app_client):
             c.execute(sqltext("DELETE FROM role_permissions WHERE module='connectors'"))
             assert c.execute(sqltext("SELECT to_regclass('public.connectors')")).scalar() is None
             _apply(c)
+            _apply_later(c)
             first = _shape(c)
             _apply(c)
+            _apply_later(c)
             assert _shape(c) == first, "a second run changed something"
             assert first == expected, "the migration and db/schema.sql disagree"
             for tbl in TABLES:
