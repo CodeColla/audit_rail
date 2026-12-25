@@ -8,6 +8,8 @@ import { useDebounced } from "../../lib/useDebounced";
 import { AttachmentLink } from "../../components/AttachmentLink";
 import { DataTable, Column } from "../../components/DataTable";
 import { BulkImportModal } from "../../components/BulkImportModal";
+import { LinkedCertificatesCard } from "../../components/LinkedCertificatesCard";
+import { Certificate } from "../../lib/certificates";
 import { Card, cn, Drawer, inputCls, Loading, Modal, Pill, Table, Td } from "../../lib/ui";
 
 // ─────────────────────────────────────────────────────────── types
@@ -797,6 +799,7 @@ function AssetDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               </div>))}
           </div>)}
       </Card>
+      <LinkedCertificatesCard assetId={id} />
       {a.owner_name && <div className="text-label text-txt2">Owner · <b>{a.owner_name}</b></div>}
       <button onClick={() => del.mutate()} className="mt-2 text-label text-txt3 hover:text-bad">Delete this asset</button>
     </Drawer>
@@ -907,8 +910,21 @@ export function DataTab() {
   const qc = useQueryClient();
   const [q, setQ] = useState("");
   const { data, isLoading } = useRegisterList<DataItem>("data-items", "/data-items", q);
+  // #68: data items have no drawer, so each row shows how many certificates/licences protect it
+  // and links to the register filtered to that item. One list call, counted client-side.
+  const certs = useQuery({ queryKey: ["certificates", "list", ""], enabled: can("certificates", "view"),
+    queryFn: () => get<Certificate[]>("/certificates") });
   if (isLoading) return <Loading />;
   const rows = data ?? [];
+  const certCount = new Map<string, number>();
+  for (const c of certs.data ?? []) for (const did of c.data_item_ids) certCount.set(did, (certCount.get(did) ?? 0) + 1);
+  const certColumn: Column<DataItem>[] = can("certificates", "view") ? [{
+    key: "certs", label: "Certificates", sortValue: (d) => certCount.get(d.id) ?? 0,
+    render: (d) => certCount.get(d.id)
+      ? <Link to={`/certificates?data_item_id=${d.id}`} onClick={(e) => e.stopPropagation()}
+          className="tnum text-accent hover:underline">{certCount.get(d.id)}</Link>
+      : <span className="text-txt3">—</span>,
+  }] : [];
   const columns: Column<DataItem>[] = [
     { key: "name", label: "Data item", sortValue: (d) => d.name.toLowerCase(),
       render: (d) => <span className="font-medium">{d.name}</span> },
@@ -920,6 +936,7 @@ export function DataTab() {
       render: (d) => <span className="text-txt2">{d.owner_name ?? "—"}</span> },
     { key: "ret", label: "Retention", sortValue: (d) => d.retention_note,
       render: (d) => <span className="text-txt2">{d.retention_note ?? "—"}</span> },
+    ...certColumn,
   ];
   return (
     <>

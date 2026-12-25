@@ -4,11 +4,13 @@ import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
   Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe,
+  BadgeCheck,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../lib/api";
 import { Avatar, OrgLogo } from "./Avatar";
 import { GlobalSearch } from "./GlobalSearch";
+import { NotificationBell } from "./NotificationBell";
 import { useAuth, useCan } from "../lib/auth";
 import { cn } from "../lib/ui";
 import { PoweredBy, Wordmark } from "./Brand";
@@ -33,6 +35,7 @@ const NAV: { section: string; items: {
     { to: "/risks", label: "Risks", icon: Flame, module: "risks" },
     { to: "/assets", label: "Assets", icon: Boxes, module: "assets" },
     { to: "/data", label: "Data inventory", icon: Database, module: "data" },
+    { to: "/certificates", label: "Certificates & licences", icon: BadgeCheck, module: "certificates", badge: "New" },
     { to: "/third-parties", label: "Third parties", icon: Truck, module: "third_parties" },
     { to: "/incidents", label: "Incidents", icon: Siren, module: "incidents" },
   ]},
@@ -48,6 +51,7 @@ const NAV: { section: string; items: {
 const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training", "/access-reviews": "Access reviews",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
+  "/certificates": "Certificates & licences",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
   "/admin/trust": "Trust page",
@@ -298,6 +302,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {/* P5-S6: this was a bare <input> with no value, no handler and no query — chrome
               that looked like a feature, and the first item in Sumit's Phase 5 feedback. */}
           <GlobalSearch />
+          <NotificationBell />
           <AccountMenu />
         </header>
         <div className="mx-auto w-full max-w-[1220px] px-6 pb-16 pt-6">{children}</div>
