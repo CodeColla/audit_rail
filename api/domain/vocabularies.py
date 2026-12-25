@@ -90,6 +90,13 @@ KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "document_classification": ("Document classification", (
         "PUBLIC", "INTERNAL", "CONFIDENTIAL", "SECRET",
     )),
+    # 1.4.0 #67. The annual compliance calendar's activity types. Existing organisations get
+    # the same list from db/migrations/67-cyber-calendar.sql; keep the two in step.
+    "calendar_activity_type": ("Calendar activity type", (
+        "Access review", "VAPT", "DR drill", "BCP test", "Backup restore test",
+        "Policy review", "ISO internal audit", "Risk assessment", "Management review",
+        "Security awareness training", "Vendor review", "Other",
+    )),
 }
 
 #: Register enums, mirroring the CHECK constraints in db/schema.sql. They live here rather
