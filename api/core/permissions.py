@@ -56,6 +56,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     "risks":         CRUD,
     "assets":        CRUD,
     "data":          CRUD,
+    # #68: TLS certificates, software licences and subscriptions. EDIT also covers renewing,
+    # linking assets/data items and the attachment.
+    "certificates":  CRUD,
     "third_parties": CRUD,
     "incidents":     CRUD,
     "obligations":   CRUD,                      # hidden in the UI, still permissioned
@@ -76,6 +79,7 @@ MODULE_LABELS = {
     "answer_library": "Answer library",
     "controls": "Controls", "soa": "Statement of Applicability", "evidence": "Evidence", "documents": "Documents",
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
+    "certificates": "Certificates & licences",
     "third_parties": "Third parties", "incidents": "Incidents",
     "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
     "reports": "Reports", "trust_center": "Trust page",
