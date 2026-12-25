@@ -111,6 +111,23 @@ class Settings(BaseSettings):
     # Base URL of the web UI, used to build links inside emails.
     public_base_url: str = "http://localhost:3002"
 
+    # ── [1.4.0 #36] Integrations ────────────────────────────────────────────────
+    # AES-256-GCM key for connector credentials: base64 of exactly 32 bytes
+    # (`openssl rand -base64 32`). Its own key, never JWT_SECRET or TRUST_LINK_SECRET.
+    # CONNECTOR_ENCRYPTION_KEY is the older name and is read only when this one is empty.
+    integrations_secret_key: str = ""
+    connector_encryption_key: str = ""
+    # Comma-separated retired keys, still accepted for decryption so a rotation does not
+    # strand stored credentials. Each successful sync re-encrypts under the current key.
+    integrations_old_secret_keys: str = ""
+    # true on-prem, where the tools sit on the LAN. FALSE on CloudPay: a tenant-supplied URL
+    # must not be able to reach the internal network or cloud metadata.
+    integrations_allow_private_targets: bool = True
+    integrations_http_timeout_seconds: float = 20.0
+    integrations_sync_poll_seconds: int = 300
+    # A RUNNING sync older than this is treated as interrupted and released.
+    integrations_sync_lease_minutes: int = 60
+
 
 @lru_cache
 def get_settings() -> Settings:
