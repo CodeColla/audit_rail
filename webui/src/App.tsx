@@ -38,6 +38,8 @@ import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
 import TrustSettings from "./pages/admin/TrustSettings";
+import Integrations from "./pages/admin/integrations/Integrations";
+import IntegrationDetail from "./pages/admin/integrations/IntegrationDetail";
 import TrustPage from "./pages/trust/TrustPage";
 import TrustAccess from "./pages/trust/TrustAccess";
 import { RequireCan } from "./components/RequireCan";
@@ -144,6 +146,9 @@ export default function App() {
         <Route path="/admin" element={<RequireCan module="users" what="Administration"><Admin /></RequireCan>} />
         <Route path="/admin/api-tokens" element={<RequireCan module="org" what="API tokens"><ApiTokens /></RequireCan>} />
         <Route path="/admin/trust" element={<RequireCan module="trust_center" what="the trust page"><TrustSettings /></RequireCan>} />
+        {/* [1.4.0 #36 routes] */}
+        <Route path="/admin/integrations" element={<RequireCan module="connectors" what="Integrations"><Integrations /></RequireCan>} />
+        <Route path="/admin/integrations/:id" element={<RequireCan module="connectors" what="Integrations"><IntegrationDetail /></RequireCan>} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />

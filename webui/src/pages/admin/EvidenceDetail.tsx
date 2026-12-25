@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { Plus } from "lucide-react";
+import { Download, Lock, Plus } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FilePreview } from "../../components/FilePreview";
@@ -22,6 +22,17 @@ type EvidenceDetailRow = {
   external_url: string | null; file_id: string | null; status: string;
   original_name: string | null; mime_type: string | null; size_bytes: number | null;
   linked_controls: LinkedControl[]; linked_audit_points: LinkedAuditPoint[];
+  source: EvidenceSource | null; locked: boolean;
+};
+// [1.4.0 #36] Set when an integration (or a report import) produced this row.
+type EvidenceSource = {
+  type: "CONNECTOR" | "REPORT_IMPORT"; label: string | null; connector_id: string | null;
+  connector_type: string | null; evidence_key: string | null; source_ref: string | null;
+  first_collected_at: string | null; last_collected_at: string | null;
+};
+type Snapshot = {
+  id: string; collected_at: string; content_sha256: string; size_bytes: number | null;
+  original_name: string; summary: Record<string, unknown> | null; is_current: boolean;
 };
 type ControlRow = { id: string; code: string; statement: string };
 
@@ -246,6 +257,62 @@ function LinkAudits({ ev, canEdit }: { ev: EvidenceDetailRow; canEdit: boolean }
   );
 }
 
+const stamp = (iso: string | null) => (iso ? iso.replace("T", " ").replace(/(\.\d+)?Z$/, " UTC") : "—");
+
+/**
+ * Where collected evidence came from, and every version the integration has captured. The
+ * content itself can only change by the integration re-collecting it, so the history here is
+ * the change log an auditor asks for.
+ */
+function SourceCard({ ev }: { ev: EvidenceDetailRow }) {
+  const src = ev.source!;
+  const fromConnector = src.type === "CONNECTOR";
+  const snaps = useQuery({
+    queryKey: ["evidence-detail", ev.id, "snapshots"], enabled: fromConnector,
+    queryFn: () => get<{ snapshots: Snapshot[] }>(`/connectors/evidence/${ev.id}/snapshots`),
+  });
+  const [err, setErr] = useState("");
+  const rows = snaps.data?.snapshots ?? [];
+  return (
+    <Card className="mb-4">
+      <div className="eyebrow mb-2">Source</div>
+      <p className="mb-2 text-label text-txt2">
+        {fromConnector
+          ? <>Collected automatically by <span className="font-medium text-ink">{src.label ?? "a removed integration"}</span>
+              {src.connector_type && <span className="text-txt3"> ({src.connector_type})</span>}.
+              {" "}Its title, dates and file are kept up to date by each sync and cannot be edited here.</>
+          : <>Imported from a scanner report. It cannot be edited here.</>}
+      </p>
+      <div className="flex flex-col">
+        {([["First collected", stamp(src.first_collected_at)], ["Last collected", stamp(src.last_collected_at)],
+           ...(src.source_ref ? [["Original reference", src.source_ref]] : [])] as [string, string][]).map(([k, v]) => (
+          <div key={k} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0">
+            <span className="w-36 shrink-0 text-txt3">{k}</span>
+            <span className="min-w-0 flex-1 break-all font-mono">{v}</span>
+          </div>))}
+      </div>
+      {fromConnector && src.connector_id && (
+        <Link to={`/admin/integrations/${src.connector_id}`}
+          className="mt-2 inline-block text-label font-medium text-accent hover:underline">Open the integration →</Link>)}
+      {fromConnector && (
+        <div className="mt-3 border-t border-bd pt-3">
+          <div className="mb-1.5 text-label font-medium">Versions · {rows.length}</div>
+          {snaps.isLoading ? <div className="text-label text-txt3">Loading…</div> : rows.map((s) => (
+            <div key={s.id} className="flex items-center gap-2.5 py-1 text-label">
+              <span className="font-mono text-txt2">{stamp(s.collected_at)}</span>
+              <span className="font-mono text-caption text-txt3" title={s.content_sha256}>{s.content_sha256.slice(0, 12)}</span>
+              {s.is_current && <Pill tone="ok">Current</Pill>}
+              <button onClick={() => downloadFile(`/connectors/evidence/${ev.id}/snapshots/${s.id}/file`, s.original_name)
+                  .catch((e) => setErr(errText(e, "Download failed.")))}
+                className="ml-auto inline-flex items-center gap-1 text-caption text-accent hover:underline">
+                <Download size={12} /> JSON</button>
+            </div>))}
+          {err && <div className="mt-2 rounded-md bg-bad-bg px-2.5 py-1.5 text-caption text-bad">{err}</div>}
+        </div>)}
+    </Card>
+  );
+}
+
 export default function EvidenceDetail() {
   const { id = "" } = useParams();
   const nav = useNavigate();
@@ -282,17 +349,19 @@ export default function EvidenceDetail() {
         <h1 className="text-title font-semibold tracking-[-0.01em]">{ev.title}</h1>
         <Pill tone={ev.status}>{ev.status}</Pill>
         {isLink && <Pill tone="info">External link</Pill>}
+        {ev.locked && <span className="inline-flex items-center gap-1 rounded-full bg-na-bg px-2 py-[3px] text-caption font-semibold text-na">
+          <Lock size={12} /> Read-only: collected evidence</span>}
       </div>
       <p className="mb-4 flex flex-wrap items-center gap-x-1.5 gap-y-2 text-sm text-txt2">
         <span className="capitalize">{ev.evidence_type.replace(/_/g, " ")}</span>
         {ev.issued_at && <> · issued <span className="font-mono">{ev.issued_at}</span></>}
         {ev.valid_until && <> · valid until <span className="font-mono">{ev.valid_until}</span></>}
-        {canEdit && !editing && (
+        {canEdit && !ev.locked && !editing && (
           <button onClick={() => setEditing(true)} className="btn ml-2 py-1.5">Edit details</button>)}
         {ev.file_id && (
           <button onClick={() => downloadFile(`/evidence/${ev.id}/file`, ev.original_name ?? ev.title)}
             className="btn py-1.5">Download</button>)}
-        {can("evidence", "delete") && (
+        {can("evidence", "delete") && !ev.locked && (
           <button onClick={() => { if (confirm(
               `Delete "${ev.title}"?\n\nThe stored file goes with it, and it is detached from every ` +
               `control, risk, incident and audit answer that cites it. This cannot be undone.`))
@@ -301,6 +370,8 @@ export default function EvidenceDetail() {
             className="btn py-1.5 text-bad hover:border-bad disabled:opacity-50">Delete</button>)}
       </p>
       {delErr && <div className="mb-4 rounded-md bg-bad-bg px-3 py-2 text-label text-bad">{delErr}</div>}
+
+      {ev.source && <SourceCard ev={ev} />}
 
       {editing && <div className="mb-4"><EditForm ev={ev} onDone={() => setEditing(false)} /></div>}
 

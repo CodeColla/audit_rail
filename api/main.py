@@ -6,7 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 
 from api.core.config import INSECURE_JWT_SECRETS, settings, trust_link_secret_problem
-from api.core.database import TenantScopeMiddleware, engine, reflect_schema
+from api.core.database import TenantScopeMiddleware, engine, reflect_schema, tenant_scope
 from api.core.logging import configure_logging, logger
 from api.version import __version__
 from api.routers import (activity, answer_library, assessments, auth, dashboard, documents,
@@ -223,6 +223,14 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
       for tbl, col in (("calendar_activities", "activity_type"),
                        ("calendar_occurrences", "rescheduled_from"),
                        ("calendar_occurrences", "overdue_notified_at"))],
+    # [1.4.0 #36 columns] one sentinel per new table.
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/36-integrations.sql")
+      for tbl, col in (("connectors", "credentials_key_id"), ("connector_syncs", "lease_until"),
+                       ("connector_sync_errors", "kind"), ("connector_objects", "content_sha256"),
+                       ("evidence_sources", "evidence_key"),
+                       ("connector_evidence_snapshots", "content_sha256"),
+                       ("integration_hosts", "ip_addresses"),
+                       ("host_check_results", "first_failed_at"))],
 ]
 
 
@@ -314,12 +322,53 @@ def _check_trust_link_secret(conn=None) -> None:
                    "and the public trust routes answer 404 until it is set.")
 
 
+def _check_integrations_key(tenant_ids: list[str] | None = None) -> None:
+    """Refuse to start if a stored connector credential cannot be decrypted (#36).
+
+    Each row records the id of the key that sealed it. If that key is neither
+    INTEGRATIONS_SECRET_KEY nor one of INTEGRATIONS_OLD_SECRET_KEYS, every sync of that
+    connection would fail, and a later "fix" by re-entering credentials would hide that the key
+    was lost. Walks tenants one scope at a time (tenants is not RLS-protected), like the
+    scheduler, so no definer function is needed. Never echoes a key; key ids are hash prefixes.
+    `tenant_ids` lets a test look at its own organisations only.
+    """
+    from api.integrations import crypto
+    problem = crypto.key_problem()
+    known = crypto.known_key_ids()
+    if tenant_ids is None:
+        with engine.connect() as conn:
+            tenant_ids = list(conn.execute(text("SELECT id FROM tenants")).scalars())
+    stored: dict[str, int] = {}
+    connections = 0
+    for tid in tenant_ids:
+        with tenant_scope(tid), engine.connect() as conn:
+            for key_id, n in conn.execute(text(
+                    "SELECT credentials_key_id, count(*) FROM connectors "
+                    "WHERE tenant_id = :t GROUP BY credentials_key_id"), {"t": tid}):
+                connections += n
+                if key_id:
+                    stored[key_id] = stored.get(key_id, 0) + n
+    unknown = sorted(k for k in stored if k not in known)
+    if unknown:
+        n = sum(stored[k] for k in unknown)
+        raise RuntimeError(
+            f"{n} integration connection(s) hold credentials encrypted with a key this server "
+            f"does not have (key id {', '.join(unknown)}), so the API will not start.\n"
+            "  Set INTEGRATIONS_SECRET_KEY back to that key, or keep it in "
+            "INTEGRATIONS_OLD_SECRET_KEYS (comma-separated) after rotating.\n"
+            "  Generate a new key with:  openssl rand -base64 32")
+    if problem:
+        logger.warning(f"INTEGRATIONS_SECRET_KEY is {problem}: integrations can be browsed but "
+                       f"not connected ({connections} connection(s) exist).")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     configure_logging()
     _check_jwt_secret(settings.jwt_secret)
     _preflight()
     _check_trust_link_secret()
+    _check_integrations_key()                 # [1.4.0 #36 startup check]
     reflect_schema()
     from api.core import mailer
     if not mailer.is_configured():
@@ -408,6 +457,10 @@ app.include_router(certificates.router, prefix="/api")
 # [1.4.0 #67 router] the annual compliance calendar, inside Tasks.
 from api.routers import compliance_calendar  # noqa: E402
 app.include_router(compliance_calendar.router, prefix="/api")
+
+# [1.4.0 #36 router] Integrations: connectors, sync history, collected evidence.
+from api.routers import connectors  # noqa: E402
+app.include_router(connectors.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the

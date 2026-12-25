@@ -3,7 +3,7 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe,
+  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe, Plug,
   BadgeCheck,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
@@ -54,7 +54,7 @@ const TITLES: Record<string, string> = {
   "/certificates": "Certificates & licences",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
-  "/admin/trust": "Trust page",
+  "/admin/trust": "Trust page", "/admin/integrations": "Integrations",
   "/account/password": "Account",
   "/evidence": "Evidence", "/tasks": "Tasks", "/reports": "Reports", "/admin": "Admin",
 };
@@ -262,6 +262,14 @@ export function Shell({ children }: { children: ReactNode }) {
               "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
               isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
               <KeyRound size={16} strokeWidth={1.7} /> API tokens
+            </NavLink>
+          )}
+          {/* [1.4.0 #36] Admins connect; Editors and Viewers can look but not change. */}
+          {can("connectors", "view") && (
+            <NavLink to="/admin/integrations" className={({ isActive }) => cn(
+              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
+              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
+              <Plug size={16} strokeWidth={1.7} /> Integrations
             </NavLink>
           )}
           {/* #33: trust page settings and its access-request queue live under Admin. */}

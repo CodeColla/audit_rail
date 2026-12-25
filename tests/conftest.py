@@ -47,6 +47,8 @@ os.environ["DATABASE_OWNER_URL"] = TEST_URL
 os.environ.setdefault("JWT_SECRET", "test-secret-not-for-production-use")
 # Public trust-page links (#33) are keyed by their own secret; tests that need it missing patch it.
 os.environ.setdefault("TRUST_LINK_SECRET", "test-trust-link-secret-not-for-production-0001")
+# Connector credentials (#36) are sealed with their own AES-256-GCM key (base64 of 32 bytes).
+os.environ.setdefault("INTEGRATIONS_SECRET_KEY", "dGVzdC1pbnRlZ3JhdGlvbnMta2V5LTMyLWJ5dGVzISE=")
 os.environ["SCHEDULER_ENABLED"] = "false"
 os.environ.setdefault("VAULT_DIR", tempfile.mkdtemp(prefix="ar-test-vault-"))
 

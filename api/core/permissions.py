@@ -72,6 +72,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     # #33: the public trust page. EDIT = settings and publishing (an admin act: it puts things
     # on the internet); APPROVE = working the access-request queue (grant, reject, revoke).
     "trust_center":  (VIEW, EDIT, APPROVE),
+    # [1.4.0 #36] Integrations. Connecting a tool stores its credentials, so ADD/EDIT/DELETE
+    # are admin acts (see EDITOR_EXCLUDED); everyone with VIEW sees status and sync history.
+    "connectors":    CRUD,
 }
 
 #: Human labels for the role editor.
@@ -85,6 +88,7 @@ MODULE_LABELS = {
     "third_parties": "Third parties", "incidents": "Incidents",
     "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
     "reports": "Reports", "trust_center": "Trust page",
+    "connectors": "Integrations",                                   # [1.4.0 #36]
 }
 
 
@@ -94,7 +98,11 @@ ADMIN_MODULES = ("users", "roles", "org")
 #: Single permissions an Editor does not get even though the module is not an admin module.
 #: Changing or publishing the trust page is an admin act; an Editor still works its queue.
 #: Approving a risk is a sign-off (#66): an Editor submits, an Admin decides.
-EDITOR_EXCLUDED = {("trust_center", EDIT), ("risks", APPROVE)}
+EDITOR_EXCLUDED = {
+    ("trust_center", EDIT),
+    ("risks", APPROVE),                                             # [#66]
+    ("connectors", ADD), ("connectors", EDIT),                      # [1.4.0 #36]
+}
 
 
 def all_permissions() -> set[tuple[str, str]]:
