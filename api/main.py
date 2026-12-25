@@ -231,6 +231,9 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("connector_evidence_snapshots", "content_sha256"),
                        ("integration_hosts", "ip_addresses"),
                        ("host_check_results", "first_failed_at"))],
+    # [1.4.0 #56 columns]
+    ("agent_enrollments", "download_token_hash",
+     "-- create the table by hand: psql -f db/migrations/56-fleet-agent.sql"),
 ]
 
 
@@ -462,6 +465,10 @@ app.include_router(compliance_calendar.router, prefix="/api")
 from api.routers import connectors  # noqa: E402
 app.include_router(connectors.router, prefix="/api")
 
+# [1.4.0 #56 router] Security → Servers: inventory, enrolment packages, posture reports.
+from api.routers import servers  # noqa: E402
+app.include_router(servers.router, prefix="/api")
+
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
@@ -470,6 +477,11 @@ app.include_router(signing.router, prefix="/api")
 # PUBLIC, unauthenticated: the trust page /trust/{slug} (#33). Every route resolves the tenant
 # from the published slug or the access-token hash before it reads anything.
 app.include_router(trust_center.public_router, prefix="/api")
+
+# [1.4.0 #56] PUBLIC, unauthenticated: the LAN installer for the auditrail-agent. Every route
+# binds the tenant named in the link, then finds the token hash under RLS (agent_public.py).
+from api.routers import agent_public  # noqa: E402
+app.include_router(agent_public.public_router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

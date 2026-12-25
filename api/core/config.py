@@ -128,6 +128,24 @@ class Settings(BaseSettings):
     # A RUNNING sync older than this is treated as interrupted and released.
     integrations_sync_lease_minutes: int = 60
 
+    # ── [1.4.0 #56] Bundled Fleet + offline auditrail-agent ──────────────────────────────
+    # All empty = profile `agent` is not running: the bundled Fleet is not offered and Servers
+    # still lists hosts from any external connector. Internal Docker URLs, never published.
+    fleet_internal_url: str = ""                 # http://audit-rail-fleet:8080
+    agent_builder_url: str = ""                  # http://audit-rail-agent-builder:8000
+    # How installers reach THIS AuditRail on the LAN (https://auditrail.lan). Empty = the
+    # PUBLIC_BASE_URL. Must be https for the pinned one-liners.
+    agent_public_url: str = ""
+    # The gateway port agents enrol through (the only port the agent profile publishes).
+    agent_port: int = 8443
+    agent_download_ttl_hours: int = 24
+    agent_max_downloads: int = 10
+    # The one organisation the bundled Fleet belongs to (free Fleet has no teams). Empty = the
+    # only organisation, or the one that already enabled it.
+    agent_bound_tenant_id: str = ""
+    # A package build (MSI under Wine especially) can take minutes.
+    agent_build_timeout_seconds: float = 900.0
+
 
 @lru_cache
 def get_settings() -> Settings:

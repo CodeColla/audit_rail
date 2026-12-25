@@ -75,6 +75,10 @@ MODULES: dict[str, tuple[str, ...]] = {
     # [1.4.0 #36] Integrations. Connecting a tool stores its credentials, so ADD/EDIT/DELETE
     # are admin acts (see EDITOR_EXCLUDED); everyone with VIEW sees status and sync history.
     "connectors":    CRUD,
+    # [1.4.0 #56] Server inventory (every host-emitting connector) and auditrail-agent
+    # enrolment packages. ADD = build a package / issue an install link. Pairing the bundled
+    # Fleet itself is a `connectors` act.
+    "servers":       CRUD,
 }
 
 #: Human labels for the role editor.
@@ -89,6 +93,7 @@ MODULE_LABELS = {
     "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
     "reports": "Reports", "trust_center": "Trust page",
     "connectors": "Integrations",                                   # [1.4.0 #36]
+    "servers": "Server inventory & agents",                         # [1.4.0 #56]
 }
 
 

@@ -305,8 +305,9 @@ CREATE TABLE files (
     mime_type             text,
     size_bytes            integer,
     sha256                text,
+    -- AGENT_PACKAGE (#56): auditrail-agent installers, the only rows the public agent route serves.
     purpose               text NOT NULL DEFAULT 'GENERIC'
-                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE')),
+                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE', 'AGENT_PACKAGE')),
     uploaded_by_member_id text REFERENCES tenant_members(id),
     created_at            iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id)
@@ -2877,6 +2878,62 @@ DO $$ DECLARE r text; BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
   END LOOP;
 END $$;
+
+
+-- =====================================================================================
+-- ══ 1.4.0 #56 ══ BUNDLED FLEET + OFFLINE AUDITRAIL-AGENT: enrolment packages
+-- Mirrored in db/migrations/56-fleet-agent.sql (with the files.purpose CHECK above). If you
+-- change one, change the other. Hosts, checks and evidence reuse #36's tables. Only sha256 of a
+-- download token is stored; the public route binds the tenant from the URL and looks the hash
+-- up under RLS, so no SECURITY DEFINER function is needed. RLS policy from the loop at the end
+-- of this file; FORCE is set here.
+-- =====================================================================================
+
+CREATE TABLE agent_enrollments (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_id        text NOT NULL,
+    label               text NOT NULL CHECK (length(btrim(label)) > 0),
+    package_os          text NOT NULL CHECK (package_os IN ('DEB', 'RPM', 'MSI', 'PKG')),
+    lan_host            text,
+    status              text NOT NULL DEFAULT 'BUILDING'
+                        CHECK (status IN ('BUILDING', 'READY', 'FAILED', 'REVOKED', 'EXPIRED')),
+    package_file_id     text,
+    package_sha256      text,
+    orbit_version       text,
+    osquery_version     text,
+    build_error         text,
+    install_spki_sha256 text,                -- curl --pinnedpubkey of AGENT_PUBLIC_URL's TLS key
+    install_cert_sha256 text,                -- the same certificate's SHA-256, for PowerShell
+    download_token_hash text UNIQUE,
+    download_expires_at iso_ts,
+    max_downloads       integer NOT NULL DEFAULT 10 CHECK (max_downloads > 0),
+    download_count      integer NOT NULL DEFAULT 0 CHECK (download_count >= 0),
+    last_downloaded_at  iso_ts,
+    last_download_ip    inet,
+    created_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    revoked_at          iso_ts,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT agent_enrollments_ready_has_package
+        CHECK (status <> 'READY' OR (package_file_id IS NOT NULL AND package_sha256 IS NOT NULL)),
+    CONSTRAINT agent_enrollments_revoked_has_time
+        CHECK (status <> 'REVOKED' OR revoked_at IS NOT NULL),
+    CONSTRAINT agent_enrollments_connector_fk FOREIGN KEY (connector_id, tenant_id)
+        REFERENCES connectors (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT agent_enrollments_file_fk FOREIGN KEY (package_file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_agent_enrollments_recent ON agent_enrollments (tenant_id, created_at DESC);
+CREATE INDEX ix_agent_enrollments_connector ON agent_enrollments (connector_id);
+
+CREATE TRIGGER trg_agent_enrollments_updated BEFORE UPDATE ON agent_enrollments
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads this table.
+ALTER TABLE agent_enrollments FORCE ROW LEVEL SECURITY;
 
 
 -- =====================================================================================
