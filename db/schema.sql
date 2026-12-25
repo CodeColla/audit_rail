@@ -2326,6 +2326,115 @@ CREATE INDEX ix_tp_countries     ON third_parties USING gin (countries);
 CREATE INDEX ix_are_roles        ON access_review_entries USING gin (roles);
 
 
+-- ══ 1.4.0 #68 — certificates, licences and subscriptions ═════════════════════════════
+-- Mirrors db/migrations/68-certificates-licenses.sql; change both together. Sits before the
+-- VIEWS and the final RLS loop so a fresh build gets tenant_isolation on all four tables.
+-- The expiry badge (valid / expiring_30 / … / renewed) is computed by the API, never stored.
+-- `reference` is a serial, licence ID or contract number. Never a licence KEY or private key:
+-- this table is readable by anyone with certificates.view.
+CREATE TABLE certificates_licenses (
+    id                      text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id               text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name                    text NOT NULL,
+    kind                    text NOT NULL
+                            CHECK (kind IN ('TLS_CERTIFICATE', 'SOFTWARE_LICENSE', 'SUBSCRIPTION', 'OTHER')),
+    issuer_vendor           text,
+    vendor_third_party_id   text,
+    version                 text,
+    reference               text,
+    common_name             text,
+    subject_alt_names       text[] NOT NULL DEFAULT '{}',
+    seats                   integer CHECK (seats IS NULL OR seats >= 0),
+    start_date              iso_ts,
+    expiry_date             iso_ts,                 -- NULL = perpetual
+    renewal_owner_person_id text,
+    lifecycle_status        text NOT NULL DEFAULT 'ACTIVE'
+                            CHECK (lifecycle_status IN ('ACTIVE', 'RENEWED', 'RETIRED')),
+    renewed_by_id           text,
+    auto_renew              boolean NOT NULL DEFAULT false,
+    cost_amount             numeric(12,2),
+    cost_currency           text,
+    notes                   text,
+    file_id                 text,
+    created_by_user_id      text REFERENCES users(id) ON DELETE SET NULL,
+    created_at              iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at              iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT certs_renewed_has_successor CHECK (lifecycle_status <> 'RENEWED' OR renewed_by_id IS NOT NULL),
+    CONSTRAINT certs_dates_ordered CHECK (start_date IS NULL OR expiry_date IS NULL OR start_date <= expiry_date),
+    CONSTRAINT certs_not_own_successor CHECK (renewed_by_id IS DISTINCT FROM id),
+    CONSTRAINT certs_vendor_fk FOREIGN KEY (vendor_third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE SET NULL (vendor_third_party_id),
+    CONSTRAINT certs_owner_fk FOREIGN KEY (renewal_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    -- Deleting a successor would leave its predecessor RENEWED with no successor, which the
+    -- CHECK above refuses; the API reverts the predecessor to ACTIVE first.
+    CONSTRAINT certs_renewed_by_fk FOREIGN KEY (renewed_by_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE SET NULL (renewed_by_id),
+    CONSTRAINT certs_file_fk FOREIGN KEY (file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX ix_certs_expiry ON certificates_licenses (tenant_id, expiry_date)
+    WHERE lifecycle_status = 'ACTIVE' AND expiry_date IS NOT NULL;
+CREATE INDEX ix_certs_tenant ON certificates_licenses (tenant_id, kind);
+CREATE TRIGGER trg_certificates_licenses_updated BEFORE UPDATE ON certificates_licenses
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- The applications, systems and services a certificate or licence supports.
+CREATE TABLE certificate_assets (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    asset_id       text NOT NULL,
+    created_at     iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, asset_id),
+    CONSTRAINT cert_assets_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT cert_assets_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_cert_assets_asset ON certificate_assets (asset_id);
+CREATE TRIGGER trg_certificate_assets_tenant BEFORE INSERT ON certificate_assets
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+
+CREATE TABLE certificate_data_items (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    data_item_id   text NOT NULL,
+    created_at     iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, data_item_id),
+    CONSTRAINT cert_data_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT cert_data_item_fk FOREIGN KEY (data_item_id, tenant_id)
+        REFERENCES data_items (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_cert_data_items_item ON certificate_data_items (data_item_id);
+CREATE TRIGGER trg_certificate_data_items_tenant BEFORE INSERT ON certificate_data_items
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+
+-- Each (certificate, expiry date, threshold) alerts once, the same idea as webhook_expiry_marks.
+-- Keyed by expiry_date so a corrected or extended expiry starts a fresh 90/60/30/0 cycle.
+CREATE TABLE certificate_expiry_marks (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    expiry_date    iso_ts NOT NULL,
+    threshold_days smallint NOT NULL CHECK (threshold_days IN (90, 60, 30, 0)),
+    notified_at    iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, expiry_date, threshold_days),
+    CONSTRAINT cert_marks_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE
+);
+CREATE TRIGGER trg_certificate_expiry_marks_tenant BEFORE INSERT ON certificate_expiry_marks
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 68 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON certificates_licenses, certificate_assets,
+              certificate_data_items, certificate_expiry_marks TO app_rw;
+    END IF;
+END $$;
+
+
 -- =====================================================================================
 -- ══ 1.4.0 #66 ══ RISK ASSESSMENT — methodology, treatment actions, reviews, approval
 -- Mirrored by db/migrations/66-risk-assessment.sql. If you change one, change the other.

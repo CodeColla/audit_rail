@@ -1,0 +1,41 @@
+/**
+ * Where a notification's row should take you: `notifications.entity_type` → an in-app route.
+ *
+ * One map for the whole app so each issue that starts writing a new kind of notification adds
+ * one line here instead of teaching the bell about itself. An entity type with no entry still
+ * renders in the bell; clicking it only marks it read.
+ */
+export type NotificationRow = {
+  id: string;
+  type: string;
+  title: string;
+  body: string | null;
+  entity_type: string | null;
+  entity_id: string | null;
+  read_at: string | null;
+  created_at: string;
+};
+
+const ROUTES: Record<string, (id: string) => string> = {
+  // #68
+  certificate: (id) => `/certificates/view/${id}`,
+  // Tasks have no per-task route; the list is where an overdue run is completed.
+  task: () => "/tasks",
+  risk: (id) => `/risks/view/${id}`,
+  asset: (id) => `/assets/view/${id}`,
+  incident: (id) => `/incidents/view/${id}`,
+  third_party: (id) => `/third-parties/view/${id}`,
+  evidence: (id) => `/evidence/view/${id}`,
+  document: (id) => `/documents/${id}`,
+  control: (id) => `/controls/view/${id}`,
+  assessment: (id) => `/audits/${id}`,
+  access_review: (id) => `/access-reviews/${id}`,
+  training: () => "/training",
+};
+
+export function notificationLink(n: Pick<NotificationRow, "entity_type" | "entity_id">): string | null {
+  if (!n.entity_type) return null;
+  const route = ROUTES[n.entity_type];
+  if (!route) return null;
+  return route(n.entity_id ?? "");
+}

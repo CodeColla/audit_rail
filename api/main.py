@@ -204,6 +204,11 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
      "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
     ("access_review_decisions", "seq",
      "-- add the columns by hand: psql -f db/migrations/32-access-reviews.sql"),
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/68-certificates-licenses.sql")
+      for tbl, col in (("certificates_licenses", "renewed_by_id"),
+                       ("certificate_assets", "asset_id"),
+                       ("certificate_data_items", "data_item_id"),
+                       ("certificate_expiry_marks", "threshold_days"))],
     *[(tbl, col, "-- add the columns and tables by hand: psql -f db/migrations/66-risk-assessment.sql")
       for tbl, col in (("risks", "approval_status"), ("risks", "submitted_by_user_id"),
                        ("risks", "approved_by_user_id"), ("risks", "approval_comment"),
@@ -349,7 +354,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Password-Change-Required"],
+    expose_headers=["X-Password-Change-Required", "X-Unread-Count"],
 )
 
 # Auth router stays open (login must be reachable). Everything else is
@@ -389,6 +394,10 @@ app.include_router(trust_center.router, prefix="/api")
 # routes (/risks/{id}/reviews ...) have a second segment, so they cannot be shadowed.
 app.include_router(risk_assessment.router, prefix="/api")
 app.include_router(risk_assessment.risks_router, prefix="/api")
+
+# [1.4.0 #68] certificates, licences and subscriptions
+from api.routers import certificates  # noqa: E402
+app.include_router(certificates.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
