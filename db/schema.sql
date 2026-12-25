@@ -3259,6 +3259,149 @@ ALTER TABLE agent_enrollments FORCE ROW LEVEL SECURITY;
 
 
 -- =====================================================================================
+-- ══ 1.4.0 #37 ══ AUTOMATED CONTROL TESTS + DRIFT ALERTS
+-- Mirrored in db/migrations/37-control-tests.sql. If you change one, change the other. The
+-- catalogue of tests is code (api/control_tests/catalog/*.py); these tables hold each
+-- organisation's copy of it, the append-only run history, exceptions and the finding links.
+-- No column is added to findings (v_assessment_findings is an `f.*` view checked at boot):
+-- control_test_findings is the link. RLS policies come from the loop at the end of this file;
+-- FORCE is set here.
+-- =====================================================================================
+
+-- One row per (organisation, catalogue test), created lazily by ensure_catalog(). parameters
+-- holds the organisation's overrides of the catalogue's thresholds (e.g. {"min_pct": 95}).
+CREATE TABLE control_tests (
+    id                   text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_key             text NOT NULL CHECK (test_key ~ '^[a-z0-9_]+(\.[a-z0-9_]+)+$'),
+    name                 text NOT NULL CHECK (length(btrim(name)) > 0),
+    description          text,
+    source_type          text NOT NULL,
+    enabled              boolean NOT NULL DEFAULT true,
+    interval_minutes     integer NOT NULL DEFAULT 1440 CHECK (interval_minutes >= 60),
+    owner_person_id      text,
+    auto_create_finding  boolean NOT NULL DEFAULT true,
+    finding_due_days     integer NOT NULL DEFAULT 30 CHECK (finding_due_days > 0),
+    count_error_as_drift boolean NOT NULL DEFAULT false,
+    parameters           jsonb NOT NULL DEFAULT '{}'::jsonb,
+    last_result          text CHECK (last_result IN ('PASS', 'FAIL', 'ERROR', 'SKIP')),
+    last_run_at          iso_ts,
+    last_pass_at         iso_ts,
+    last_fail_at         iso_ts,
+    last_drift_at        iso_ts,
+    next_run_at          iso_ts,
+    created_at           iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, test_key),
+    CONSTRAINT control_tests_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (owner_person_id)
+);
+
+CREATE TABLE control_test_controls (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id    text NOT NULL,
+    control_id text NOT NULL,
+    created_at iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (test_id, control_id),
+    CONSTRAINT ctc_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctc_control_fk FOREIGN KEY (control_id, tenant_id)
+        REFERENCES controls (id, tenant_id) ON DELETE CASCADE
+);
+
+-- A time-boxed "we know, it is accepted" for a failing test. Revoked, never deleted: the runs
+-- it suppressed point at it. The API caps expiry at 90 days; the CHECK is the backstop (91 days,
+-- because the API stores the end of the chosen day).
+CREATE TABLE control_test_exceptions (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id            text NOT NULL,
+    reason             text NOT NULL CHECK (length(btrim(reason)) > 0),
+    expires_at         iso_ts NOT NULL,
+    created_by_user_id text NOT NULL REFERENCES users(id),
+    revoked_at         iso_ts,
+    revoked_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT cte_expires_after_created CHECK (expires_at > created_at),
+    CONSTRAINT cte_at_most_90_days
+        CHECK (expires_at::timestamptz <= created_at::timestamptz + interval '91 days'),
+    CONSTRAINT cte_revoked_has_who CHECK (revoked_at IS NULL OR revoked_by_user_id IS NOT NULL),
+    CONSTRAINT cte_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Append-only (deny_update below). The exception FK is NO ACTION, not SET NULL: SET NULL is an
+-- UPDATE the trigger refuses, and exceptions are revoked rather than deleted, so the only
+-- delete that reaches them is the test's own cascade, which removes these runs in the same
+-- statement. failing_refs: [{kind: connector_object|host|vulnerability|evidence, id, label}].
+CREATE TABLE control_test_runs (
+    id                         text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id                    text NOT NULL,
+    triggered_by               text NOT NULL CHECK (triggered_by IN ('SCHEDULED', 'MANUAL')),
+    started_at                 iso_ts NOT NULL,
+    finished_at                iso_ts,
+    result                     text NOT NULL CHECK (result IN ('PASS', 'FAIL', 'ERROR', 'SKIP')),
+    previous_result            text CHECK (previous_result IN ('PASS', 'FAIL', 'ERROR', 'SKIP')),
+    is_drift                   boolean NOT NULL DEFAULT false,
+    summary                    text NOT NULL,
+    details                    jsonb,
+    failing_refs               jsonb NOT NULL DEFAULT '[]'::jsonb,
+    source_connector_ids       text[] NOT NULL DEFAULT '{}',
+    suppressed_by_exception_id text,
+    seq                        bigserial NOT NULL,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ctr_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctr_exception_fk FOREIGN KEY (suppressed_by_exception_id, tenant_id)
+        REFERENCES control_test_exceptions (id, tenant_id)
+);
+
+-- Which finding a failing test opened. resolved_at = the test passed again; the finding itself
+-- stays open for a human to close (CAPA effectiveness check). uq_ctf_open: one open link per test.
+CREATE TABLE control_test_findings (
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id             text NOT NULL,
+    finding_id          text NOT NULL,
+    opened_at           iso_ts NOT NULL,
+    last_failing_run_id text,
+    resolved_at         iso_ts,
+    PRIMARY KEY (test_id, finding_id),
+    CONSTRAINT ctf_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctf_finding_fk FOREIGN KEY (finding_id, tenant_id)
+        REFERENCES findings (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctf_run_fk FOREIGN KEY (last_failing_run_id, tenant_id)
+        REFERENCES control_test_runs (id, tenant_id) ON DELETE SET NULL (last_failing_run_id)
+);
+
+CREATE INDEX ix_control_tests_due ON control_tests (tenant_id, next_run_at) WHERE enabled;
+CREATE INDEX ix_ctc_control ON control_test_controls (control_id);
+CREATE INDEX ix_cte_test ON control_test_exceptions (test_id, expires_at);
+CREATE INDEX ix_ctr_test ON control_test_runs (test_id, started_at DESC, seq DESC);
+CREATE INDEX ix_ctr_drift ON control_test_runs (tenant_id, started_at DESC) WHERE is_drift;
+CREATE UNIQUE INDEX uq_ctf_open ON control_test_findings (test_id) WHERE resolved_at IS NULL;
+CREATE INDEX ix_ctf_finding ON control_test_findings (finding_id);
+
+CREATE TRIGGER trg_control_tests_updated BEFORE UPDATE ON control_tests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: runs cascade from their test (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_control_test_runs_immutable BEFORE UPDATE ON control_test_runs
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['control_tests', 'control_test_controls', 'control_test_exceptions',
+      'control_test_runs', 'control_test_findings']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
+-- =====================================================================================
 -- VIEWS — the dashboard is SELECTs, not hand-written UNIONs in Python.
 -- NOTE: api/database.py reflects with views=False, so t('...') CANNOT see these. They are
 -- for raw-SQL reads (conn.execute(text(...))), exports and reporting — not Core queries.

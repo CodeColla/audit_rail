@@ -245,6 +245,13 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("vulnerability_findings", "finding_id"), ("vulnerability_risks", "risk_id"),
                        ("vulnerability_tasks", "task_id"), ("vulnerability_evidence", "kind"),
                        ("vulnerability_sla_marks", "notified_at"))],
+    # [1.4.0 #37 columns] one sentinel per new table.
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/37-control-tests.sql")
+      for tbl, col in (("control_tests", "count_error_as_drift"),
+                       ("control_test_controls", "control_id"),
+                       ("control_test_exceptions", "revoked_by_user_id"),
+                       ("control_test_runs", "suppressed_by_exception_id"),
+                       ("control_test_findings", "last_failing_run_id"))],
 ]
 
 
@@ -483,6 +490,10 @@ app.include_router(servers.router, prefix="/api")
 from api.routers import findings, vulnerabilities  # noqa: E402
 app.include_router(vulnerabilities.router, prefix="/api")
 app.include_router(findings.router, prefix="/api")
+
+# [1.4.0 #37 router] Compliance → Control tests: automated checks, drift, exceptions.
+from api.routers import control_tests  # noqa: E402
+app.include_router(control_tests.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the

@@ -23,6 +23,8 @@ const ROUTES: Record<string, (id: string) => string> = {
   vulnerability: (id) => (id ? `/vulnerabilities/view/${id}` : "/vulnerabilities"),
   vuln_scan: (id) => (id ? `/vulnerabilities/scans/${id}` : "/vulnerabilities"),
   finding: (id) => (id ? `/findings/view/${id}` : "/findings"),
+  // #37: drift and failing-test bells
+  control_test: (id) => (id ? `/control-tests/${id}` : "/control-tests"),
   // Tasks have no per-task route; the list is where an overdue run is completed.
   task: () => "/tasks",
   risk: (id) => `/risks/view/${id}`,

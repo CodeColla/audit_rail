@@ -85,6 +85,10 @@ MODULES: dict[str, tuple[str, ...]] = {
     # scan, and set the SLA policy. Active scanning needs written authorisation, so APPROVE is
     # an admin act (EDITOR_EXCLUDED).
     "vulnerabilities": CRUD + (APPROVE,),
+    # [1.4.0 #37] Automated control tests. The catalogue is code, so there is no ADD or DELETE.
+    # EDIT = settings, control links and "Run now"; APPROVE = grant or revoke an exception,
+    # which silences a failing control's alerts and findings: an admin act (EDITOR_EXCLUDED).
+    "control_tests": (VIEW, EDIT, APPROVE),
 }
 
 #: Human labels for the role editor.
@@ -101,6 +105,7 @@ MODULE_LABELS = {
     "connectors": "Integrations",                                   # [1.4.0 #36]
     "servers": "Server inventory & agents",                         # [1.4.0 #56]
     "vulnerabilities": "Vulnerabilities",                           # [1.4.0 #69]
+    "control_tests": "Control tests",                               # [1.4.0 #37]
 }
 
 
@@ -115,6 +120,7 @@ EDITOR_EXCLUDED = {
     ("risks", APPROVE),                                             # [#66]
     ("connectors", ADD), ("connectors", EDIT),                      # [1.4.0 #36]
     ("vulnerabilities", APPROVE),                                   # [1.4.0 #69]
+    ("control_tests", APPROVE),                                     # [1.4.0 #37]
 }
 
 

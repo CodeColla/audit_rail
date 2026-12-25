@@ -141,6 +141,7 @@ def dashboard(user: Principal = Depends(require("dashboard", "view")), conn=Depe
 
     return {
         "kpis": kpis,
+        "assurance": _assurance(conn, user, today),
         "readiness_by_bank": readiness,
         "queues": {
             "overdue_tasks": overdue_tasks,
@@ -154,3 +155,41 @@ def dashboard(user: Principal = Depends(require("dashboard", "view")), conn=Depe
             "training_due": training_due,
         },
     }
+
+
+def _assurance(conn, user: Principal, today: str) -> dict:
+    """[1.4.0, #37] The four security-assurance counts. Each is null unless the caller may view
+    its module, so the dashboard never shows a number for a register the caller cannot open."""
+    tid = user.tenant_id
+    perms = load_permissions(user)
+    out: dict = {"failing_control_tests": None, "drifted_control_tests_7d": None,
+                 "vulns_past_sla": None, "certificates_expiring_30d": None,
+                 "certificates_expired": None, "overdue_risk_treatments": None}
+    if ("control_tests", "view") in perms:
+        from api.control_tests import engine as ct_engine
+        c = ct_engine.counts(conn, tid)
+        out["failing_control_tests"] = c["failing"]
+        out["drifted_control_tests_7d"] = c["drifted_7d"]
+    if ("vulnerabilities", "view") in perms:
+        from api.domain.vulnerabilities import OPEN_STATUSES
+        v = t("vulnerabilities")
+        by = dict(conn.execute(select(v.c.severity, func.count()).where(
+            v.c.tenant_id == tid, v.c.status.in_(OPEN_STATUSES),
+            v.c.severity.in_(("CRITICAL", "HIGH")), v.c.sla_due_at.isnot(None),
+            func.substr(v.c.sla_due_at, 1, 10) < today).group_by(v.c.severity)).all())
+        out["vulns_past_sla"] = {"total": sum(by.values()), "critical": by.get("CRITICAL", 0),
+                                 "high": by.get("HIGH", 0)}
+    if ("certificates", "view") in perms:
+        cl = t("certificates_licenses")
+        day = func.substr(cl.c.expiry_date, 1, 10)
+        live = (cl.c.tenant_id == tid, cl.c.lifecycle_status == "ACTIVE", cl.c.expiry_date.isnot(None))
+        out["certificates_expiring_30d"] = conn.execute(select(func.count()).where(
+            *live, day >= today, day <= add_days(today, 30))).scalar()
+        out["certificates_expired"] = conn.execute(select(func.count()).where(
+            *live, day < today)).scalar()
+    if ("risks", "view") in perms:
+        rta = t("risk_treatment_actions")
+        out["overdue_risk_treatments"] = conn.execute(select(func.count()).where(
+            rta.c.tenant_id == tid, rta.c.status.in_(("PLANNED", "IN_PROGRESS")),
+            rta.c.due_at.isnot(None), func.substr(rta.c.due_at, 1, 10) < today)).scalar()
+    return out

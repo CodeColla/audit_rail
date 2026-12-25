@@ -10,10 +10,14 @@ _docker/
                audit-rail-ui.Dockerfile         node build -> nginx:alpine serving the SPA
                audit-rail-landing.Dockerfile    node build -> nginx:alpine serving the landing site
                audit-rail-vapt.Dockerfile       OPTIONAL bundled scanner (Nuclei, naabu, Trivy)
+               audit-rail-agent-builder.Dockerfile  OPTIONAL auditrail-agent package builder
   compose/     audit-rail-api.compose.yml       API service
                audit-rail-ui.compose.yml        UI service
                audit-rail-landing.compose.yml   Landing page service
                audit-rail-vapt.compose.yml      bundled scanner, compose profile `vapt` (off by default)
+               audit-rail-agent.compose.yml     bundled headless Fleet + agent gateway, profile `agent`
+                                                (off by default) — see AGENT.md
+               audit-rail-onprem.compose.yml    api + ui (+ agent) on ONE air-gapped host, via `include:`
                audit-rail-postgres.compose.yml  LOCAL DEV database only — not a deployment
   scripts/     service_ctl.sh                   build / up / down / logs / push, by numeric id
   ui/          nginx.conf                       the UI container's server block
@@ -22,8 +26,11 @@ _docker/
   landing/     nginx.conf                       the landing container's server block — no
                                                 entrypoint.sh, no runtime config
   vapt/        runner.py                        the scanner's job API — see VAPT.md
+  agent/       gateway + builder + TUF mirror   the agent profile's own pieces — see AGENT.md
   env/         api.env.example                  copy to api.env and fill in
                ui.env.example                   copy to ui.env
+               agent.env.example                the agent profile's secrets (service_ctl.sh up 5
+                                                generates agent.env from it)
   host.sql     GENERATED from db/schema.sql; apply once to your database
 ```
 
@@ -38,7 +45,8 @@ each one you bring up only what belongs there.
 | 2  | ui        | SPA served by nginx | 8080 |
 | 3  | postgres  | **Local dev database only** | 5434 |
 | 4  | landing   | Static marketing site served by nginx | 8081 |
-| 6  | vapt      | Optional bundled vulnerability scanner — [VAPT.md](VAPT.md) | internal only |
+| 5  | agent     | Optional bundled headless Fleet + osquery and the offline `auditrail-agent` gateway, compose profile `agent`, never part of `all` — [AGENT.md](AGENT.md) | 8443 (`AGENT_PORT`) |
+| 6  | vapt      | Optional bundled vulnerability scanner (Nuclei, naabu, Trivy), compose profile `vapt`, never part of `all` — [VAPT.md](VAPT.md) | internal only |
 
 ```bash
 ./_docker/scripts/service_ctl.sh build 0     # build both images, tag derived from git
@@ -76,10 +84,12 @@ createdb -E UTF8 audit_rail          # must be UTF8; the schema refuses otherwis
 psql -h <host> -U <user> -d audit_rail -f _docker/host.sql
 ```
 
-81 tables, 49 triggers, 66 RLS policies, **zero rows**. That is complete, not partial: this
-product has no global master data. The first signup seeds its own organisation — 3 roles with
-234 permissions, ~94 vocabulary values, 16 domains, 95 controls and 3 frameworks — because only
-4 of the 81 tables lack a `tenant_id`. A new organisation gets no assessment templates; those
+125 tables, 70 triggers, 120 RLS policies, **zero rows** (as of 1.4.0, #37). That is complete,
+not partial: this product has no global master data. The first signup seeds its own
+organisation — 3 roles with 187 permissions, ~110 vocabulary values, 16 domains, 95 controls and
+3 frameworks — because only 5 of the 125 tables lack a `tenant_id`. The automated control-test
+catalogue is code, not data: an organisation's 18 test rows appear the first time Control tests
+opens or the scheduler runs. A new organisation gets no assessment templates; those
 are imported at **Audits → Import**.
 
 **2. Build.**

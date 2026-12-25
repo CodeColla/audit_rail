@@ -25,14 +25,21 @@ router = APIRouter(prefix="/findings", tags=["findings"])
 
 STATUSES = ("open", "remediation", "closed", "accepted", "false_positive")
 DONE = ("closed", "accepted", "false_positive")
-SOURCES = ("audit", "vulnerability", "manual")
+SOURCES = ("audit", "vulnerability", "control_test", "manual")
+
+
+def _from_test(tenant_id: str):
+    """[#37] raised by a failing automated control test (control_test_findings)."""
+    f, ctf = t("findings"), t("control_test_findings")
+    return exists().where(ctf.c.finding_id == f.c.id, ctf.c.tenant_id == tenant_id)
 
 
 def _source_cols(tenant_id: str):
     f, fa, vf = t("findings"), t("finding_assessments"), t("vulnerability_findings")
     from_audit = exists().where(fa.c.finding_id == f.c.id, fa.c.tenant_id == tenant_id)
     from_vuln = exists().where(vf.c.finding_id == f.c.id, vf.c.tenant_id == tenant_id)
-    source = case((from_audit, "audit"), (from_vuln, "vulnerability"), else_="manual")
+    source = case((from_audit, "audit"), (from_vuln, "vulnerability"),
+                  (_from_test(tenant_id), "control_test"), else_="manual")
     return from_audit, from_vuln, source
 
 
@@ -61,7 +68,7 @@ def _overdue(row: dict, today: str) -> bool:
 
 @router.get("")
 def list_findings(status: str | None = Query(None, description="comma-separated; `active` = not done"),
-                  source: str | None = Query(None, pattern="^(audit|vulnerability|manual)$"),
+                  source: str | None = Query(None, pattern="^(audit|vulnerability|control_test|manual)$"),
                   control_id: str | None = Query(None),
                   owner: str | None = Query(None, description="a person id, or `none`"),
                   q: str | None = Query(None), overdue: bool = Query(False),
@@ -85,8 +92,10 @@ def list_findings(status: str | None = Query(None, description="comma-separated;
             stmt = stmt.where(from_audit)
         elif source == "vulnerability":
             stmt = stmt.where(~from_audit, from_vuln)
+        elif source == "control_test":
+            stmt = stmt.where(~from_audit, ~from_vuln, _from_test(user.tenant_id))
         elif source == "manual":
-            stmt = stmt.where(~from_audit, ~from_vuln)
+            stmt = stmt.where(~from_audit, ~from_vuln, ~_from_test(user.tenant_id))
         if control_id:
             stmt = stmt.where(f.c.control_id == control_id)
         if owner == "none":
@@ -130,6 +139,11 @@ def finding_detail(finding_id: str, user: Principal = Depends(require("audits", 
             select(v.c.id, v.c.title, v.c.severity, v.c.status, v.c.host, v.c.ip_address, v.c.port)
             .join(vf, and_(vf.c.vulnerability_id == v.c.id, vf.c.tenant_id == v.c.tenant_id))
             .where(vf.c.finding_id == finding_id, vf.c.tenant_id == tid)).mappings()]
+        ct, ctf = t("control_tests"), t("control_test_findings")
+        out["control_tests"] = [dict(r) for r in conn.execute(
+            select(ct.c.id, ct.c.name, ct.c.last_result, ctf.c.opened_at, ctf.c.resolved_at)
+            .join(ctf, and_(ctf.c.test_id == ct.c.id, ctf.c.tenant_id == ct.c.tenant_id))
+            .where(ctf.c.finding_id == finding_id, ctf.c.tenant_id == tid)).mappings()]
         if out.get("risk_id"):
             rk = t("risks")
             r = conn.execute(select(rk.c.id, rk.c.reference, rk.c.title).where(

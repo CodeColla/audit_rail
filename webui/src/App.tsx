@@ -23,6 +23,8 @@ import Certificates from "./pages/registers/Certificates";
 import Vulnerabilities from "./pages/security/Vulnerabilities";
 import ScanDetail from "./pages/security/ScanDetail";
 import Findings from "./pages/audits/Findings";
+import ControlTests from "./pages/controls/ControlTests";
+import ControlTestDetail from "./pages/controls/ControlTestDetail";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
 import Training from "./pages/people/Training";
@@ -155,6 +157,8 @@ export default function App() {
         <Route path="/vulnerabilities/view/:id" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><Vulnerabilities /></RequireCan>} />
         <Route path="/vulnerabilities/scans/:id" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><ScanDetail /></RequireCan>} />
         <Route path="/findings" element={<RequireCan module="audits" what="findings"><Findings /></RequireCan>} />
+        <Route path="/control-tests" element={<RequireCan module="control_tests" what="control tests"><ControlTests /></RequireCan>} />
+        <Route path="/control-tests/:id" element={<RequireCan module="control_tests" what="control tests"><ControlTestDetail /></RequireCan>} />
         <Route path="/findings/view/:id" element={<RequireCan module="audits" what="findings"><Findings /></RequireCan>} />
         {/* [1.4.0 #36 routes] */}
         <Route path="/admin/integrations" element={<RequireCan module="connectors" what="Integrations"><Integrations /></RequireCan>} />
