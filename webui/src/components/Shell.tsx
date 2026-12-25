@@ -3,12 +3,14 @@ import { Link, NavLink, useLocation } from "react-router-dom";
 import {
   LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
   CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe,
+  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe, Plug,
+  BadgeCheck, Server, ShieldAlert, ListChecks, FlaskConical,
 } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../lib/api";
 import { Avatar, OrgLogo } from "./Avatar";
 import { GlobalSearch } from "./GlobalSearch";
+import { NotificationBell } from "./NotificationBell";
 import { useAuth, useCan } from "../lib/auth";
 import { cn } from "../lib/ui";
 import { PoweredBy, Wordmark } from "./Brand";
@@ -27,14 +29,23 @@ const NAV: { section: string; items: {
     { to: "/controls", label: "Controls", icon: Diamond, module: "controls" },
     { to: "/documents", label: "Documents", icon: FileText, module: "documents" },
     { to: "/evidence", label: "Evidence", icon: FolderCheck, module: "evidence" },
+    { to: "/control-tests", label: "Control tests", icon: FlaskConical, module: "control_tests", badge: "New" },
+    // #69: every finding in the organisation — audit, vulnerability or manual — with its CAPA.
+    { to: "/findings", label: "Findings", icon: ListChecks, module: "audits", badge: "New" },
     { to: "/tasks", label: "Tasks", icon: CalendarClock, module: "tasks" },
   ]},
   { section: "Registers", items: [
     { to: "/risks", label: "Risks", icon: Flame, module: "risks" },
     { to: "/assets", label: "Assets", icon: Boxes, module: "assets" },
     { to: "/data", label: "Data inventory", icon: Database, module: "data" },
+    { to: "/certificates", label: "Certificates & licences", icon: BadgeCheck, module: "certificates", badge: "New" },
     { to: "/third-parties", label: "Third parties", icon: Truck, module: "third_parties" },
     { to: "/incidents", label: "Incidents", icon: Siren, module: "incidents" },
+  ]},
+  // [1.4.0 #56] Security: what AuditRail sees on your servers, through its own agent.
+  { section: "Security", items: [
+    { to: "/servers", label: "Servers", icon: Server, module: "servers", badge: "New" },
+    { to: "/vulnerabilities", label: "Vulnerabilities", icon: ShieldAlert, module: "vulnerabilities", badge: "New" },
   ]},
   { section: "Organisation", items: [
     { to: "/people", label: "People", icon: Users, module: "people" },
@@ -48,9 +59,11 @@ const NAV: { section: string; items: {
 const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training", "/access-reviews": "Access reviews",
   "/risks": "Risks", "/assets": "Assets", "/data": "Data inventory",
+  "/certificates": "Certificates & licences", "/servers": "Servers",
+  "/vulnerabilities": "Vulnerabilities", "/findings": "Findings", "/control-tests": "Control tests",
   "/third-parties": "Third parties", "/incidents": "Incidents",
   "/documents": "Documents", "/roles": "Roles", "/admin/api-tokens": "API tokens",
-  "/admin/trust": "Trust page",
+  "/admin/trust": "Trust page", "/admin/integrations": "Integrations",
   "/account/password": "Account",
   "/evidence": "Evidence", "/tasks": "Tasks", "/reports": "Reports", "/admin": "Admin",
 };
@@ -260,6 +273,14 @@ export function Shell({ children }: { children: ReactNode }) {
               <KeyRound size={16} strokeWidth={1.7} /> API tokens
             </NavLink>
           )}
+          {/* [1.4.0 #36] Admins connect; Editors and Viewers can look but not change. */}
+          {can("connectors", "view") && (
+            <NavLink to="/admin/integrations" className={({ isActive }) => cn(
+              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
+              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
+              <Plug size={16} strokeWidth={1.7} /> Integrations
+            </NavLink>
+          )}
           {/* #33: trust page settings and its access-request queue live under Admin. */}
           {can("trust_center", "view") && (
             <NavLink to="/admin/trust" className={({ isActive }) => cn(
@@ -298,6 +319,7 @@ export function Shell({ children }: { children: ReactNode }) {
           {/* P5-S6: this was a bare <input> with no value, no handler and no query — chrome
               that looked like a feature, and the first item in Sumit's Phase 5 feedback. */}
           <GlobalSearch />
+          <NotificationBell />
           <AccountMenu />
         </header>
         <div className="mx-auto w-full max-w-[1220px] px-6 pb-16 pt-6">{children}</div>

@@ -40,9 +40,19 @@ Pillow>=10.0
 # repo's own convention (GINTI), see api/core/logging.py.
 loguru>=0.7
 
+# [1.4.0 #36] Integrations: AES-256-GCM for connector credentials (and RS256 for GitHub App
+# JWTs through PyJWT), and httpx as the connectors' HTTP client. httpx used to be listed under
+# Dev/test for Starlette's TestClient; it is runtime now.
+cryptography>=42
+httpx>=0.28
+
+# [1.4.0 #69] Scanner report imports (.nessus, OpenVAS, Burp, Nmap XML) are uploaded by users,
+# so they are parsed with defusedxml, never the stdlib xml modules: it refuses DTDs, entity
+# expansion (billion laughs) and external entities (XXE).
+defusedxml>=0.7.1
+
 # Dev/test
 pytest>=8.0
-httpx>=0.28          # Starlette TestClient
 # pypdf is a hard dependency of xhtml2pdf, so it is always present wherever the renderer is.
 # Named here because the render tests READ published PDFs back — a static frame that overflows
 # is dropped in silence, and text extraction is the only thing that catches it.

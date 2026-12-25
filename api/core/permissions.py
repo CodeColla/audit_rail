@@ -53,9 +53,14 @@ MODULES: dict[str, tuple[str, ...]] = {
     "soa":           (VIEW, EDIT),
     "evidence":      CRUD,
     "documents":     CRUD + (APPROVE, PUBLISH),
-    "risks":         CRUD,
+    # #66: APPROVE = decide a submitted risk (approve, accept, return) and edit the risk
+    # methodology. Submitting for approval is EDIT.
+    "risks":         CRUD + (APPROVE,),
     "assets":        CRUD,
     "data":          CRUD,
+    # #68: TLS certificates, software licences and subscriptions. EDIT also covers renewing,
+    # linking assets/data items and the attachment.
+    "certificates":  CRUD,
     "third_parties": CRUD,
     "incidents":     CRUD,
     "obligations":   CRUD,                      # hidden in the UI, still permissioned
@@ -67,6 +72,23 @@ MODULES: dict[str, tuple[str, ...]] = {
     # #33: the public trust page. EDIT = settings and publishing (an admin act: it puts things
     # on the internet); APPROVE = working the access-request queue (grant, reject, revoke).
     "trust_center":  (VIEW, EDIT, APPROVE),
+    # [1.4.0 #36] Integrations. Connecting a tool stores its credentials, so ADD/EDIT/DELETE
+    # are admin acts (see EDITOR_EXCLUDED); everyone with VIEW sees status and sync history.
+    "connectors":    CRUD,
+    # [1.4.0 #56] Server inventory (every host-emitting connector) and auditrail-agent
+    # enrolment packages. ADD = build a package / issue an install link. Pairing the bundled
+    # Fleet itself is a `connectors` act.
+    "servers":       CRUD,
+    # [1.4.0 #69] Vulnerability management. ADD = import a scanner report; EDIT = triage
+    # (owner, status, retest evidence, links to controls/findings/risks/tasks); APPROVE = accept
+    # a risk, mark a false positive, manage the scan allow-list, start or schedule a bundled
+    # scan, and set the SLA policy. Active scanning needs written authorisation, so APPROVE is
+    # an admin act (EDITOR_EXCLUDED).
+    "vulnerabilities": CRUD + (APPROVE,),
+    # [1.4.0 #37] Automated control tests. The catalogue is code, so there is no ADD or DELETE.
+    # EDIT = settings, control links and "Run now"; APPROVE = grant or revoke an exception,
+    # which silences a failing control's alerts and findings: an admin act (EDITOR_EXCLUDED).
+    "control_tests": (VIEW, EDIT, APPROVE),
 }
 
 #: Human labels for the role editor.
@@ -76,9 +98,14 @@ MODULE_LABELS = {
     "answer_library": "Answer library",
     "controls": "Controls", "soa": "Statement of Applicability", "evidence": "Evidence", "documents": "Documents",
     "risks": "Risks", "assets": "Assets", "data": "Data inventory",
+    "certificates": "Certificates & licences",
     "third_parties": "Third parties", "incidents": "Incidents",
     "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
     "reports": "Reports", "trust_center": "Trust page",
+    "connectors": "Integrations",                                   # [1.4.0 #36]
+    "servers": "Server inventory & agents",                         # [1.4.0 #56]
+    "vulnerabilities": "Vulnerabilities",                           # [1.4.0 #69]
+    "control_tests": "Control tests",                               # [1.4.0 #37]
 }
 
 
@@ -87,7 +114,14 @@ ADMIN_MODULES = ("users", "roles", "org")
 
 #: Single permissions an Editor does not get even though the module is not an admin module.
 #: Changing or publishing the trust page is an admin act; an Editor still works its queue.
-EDITOR_EXCLUDED = {("trust_center", EDIT)}
+#: Approving a risk is a sign-off (#66): an Editor submits, an Admin decides.
+EDITOR_EXCLUDED = {
+    ("trust_center", EDIT),
+    ("risks", APPROVE),                                             # [#66]
+    ("connectors", ADD), ("connectors", EDIT),                      # [1.4.0 #36]
+    ("vulnerabilities", APPROVE),                                   # [1.4.0 #69]
+    ("control_tests", APPROVE),                                     # [1.4.0 #37]
+}
 
 
 def all_permissions() -> set[tuple[str, str]]:

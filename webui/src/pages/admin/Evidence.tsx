@@ -1,7 +1,7 @@
 import { FormEvent, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from "@tanstack/react-query";
-import { Plus, Trash2 } from "lucide-react";
+import { Lock, Plus, Trash2 } from "lucide-react";
 import { api, errText, get } from "../../lib/api";
 import { inputCls, Loading, Modal, PageHead, Pill } from "../../lib/ui";
 import { useCan } from "../../lib/auth";
@@ -15,7 +15,16 @@ type Ev = {
   id: string; title: string; evidence_type: string; issued_at: string | null; valid_until: string | null;
   status: string; linked_controls: number; linked_audits: number; medium: string;
   original_name: string | null; size_bytes: number | null; mime_type: string | null;
+  // [1.4.0 #36] null = uploaded by a person. Collected rows are locked: the API refuses edit/delete.
+  source: { type: "CONNECTOR" | "REPORT_IMPORT" | "BUNDLED_VAPT"; label: string | null; connector_type: string | null } | null;
+  locked: boolean;
 };
+
+type SourceFilter = "" | "manual" | "connector" | "import";
+
+const sourceLabel = (e: Ev) =>
+  !e.source ? "Manual" : e.source.type === "REPORT_IMPORT" ? "Report import"
+    : e.source.type === "BUNDLED_VAPT" ? "Vulnerability scan" : (e.source.label ?? "Integration");
 
 
 
@@ -220,11 +229,12 @@ export default function Evidence() {
   const qc = useQueryClient();
   const [modal, setModal] = useState(false);
   const [q, setQ] = useState("");
+  const [source, setSource] = useState<SourceFilter>("");
   const { data, isLoading } = useQuery({
     // The `q` is part of the key: six components share this cache, and one of them writing
     // a FILTERED result under a bare ["evidence"] would silently truncate the other five.
-    queryKey: ["evidence", q],
-    queryFn: () => get<Ev[]>(`/evidence?${new URLSearchParams(q ? { q } : {})}`),
+    queryKey: ["evidence", q, source],
+    queryFn: () => get<Ev[]>(`/evidence?${new URLSearchParams({ ...(q ? { q } : {}), ...(source ? { source } : {}) })}`),
     placeholderData: keepPreviousData,
   });
   const del = useMutation({
@@ -276,13 +286,20 @@ export default function Evidence() {
       render: (e) => <span className="tnum">{e.linked_audits} audits</span>,
     },
     {
+      key: "source", label: "Source", sortValue: (e) => sourceLabel(e),
+      render: (e) => e.source
+        ? <span className="inline-flex items-center gap-1 text-label text-txt2" title="Collected automatically — read-only">
+            <Lock size={12} /> {sourceLabel(e)}</span>
+        : <span className="text-label text-txt3">Manual</span>,
+    },
+    {
       key: "status", label: "Status", sortValue: (e) => e.status,
       render: (e) => <Pill tone={e.status}>{e.status}</Pill>,
     },
     {
       // No sortValue — an actions column, not data.
       key: "actions", label: "",
-      render: (e) => canDelete && (
+      render: (e) => canDelete && !e.locked && (
         <button onClick={() => { if (confirm(
             `Delete "${e.title}"?\n\nThe stored file goes with it, and it is detached from ` +
             `every control, risk, incident and audit answer that cites it. This cannot be undone.`))
@@ -301,14 +318,23 @@ export default function Evidence() {
           ? <button onClick={() => setModal(true)} className="btn btn-primary"><Plus size={15} strokeWidth={2.4} /> Upload evidence</button>
           : undefined} />
       {delErr && <div className="mb-3 rounded-md bg-bad-bg px-3 py-2 text-label text-bad">{delErr}</div>}
+      <div className="mb-3 flex justify-end">
+        <select value={source} onChange={(e) => setSource(e.target.value as SourceFilter)} aria-label="Source"
+          className="rounded-md border border-bd bg-paper px-3 py-2 text-sm">
+          <option value="">All sources</option>
+          <option value="manual">Uploaded manually</option>
+          <option value="connector">Collected by integrations</option>
+          <option value="import">Report imports</option>
+        </select>
+      </div>
       <DataTable
         rows={rows} getId={(e) => e.id} columns={columns}
         onSearch={setQ} searchPlaceholder="Search titles and notes…"
-        canDelete={canDelete} onDeleteOne={(id) => api.delete(`/evidence/${id}`).then(() => {
+        canDelete={canDelete} getRowLabel={(e) => e.title} onDeleteOne={(id) => api.delete(`/evidence/${id}`).then(() => {
           qc.invalidateQueries({ queryKey: ["evidence"] });
         })}
-        emptyMessage="No evidence yet — upload your first artifact."
-        noMatchMessage={`Nothing in the vault matches "${q}".`}
+        emptyMessage={source ? "No evidence from that source." : "No evidence yet — upload your first artifact."}
+        noMatchMessage={q ? `Nothing in the vault matches "${q}".` : "No evidence from that source."}
       />
       <UploadModal open={modal} onClose={() => setModal(false)} />
     </>

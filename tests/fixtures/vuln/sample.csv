@@ -1,0 +1,4 @@
+﻿Title,Severity,Host,IP Address,Port,Protocol,CVE,CVSS Score,Solution,Plugin ID
+Outdated jQuery,Medium,shop.acme.test,,443,tcp,CVE-2020-11022;CVE-2020-11023,6.1,Upgrade jQuery,JQ-1
+Default SNMP community,high,,10.50.0.1,161,udp,,,Change community string,SNMP-1
+Banner disclosure,informational,shop.acme.test,,443,tcp,,,,BAN-1

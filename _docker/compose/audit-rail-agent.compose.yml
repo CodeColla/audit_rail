@@ -1,0 +1,182 @@
+# Audit Rail — the bundled, headless Fleet + osquery stack for the auditrail-agent (#56).
+#
+#   ./_docker/scripts/service_ctl.sh up 5          # generates _docker/env/agent.env secrets first
+#   # or directly:
+#   docker compose -f _docker/compose/audit-rail-agent.compose.yml \
+#     --env-file _docker/env/agent.env --profile agent up -d
+#
+# OFF BY DEFAULT: every service carries `profiles: ["agent"]`, so nothing here starts unless the
+# profile is asked for, and the API behaves exactly as before.
+#
+# Customers never see Fleet. It runs headless on internal networks and publishes NO port; its
+# UI and admin API are reachable only by the AuditRail API container (FLEET_INTERNAL_URL). The
+# one published port belongs to audit-rail-agent-gateway, an AuditRail-owned nginx that forwards
+# only the osquery/orbit agent paths and answers 403 to everything else
+# (_docker/agent/gateway.nginx.conf).
+#
+# Offline: Fleet's vulnerability feed download is disabled (load the feed bundle into the
+# fleet_vulndb volume, _docker/AGENT.md), analytics are turned off at pairing, and the builder
+# carries its own copy of orbit/osqueryd. Nothing here needs the internet once the images exist.
+#
+# Back up these volumes with the database: fleet_mysql (hosts and their history), agent_pki (the
+# CA every agent trusts — losing it means reinstalling every agent), fleet_vulndb (the feed).
+#
+# Single organisation: free Fleet has no teams, so one bundled Fleet serves ONE AuditRail
+# organisation (AGENT_BOUND_TENANT_ID in api.env; defaults to the only one).
+services:
+  audit-rail-fleet-mysql:
+    profiles: ["agent"]
+    image: mysql:8.0.40
+    container_name: audit-rail-fleet-mysql
+    restart: unless-stopped
+    command: ["--innodb-buffer-pool-size=256M", "--skip-name-resolve"]
+    environment:
+      MYSQL_DATABASE: fleet
+      MYSQL_USER: fleet
+      MYSQL_PASSWORD: ${FLEET_MYSQL_PASSWORD:-}
+      MYSQL_ROOT_PASSWORD: ${FLEET_MYSQL_ROOT_PASSWORD:-}
+    volumes:
+      - fleet_mysql:/var/lib/mysql
+    networks:
+      - agent-internal
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -ufleet -p\"$$MYSQL_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    logging: &logging
+      driver: "json-file"
+      options:
+        max-size: "10m"
+
+  audit-rail-fleet-redis:
+    profiles: ["agent"]
+    image: redis:7.4-alpine
+    container_name: audit-rail-fleet-redis
+    restart: unless-stopped
+    # Fleet keeps only caches and live-query state here; nothing to persist.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      - agent-internal
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+    logging: *logging
+
+  # A new named volume is root-owned, and Fleet runs as uid 100. One-shot, then exits.
+  audit-rail-fleet-init:
+    profiles: ["agent"]
+    image: ${FLEET_IMAGE:-fleetdm/fleet:v4.75.0}
+    container_name: audit-rail-fleet-init
+    user: "0:0"
+    entrypoint: ["sh", "-c", "chown -R fleet:fleet /vulndb"]
+    restart: "no"
+    volumes:
+      - fleet_vulndb:/vulndb
+    network_mode: none
+    logging: *logging
+
+  audit-rail-fleet:
+    profiles: ["agent"]
+    image: ${FLEET_IMAGE:-fleetdm/fleet:v4.75.0}
+    container_name: audit-rail-fleet
+    restart: unless-stopped
+    command: ["sh", "-c", "fleet prepare db --no-prompt && exec fleet serve"]
+    environment:
+      FLEET_MYSQL_ADDRESS: audit-rail-fleet-mysql:3306
+      FLEET_MYSQL_DATABASE: fleet
+      FLEET_MYSQL_USERNAME: fleet
+      FLEET_MYSQL_PASSWORD: ${FLEET_MYSQL_PASSWORD:-}
+      FLEET_REDIS_ADDRESS: audit-rail-fleet-redis:6379
+      FLEET_SERVER_ADDRESS: 0.0.0.0:8080
+      # TLS is the gateway's job; Fleet itself is only on internal networks.
+      FLEET_SERVER_TLS: "false"
+      FLEET_SERVER_PRIVATE_KEY: ${FLEET_SERVER_PRIVATE_KEY:-}
+      FLEET_LOGGING_JSON: "true"
+      FLEET_VULNERABILITIES_DATABASES_PATH: /vulndb
+      FLEET_VULNERABILITIES_DISABLE_DATA_SYNC: "true"
+      # AuditRail reads results through Fleet's API, so the raw osquery logs only need to be
+      # bounded: stdout lands in the json-file driver below, capped at 10 MB.
+      FLEET_OSQUERY_RESULT_LOG_PLUGIN: stdout
+      FLEET_OSQUERY_STATUS_LOG_PLUGIN: stdout
+    volumes:
+      - fleet_vulndb:/vulndb
+    # NO ports: — Fleet's listener (UI + API) is reachable only on these two networks.
+    networks:
+      - audit-rail
+      - agent-internal
+    depends_on:
+      audit-rail-fleet-init:
+        condition: service_completed_successfully
+      audit-rail-fleet-mysql:
+        condition: service_healthy
+      audit-rail-fleet-redis:
+        condition: service_healthy
+    logging: *logging
+
+  audit-rail-agent-builder:
+    profiles: ["agent"]
+    build:
+      context: ../..
+      dockerfile: _docker/dockerfile/audit-rail-agent-builder.Dockerfile
+    image: audit-rail-agent-builder
+    container_name: audit-rail-agent-builder
+    restart: unless-stopped
+    environment:
+      BUILDER_BUILD_TIMEOUT_SECONDS: ${AGENT_BUILD_TIMEOUT_SECONDS:-900}
+      AGENT_CA_DAYS: ${AGENT_CA_DAYS:-3650}
+      AGENT_CERT_DAYS: ${AGENT_CERT_DAYS:-825}
+    volumes:
+      - agent_pki:/pki
+      - agent_gateway_tls:/gateway-tls
+      - agent_builds:/builds
+      - agent_tuf:/tuf
+    # NO ports: — the API reaches it as http://audit-rail-agent-builder:8090.
+    networks:
+      - audit-rail
+    logging: *logging
+
+  audit-rail-agent-gateway:
+    profiles: ["agent"]
+    image: nginx:1.27-alpine
+    container_name: audit-rail-agent-gateway
+    restart: unless-stopped
+    command: ["/bin/sh", "/etc/nginx/gateway-entrypoint.sh"]
+    # THE ONLY PUBLISHED PORT in this profile. Agents on your servers connect here.
+    ports:
+      - "${AGENT_PORT:-8443}:8443"
+    volumes:
+      - ../agent/gateway.nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../agent/gateway-entrypoint.sh:/etc/nginx/gateway-entrypoint.sh:ro
+      # Only the gateway's own certificate — never the CA key.
+      - agent_gateway_tls:/pki:ro
+    networks:
+      - audit-rail
+    depends_on:
+      audit-rail-agent-builder:
+        condition: service_healthy
+      audit-rail-fleet:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /tmp/nginx.pid && kill -0 \"$$(cat /tmp/nginx.pid)\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging: *logging
+
+volumes:
+  fleet_mysql:
+  fleet_vulndb:
+  agent_pki:
+  agent_gateway_tls:
+  agent_builds:
+  agent_tuf:
+
+networks:
+  audit-rail:
+    external: true
+  agent-internal:
+    internal: true

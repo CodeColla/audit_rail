@@ -81,17 +81,63 @@ def _with_file(stmt, ev, files):
     collides with `evidence` on id, tenant_id and created_at, so selecting it wholesale
     would overwrite the evidence row's own id.
     """
+    # #36: provenance of collected evidence rides along from the evidence_sources side table
+    # (never an evidence column: v_evidence_freshness is a star view checked at boot).
+    es = t("evidence_sources")
     return (stmt.add_columns(files.c.original_name.label("original_name"),
                              files.c.mime_type.label("mime_type"),
-                             files.c.size_bytes.label("size_bytes"))
+                             files.c.size_bytes.label("size_bytes"),
+                             es.c.source_type.label("source_type"),
+                             es.c.source_label.label("source_label"),
+                             es.c.connector_id.label("source_connector_id"),
+                             es.c.connector_type.label("source_connector_type"),
+                             es.c.evidence_key.label("source_evidence_key"),
+                             es.c.source_ref.label("source_ref"),
+                             es.c.first_collected_at.label("first_collected_at"),
+                             es.c.last_collected_at.label("last_collected_at"))
             .select_from(ev.outerjoin(files, (ev.c.file_id == files.c.id)
-                                      & (ev.c.tenant_id == files.c.tenant_id))))
+                                      & (ev.c.tenant_id == files.c.tenant_id))
+                         .outerjoin(es, (es.c.evidence_id == ev.c.id)
+                                    & (es.c.tenant_id == ev.c.tenant_id))))
+
+
+#: `?source=` on the list → evidence_sources.source_type (NULL = uploaded by a person).
+#: #69: a bundled scan's report is "import"-like evidence too — a file AuditRail was handed.
+_SOURCES = {"manual": None, "connector": ("CONNECTOR",), "import": ("REPORT_IMPORT", "BUNDLED_VAPT")}
+
+
+def _refuse_if_collected(conn, tenant_id: str, evidence_id: str) -> None:
+    """#36: collected evidence is source-tagged and immutable. Its bytes and dates are the
+    integration's record of what it saw; editing them would make the snapshot history lie.
+    Linking it to controls and audits stays open, because mapping is the GRC work."""
+    es = t("evidence_sources")
+    label = conn.execute(select(es.c.source_label, es.c.source_type).where(
+        es.c.evidence_id == evidence_id, es.c.tenant_id == tenant_id)).first()
+    if label is not None:
+        if label[1] == "CONNECTOR":
+            raise HTTPException(409, f"collected by integration {label[0]} — change it from Integrations")
+        what = "the bundled scanner" if label[1] == "BUNDLED_VAPT" else f"report import {label[0]}"
+        raise HTTPException(409, f"collected by {what} — it is the scan's record; manage it "
+                                 "from Vulnerabilities")
+
+
+def _source(row) -> dict | None:
+    if not row.get("source_type"):
+        return None
+    return {"type": row["source_type"], "label": row["source_label"],
+            "connector_id": row["source_connector_id"],
+            "connector_type": row["source_connector_type"],
+            "evidence_key": row["source_evidence_key"], "source_ref": row["source_ref"],
+            "first_collected_at": row["first_collected_at"],
+            "last_collected_at": row["last_collected_at"]}
 
 
 @router.get("")
 def list_evidence(
     expiring: bool = Query(False, description="only items expired or expiring soon"),
     q: str | None = Query(None, description="search title and notes"),
+    source: str | None = Query(None, pattern="^(manual|connector|import)$",
+                               description="manual uploads, integrations, or report imports"),
     user: Principal = Depends(require("evidence", "view")),
     conn=Depends(get_conn),
 ):
@@ -113,6 +159,11 @@ def list_evidence(
         # which would silently drop every row that has no notes from the OR.
         stmt = stmt.where(func.lower(ev.c.title).like(like)
                           | func.lower(func.coalesce(ev.c.notes, "")).like(like))
+    if source:
+        es = t("evidence_sources")
+        wanted = _SOURCES[source]
+        stmt = stmt.where(es.c.source_type.is_(None) if wanted is None
+                          else es.c.source_type.in_(wanted))
     rows = conn.execute(
         stmt.order_by(ev.c.valid_until.is_(None), ev.c.valid_until)
     ).mappings()
@@ -123,7 +174,8 @@ def list_evidence(
             continue
         out.append({**dict(r), "status": status,
                     "linked_controls": counts.get(r["id"], 0),
-                    "linked_audits": audit_counts.get(r["id"], 0)})
+                    "linked_audits": audit_counts.get(r["id"], 0),
+                    "source": _source(r), "locked": bool(r["source_type"])})
     return out
 
 
@@ -157,6 +209,7 @@ def evidence_detail(
         .order_by(a.c.title, q.c.number)
     ).mappings().all()
     return {**dict(row), "status": evidence_status(row["valid_until"], today_iso()),
+            "source": _source(row), "locked": bool(row["source_type"]),
             "linked_controls": [dict(c) for c in linked],
             "linked_audit_points": [dict(p) for p in linked_audit_points]}
 
@@ -185,6 +238,8 @@ def update_evidence(evidence_id: str, body: EvidencePatchIn,
     a typo in a title meant deleting the file and uploading it again."""
     vals = _norm(body.model_dump(exclude_unset=True))
     if not vals:
+        with engine.connect() as conn:
+            _refuse_if_collected(conn, user.tenant_id, evidence_id)
         return {"ok": True}
     _reject_null_required(vals, ("title", "evidence_type"))
     ev = t("evidence")
@@ -192,6 +247,7 @@ def update_evidence(evidence_id: str, body: EvidencePatchIn,
         if conn.execute(select(ev.c.id).where(
                 ev.c.id == evidence_id, ev.c.tenant_id == user.tenant_id)).first() is None:
             raise HTTPException(404, "evidence not found")
+        _refuse_if_collected(conn, user.tenant_id, evidence_id)
         conn.execute(update(ev).where(
             ev.c.id == evidence_id, ev.c.tenant_id == user.tenant_id).values(**vals))
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
@@ -371,6 +427,7 @@ def delete_evidence(
         ).mappings().first()
         if row is None:
             raise HTTPException(404, "evidence not found")
+        _refuse_if_collected(conn, user.tenant_id, evidence_id)
         key = conn.execute(
             select(files.c.storage_key).where(files.c.id == row["file_id"])
         ).scalar() if row["file_id"] else None

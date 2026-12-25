@@ -305,8 +305,9 @@ CREATE TABLE files (
     mime_type             text,
     size_bytes            integer,
     sha256                text,
+    -- AGENT_PACKAGE (#56): auditrail-agent installers, the only rows the public agent route serves.
     purpose               text NOT NULL DEFAULT 'GENERIC'
-                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE')),
+                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE', 'AGENT_PACKAGE')),
     uploaded_by_member_id text REFERENCES tenant_members(id),
     created_at            iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id)
@@ -2324,6 +2325,1080 @@ CREATE INDEX ix_assets_datatypes ON assets USING gin (data_types_stored);
 CREATE INDEX ix_tp_certs         ON third_parties USING gin (certifications);
 CREATE INDEX ix_tp_countries     ON third_parties USING gin (countries);
 CREATE INDEX ix_are_roles        ON access_review_entries USING gin (roles);
+
+
+-- ══ 1.4.0 #68 — certificates, licences and subscriptions ═════════════════════════════
+-- Mirrors db/migrations/68-certificates-licenses.sql; change both together. Sits before the
+-- VIEWS and the final RLS loop so a fresh build gets tenant_isolation on all four tables.
+-- The expiry badge (valid / expiring_30 / … / renewed) is computed by the API, never stored.
+-- `reference` is a serial, licence ID or contract number. Never a licence KEY or private key:
+-- this table is readable by anyone with certificates.view.
+CREATE TABLE certificates_licenses (
+    id                      text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id               text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name                    text NOT NULL,
+    kind                    text NOT NULL
+                            CHECK (kind IN ('TLS_CERTIFICATE', 'SOFTWARE_LICENSE', 'SUBSCRIPTION', 'OTHER')),
+    issuer_vendor           text,
+    vendor_third_party_id   text,
+    version                 text,
+    reference               text,
+    common_name             text,
+    subject_alt_names       text[] NOT NULL DEFAULT '{}',
+    seats                   integer CHECK (seats IS NULL OR seats >= 0),
+    start_date              iso_ts,
+    expiry_date             iso_ts,                 -- NULL = perpetual
+    renewal_owner_person_id text,
+    lifecycle_status        text NOT NULL DEFAULT 'ACTIVE'
+                            CHECK (lifecycle_status IN ('ACTIVE', 'RENEWED', 'RETIRED')),
+    renewed_by_id           text,
+    auto_renew              boolean NOT NULL DEFAULT false,
+    cost_amount             numeric(12,2),
+    cost_currency           text,
+    notes                   text,
+    file_id                 text,
+    created_by_user_id      text REFERENCES users(id) ON DELETE SET NULL,
+    created_at              iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at              iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT certs_renewed_has_successor CHECK (lifecycle_status <> 'RENEWED' OR renewed_by_id IS NOT NULL),
+    CONSTRAINT certs_dates_ordered CHECK (start_date IS NULL OR expiry_date IS NULL OR start_date <= expiry_date),
+    CONSTRAINT certs_not_own_successor CHECK (renewed_by_id IS DISTINCT FROM id),
+    CONSTRAINT certs_vendor_fk FOREIGN KEY (vendor_third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE SET NULL (vendor_third_party_id),
+    CONSTRAINT certs_owner_fk FOREIGN KEY (renewal_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    -- Deleting a successor would leave its predecessor RENEWED with no successor, which the
+    -- CHECK above refuses; the API reverts the predecessor to ACTIVE first.
+    CONSTRAINT certs_renewed_by_fk FOREIGN KEY (renewed_by_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE SET NULL (renewed_by_id),
+    CONSTRAINT certs_file_fk FOREIGN KEY (file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX ix_certs_expiry ON certificates_licenses (tenant_id, expiry_date)
+    WHERE lifecycle_status = 'ACTIVE' AND expiry_date IS NOT NULL;
+CREATE INDEX ix_certs_tenant ON certificates_licenses (tenant_id, kind);
+CREATE TRIGGER trg_certificates_licenses_updated BEFORE UPDATE ON certificates_licenses
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- The applications, systems and services a certificate or licence supports.
+CREATE TABLE certificate_assets (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    asset_id       text NOT NULL,
+    created_at     iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, asset_id),
+    CONSTRAINT cert_assets_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT cert_assets_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_cert_assets_asset ON certificate_assets (asset_id);
+CREATE TRIGGER trg_certificate_assets_tenant BEFORE INSERT ON certificate_assets
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+
+CREATE TABLE certificate_data_items (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    data_item_id   text NOT NULL,
+    created_at     iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, data_item_id),
+    CONSTRAINT cert_data_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT cert_data_item_fk FOREIGN KEY (data_item_id, tenant_id)
+        REFERENCES data_items (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_cert_data_items_item ON certificate_data_items (data_item_id);
+CREATE TRIGGER trg_certificate_data_items_tenant BEFORE INSERT ON certificate_data_items
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+
+-- Each (certificate, expiry date, threshold) alerts once, the same idea as webhook_expiry_marks.
+-- Keyed by expiry_date so a corrected or extended expiry starts a fresh 90/60/30/0 cycle.
+CREATE TABLE certificate_expiry_marks (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    expiry_date    iso_ts NOT NULL,
+    threshold_days smallint NOT NULL CHECK (threshold_days IN (90, 60, 30, 0)),
+    notified_at    iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, expiry_date, threshold_days),
+    CONSTRAINT cert_marks_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE
+);
+CREATE TRIGGER trg_certificate_expiry_marks_tenant BEFORE INSERT ON certificate_expiry_marks
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 68 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON certificates_licenses, certificate_assets,
+              certificate_data_items, certificate_expiry_marks TO app_rw;
+    END IF;
+END $$;
+
+
+-- =====================================================================================
+-- ══ 1.4.0 #66 ══ RISK ASSESSMENT — methodology, treatment actions, reviews, approval
+-- Mirrored by db/migrations/66-risk-assessment.sql. If you change one, change the other.
+-- =====================================================================================
+
+-- Approval workflow on the risk itself. Every pre-1.4.0 risk starts as DRAFT: none was ever
+-- approved in the tool, and backfilling APPROVED would claim a sign-off that never happened.
+-- review_reminded_for is the job's dedupe marker (api/jobs/risk_reviews.py): the review date a
+-- due-soon reminder went out for, or the day an overdue one did.
+ALTER TABLE risks
+    ADD COLUMN approval_status text NOT NULL DEFAULT 'DRAFT'
+        CONSTRAINT risks_approval_status_check
+        CHECK (approval_status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'ACCEPTED')),
+    ADD COLUMN submitted_at            iso_ts,
+    ADD COLUMN submitted_by_user_id    text REFERENCES users(id),
+    ADD COLUMN approved_at             iso_ts,
+    ADD COLUMN approved_by_user_id     text REFERENCES users(id),
+    ADD COLUMN approval_comment        text,
+    ADD COLUMN review_frequency_months smallint
+        CONSTRAINT risks_review_frequency_months_check CHECK (review_frequency_months > 0),
+    ADD COLUMN last_reviewed_at        iso_ts,
+    ADD COLUMN review_reminded_for     iso_ts,
+    ADD CONSTRAINT risks_approved_needs_who CHECK (approval_status NOT IN ('APPROVED', 'ACCEPTED')
+        OR (approved_at IS NOT NULL AND approved_by_user_id IS NOT NULL));
+
+-- One row per organisation; no row means the code defaults in api/domain/risk_methodology.py.
+-- matrix_size is pinned to 5 for 1.4.0 and kept as a column so a later 3x3 is a CHECK change.
+CREATE TABLE risk_methodologies (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE RESTRICT,
+    matrix_size        smallint NOT NULL DEFAULT 5 CHECK (matrix_size = 5),
+    appetite_max_score smallint NOT NULL DEFAULT 8 CHECK (appetite_max_score BETWEEN 1 AND 25),
+    updated_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+
+CREATE TABLE risk_scale_levels (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    axis       text NOT NULL CHECK (axis IN ('LIKELIHOOD', 'IMPACT')),
+    level      smallint NOT NULL CHECK (level BETWEEN 1 AND 5),
+    label      text NOT NULL,
+    definition text,
+    PRIMARY KEY (tenant_id, axis, level)
+);
+
+-- Coverage of 1..25 with no gap or overlap is checked by the API (a set-wide rule a row
+-- CHECK cannot express); the row CHECKs keep each band sane on its own.
+CREATE TABLE risk_bands (
+    tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    band      text NOT NULL CHECK (band IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    min_score smallint NOT NULL,
+    max_score smallint NOT NULL,
+    colour    text NOT NULL CHECK (colour ~ '^#[0-9a-fA-F]{6}$'),
+    PRIMARY KEY (tenant_id, band),
+    CHECK (1 <= min_score AND min_score <= max_score AND max_score <= 25)
+);
+
+CREATE TABLE risk_treatment_actions (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id             text NOT NULL,
+    title               text NOT NULL,
+    description         text,
+    owner_person_id     text,
+    due_at              iso_ts,
+    status              text NOT NULL DEFAULT 'PLANNED'
+                            CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'DONE', 'CANCELLED')),
+    completed_at        iso_ts,
+    completion_note     text,
+    evidence_id         text,
+    task_id             text,
+    overdue_notified_at iso_ts,
+    created_by_user_id  text REFERENCES users(id),
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT rta_done_has_completed_at CHECK (status <> 'DONE' OR completed_at IS NOT NULL),
+    FOREIGN KEY (risk_id, tenant_id)         REFERENCES risks    (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people   (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (evidence_id, tenant_id)     REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id),
+    FOREIGN KEY (task_id, tenant_id)         REFERENCES tasks    (id, tenant_id) ON DELETE SET NULL (task_id)
+);
+
+-- Append-only reassessment snapshots: the scores, treatment and actions AS AT each review.
+-- before_scores holds the scores the review replaced, so a timeline shows before -> after.
+-- Person and user references are RESTRICT, never SET NULL: SET NULL is an UPDATE, which the
+-- immutability trigger refuses, so it would make the person undeletable with an opaque error.
+CREATE TABLE risk_reviews (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id             text NOT NULL,
+    reviewed_at         iso_ts NOT NULL,
+    reviewer_person_id  text,
+    reviewer_user_id    text REFERENCES users(id),
+    inherent_likelihood smallint,
+    inherent_impact     smallint,
+    inherent_score      smallint,
+    inherent_band       text,
+    residual_likelihood smallint,
+    residual_impact     smallint,
+    residual_score      smallint,
+    residual_band       text,
+    treatment           text,
+    status              text,
+    approval_status     text,
+    outcome             text NOT NULL DEFAULT 'NO_CHANGE'
+                            CHECK (outcome IN ('NO_CHANGE', 'RESCORED', 'CLOSED', 'ESCALATED')),
+    notes               text,
+    next_review_at      iso_ts,
+    before_scores       jsonb NOT NULL DEFAULT '{}',
+    actions_snapshot    jsonb NOT NULL DEFAULT '[]',
+    seq                 bigserial NOT NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (risk_id, tenant_id)            REFERENCES risks  (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (reviewer_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- Append-only approval trail. seq orders events inside one second.
+CREATE TABLE risk_approval_events (
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id     text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id       text NOT NULL,
+    action        text NOT NULL CHECK (action IN ('SUBMITTED', 'APPROVED', 'ACCEPTED', 'RETURNED', 'RESET')),
+    from_status   text,
+    to_status     text,
+    actor_user_id text NOT NULL REFERENCES users(id),
+    comment       text,
+    created_at    iso_ts NOT NULL DEFAULT now_iso(),
+    seq           bigserial NOT NULL,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (risk_id, tenant_id) REFERENCES risks (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_rta_open ON risk_treatment_actions (tenant_id, due_at)
+    WHERE status IN ('PLANNED', 'IN_PROGRESS');
+CREATE INDEX ix_rta_risk ON risk_treatment_actions (risk_id);
+CREATE INDEX ix_risk_reviews_risk ON risk_reviews (risk_id, reviewed_at DESC, seq DESC);
+CREATE INDEX ix_risk_approval_events_risk ON risk_approval_events (risk_id, seq);
+CREATE INDEX ix_risks_approval ON risks (tenant_id, approval_status);
+
+CREATE TRIGGER trg_risk_methodologies_updated BEFORE UPDATE ON risk_methodologies
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_risk_treatment_actions_updated BEFORE UPDATE ON risk_treatment_actions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: both cascade from risks (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_risk_reviews_immutable BEFORE UPDATE ON risk_reviews
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+CREATE TRIGGER trg_risk_approval_events_immutable BEFORE UPDATE ON risk_approval_events
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+-- ══ 1.4.0 #67 ══ Annual cybersecurity calendar (inside Tasks) ═════════════════════════════
+-- Mirrors db/migrations/67-cyber-calendar.sql; change both together. RLS comes from the loop at
+-- the end of this file. An activity is the plan ("quarterly VAPT"); its occurrences are the
+-- dated instances, materialised per year by api/domain/compliance_calendar.ensure_year() so
+-- each one carries its own status, notes and evidence. Overdue is derived, never stored (the
+-- v_work_queue rule): due_date < today AND status IN ('PLANNED', 'IN_PROGRESS').
+-- Recurrence reuses the tasks vocabulary (half-yearly = MONTHLY x 6); NULL frequency = one-off.
+CREATE TABLE calendar_activities (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    title              text NOT NULL,
+    description        text,
+    activity_type      text NOT NULL,             -- lookup_values kind 'calendar_activity_type'
+    department         text,                      -- lookup_values kind 'department'
+    owner_person_id    text,
+    start_date         iso_ts NOT NULL,
+    end_date           iso_ts,
+    frequency          text CHECK (frequency IN ('DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY')),
+    interval_count     integer CHECK (interval_count IS NULL OR interval_count > 0),
+    task_id            text,
+    control_id         text,
+    status             text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'ARCHIVED')),
+    created_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ca_recurrence_shape CHECK ((frequency IS NULL) = (interval_count IS NULL)),
+    CONSTRAINT ca_end_after_start CHECK (end_date IS NULL OR end_date >= start_date),
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (task_id, tenant_id)    REFERENCES tasks (id, tenant_id) ON DELETE SET NULL (task_id),
+    FOREIGN KEY (control_id, tenant_id) REFERENCES controls (id, tenant_id) ON DELETE SET NULL (control_id)
+);
+
+-- UNIQUE (activity_id, due_date) is what makes ensure_year() idempotent. `rescheduled_from`
+-- keeps the series date an occurrence was moved away from, so regenerating the year does not
+-- put a second occurrence back on the date the user deliberately moved it off.
+CREATE TABLE calendar_occurrences (
+    id                   text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    activity_id          text NOT NULL,
+    due_date             iso_ts NOT NULL,
+    rescheduled_from     iso_ts,
+    status               text NOT NULL DEFAULT 'PLANNED'
+                             CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'DONE', 'SKIPPED')),
+    completed_at         iso_ts,
+    completed_by_user_id text REFERENCES users(id),
+    evidence_id          text,
+    task_run_id          text,
+    notes                text,
+    due_soon_notified_at iso_ts,
+    overdue_notified_at  iso_ts,
+    created_at           iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (activity_id, due_date),
+    CONSTRAINT co_done_has_completed_at CHECK (status <> 'DONE' OR completed_at IS NOT NULL),
+    FOREIGN KEY (activity_id, tenant_id) REFERENCES calendar_activities (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id),
+    FOREIGN KEY (task_run_id, tenant_id) REFERENCES task_runs (id, tenant_id) ON DELETE SET NULL (task_run_id)
+);
+CREATE INDEX ix_cal_occ_year ON calendar_occurrences (tenant_id, due_date);
+CREATE INDEX ix_cal_act_type ON calendar_activities (tenant_id, activity_type);
+CREATE TRIGGER trg_calendar_activities_updated BEFORE UPDATE ON calendar_activities
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_calendar_occurrences_updated BEFORE UPDATE ON calendar_occurrences
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+
+-- =====================================================================================
+-- ══ 1.4.0 #36 ══ INTEGRATIONS: connectors, syncs, collected evidence, hosts
+-- Mirrored in db/migrations/36-integrations.sql. If you change one, change the other.
+-- Collected-evidence provenance is the evidence_sources side table, never a new evidence
+-- column: v_evidence_freshness is an `e.*` view checked at boot (_STAR_VIEWS in api/main.py).
+-- RLS policies come from the loop at the end of this file; FORCE is set here.
+-- =====================================================================================
+
+-- ── tables ──────────────────────────────────────────────────────────────────────────────
+
+CREATE TABLE connectors (
+    id                     text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id              text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_type         text NOT NULL,
+    name                   text NOT NULL CHECK (length(btrim(name)) > 0),
+    mode                   text NOT NULL DEFAULT 'EXTERNAL' CHECK (mode IN ('BUNDLED', 'EXTERNAL')),
+    base_url               text CHECK (base_url ~* '^https?://'),
+    config                 jsonb NOT NULL DEFAULT '{}'::jsonb,
+    credentials_ciphertext text,
+    credentials_key_id     text,
+    credentials_hint       text,
+    status                 text NOT NULL DEFAULT 'DRAFT'
+                           CHECK (status IN ('DRAFT', 'ACTIVE', 'DISABLED', 'ERROR', 'DISCONNECTED')),
+    auto_sync              boolean NOT NULL DEFAULT true,
+    sync_interval_minutes  integer NOT NULL DEFAULT 1440 CHECK (sync_interval_minutes >= 15),
+    next_sync_at           iso_ts,
+    last_sync_at           iso_ts,
+    last_success_at        iso_ts,
+    last_error_at          iso_ts,
+    last_error             text,
+    consecutive_failures   integer NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0),
+    created_by_user_id     text REFERENCES users(id) ON DELETE SET NULL,
+    disconnected_at        iso_ts,
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at             iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, connector_type, name),
+    CONSTRAINT connectors_disconnected_no_secret
+        CHECK (status <> 'DISCONNECTED' OR credentials_ciphertext IS NULL),
+    CONSTRAINT connectors_secret_has_key
+        CHECK (credentials_ciphertext IS NULL OR credentials_key_id IS NOT NULL)
+);
+
+CREATE TABLE connector_syncs (
+    id               text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_id     text NOT NULL,
+    trigger          text NOT NULL CHECK (trigger IN ('SCHEDULED', 'MANUAL', 'TEST')),
+    status           text NOT NULL DEFAULT 'RUNNING'
+                     CHECK (status IN ('RUNNING', 'SUCCEEDED', 'PARTIAL', 'FAILED')),
+    started_at       iso_ts NOT NULL DEFAULT now_iso(),
+    finished_at      iso_ts,
+    lease_until      iso_ts,
+    actor_user_id    text REFERENCES users(id) ON DELETE SET NULL,
+    objects_seen     integer NOT NULL DEFAULT 0,
+    objects_changed  integer NOT NULL DEFAULT 0,
+    evidence_created integer NOT NULL DEFAULT 0,
+    evidence_updated integer NOT NULL DEFAULT 0,
+    hosts_upserted   integer NOT NULL DEFAULT 0,
+    error_count      integer NOT NULL DEFAULT 0,
+    summary          text,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE connector_sync_errors (
+    id           text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id    text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_id text NOT NULL,
+    sync_id      text,
+    occurred_at  iso_ts NOT NULL DEFAULT now_iso(),
+    kind         text NOT NULL CHECK (kind IN ('AUTH', 'NETWORK', 'TLS', 'TIMEOUT', 'RATE_LIMIT',
+                                               'HTTP', 'PARSE', 'CONFIG', 'INTERNAL')),
+    http_status  integer,
+    endpoint     text,                       -- a path only, never a URL with a secret in it
+    message      text NOT NULL,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (sync_id, tenant_id) REFERENCES connector_syncs (id, tenant_id) ON DELETE SET NULL (sync_id)
+);
+
+CREATE TABLE connector_objects (
+    id              text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id       text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_id    text NOT NULL,
+    object_type     text NOT NULL,
+    external_id     text NOT NULL,
+    display_name    text,
+    payload         jsonb NOT NULL,
+    content_sha256  text NOT NULL,
+    first_seen_at   iso_ts NOT NULL DEFAULT now_iso(),
+    last_seen_at    iso_ts NOT NULL DEFAULT now_iso(),
+    last_changed_at iso_ts NOT NULL DEFAULT now_iso(),
+    gone_at         iso_ts,
+    UNIQUE (id, tenant_id),
+    UNIQUE (connector_id, object_type, external_id),
+    FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE evidence_sources (
+    evidence_id        text PRIMARY KEY,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    source_type        text NOT NULL CHECK (source_type IN ('CONNECTOR', 'REPORT_IMPORT')),
+    connector_id       text,
+    connector_type     text NOT NULL,
+    source_label       text NOT NULL,        -- the connector's name when collected
+    evidence_key       text,
+    source_ref         text,                 -- API path, object id or file name
+    first_collected_at iso_ts NOT NULL,
+    last_collected_at  iso_ts NOT NULL,
+    UNIQUE (evidence_id, tenant_id),
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE SET NULL (connector_id)
+);
+
+-- Append-only (deny_update below). The connector/sync SET NULL actions are therefore refused
+-- while a snapshot exists, which is the point: a connector that produced evidence can only be
+-- disconnected, never hard-deleted (the router answers 409 before it gets this far).
+CREATE TABLE connector_evidence_snapshots (
+    id             text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    evidence_id    text NOT NULL,
+    connector_id   text,
+    sync_id        text,
+    collected_at   iso_ts NOT NULL,
+    file_id        text NOT NULL,
+    content_sha256 text NOT NULL,
+    summary        jsonb,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (file_id, tenant_id) REFERENCES files (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE SET NULL (connector_id),
+    FOREIGN KEY (sync_id, tenant_id) REFERENCES connector_syncs (id, tenant_id) ON DELETE SET NULL (sync_id)
+);
+
+CREATE TABLE integration_hosts (
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id     text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_id  text NOT NULL,
+    source_type   text NOT NULL,
+    external_id   text NOT NULL,
+    host_kind     text NOT NULL DEFAULT 'SERVER'
+                  CHECK (host_kind IN ('SERVER', 'WORKSTATION', 'NETWORK_DEVICE', 'CONTAINER_HOST', 'OTHER')),
+    hostname      text,
+    ip_addresses  text[] NOT NULL DEFAULT '{}',
+    os_name       text,
+    os_version    text,
+    platform      text,
+    agent_name    text,
+    agent_version text,
+    status        text NOT NULL DEFAULT 'NEVER_SEEN'
+                  CHECK (status IN ('ONLINE', 'OFFLINE', 'NEVER_SEEN', 'REMOVED')),
+    first_seen_at iso_ts,
+    last_seen_at  iso_ts,
+    asset_id      text,
+    created_at    iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at    iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (connector_id, external_id),
+    FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (asset_id, tenant_id) REFERENCES assets (id, tenant_id) ON DELETE SET NULL (asset_id)
+);
+
+CREATE TABLE host_check_results (
+    id              text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id       text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    host_id         text NOT NULL,
+    check_key       text NOT NULL,
+    check_name      text NOT NULL,
+    category        text NOT NULL DEFAULT 'OTHER'
+                    CHECK (category IN ('CIS', 'PATCH', 'AV', 'USERS', 'FIM', 'PORTS', 'LOGINS',
+                                        'MONITORING', 'OTHER')),
+    result          text NOT NULL CHECK (result IN ('PASS', 'FAIL', 'UNKNOWN', 'NOT_APPLICABLE')),
+    detail          jsonb,
+    checked_at      iso_ts NOT NULL,
+    first_failed_at iso_ts,
+    UNIQUE (id, tenant_id),
+    UNIQUE (host_id, check_key),
+    FOREIGN KEY (host_id, tenant_id) REFERENCES integration_hosts (id, tenant_id) ON DELETE CASCADE
+);
+
+-- ── indexes ─────────────────────────────────────────────────────────────────────────────
+
+-- ERROR is included: a connector backing off after repeated failures still retries.
+CREATE INDEX ix_connectors_due ON connectors (tenant_id, next_sync_at)
+    WHERE status IN ('ACTIVE', 'ERROR') AND auto_sync;
+-- The lease: at most one RUNNING sync (or test) per connector, enforced by the database.
+CREATE UNIQUE INDEX uq_connector_sync_running ON connector_syncs (connector_id)
+    WHERE status = 'RUNNING';
+CREATE INDEX ix_connector_syncs_recent ON connector_syncs (connector_id, started_at DESC);
+CREATE INDEX ix_connector_syncs_lease ON connector_syncs (tenant_id, lease_until)
+    WHERE status = 'RUNNING';
+CREATE INDEX ix_connector_sync_errors_recent
+    ON connector_sync_errors (connector_id, occurred_at DESC);
+CREATE INDEX ix_connector_objects_type ON connector_objects (tenant_id, object_type);
+CREATE UNIQUE INDEX uq_evidence_source_key ON evidence_sources (connector_id, evidence_key)
+    WHERE connector_id IS NOT NULL;
+CREATE INDEX ix_evidence_sources_tenant ON evidence_sources (tenant_id, source_type);
+CREATE INDEX ix_connector_snapshots_evidence
+    ON connector_evidence_snapshots (evidence_id, collected_at DESC);
+CREATE INDEX ix_integration_hosts_hostname ON integration_hosts (tenant_id, hostname);
+CREATE INDEX ix_integration_hosts_ips ON integration_hosts USING gin (ip_addresses);
+CREATE INDEX ix_host_checks_key ON host_check_results (tenant_id, check_key, result);
+
+-- ── triggers ────────────────────────────────────────────────────────────────────────────
+
+CREATE TRIGGER trg_connectors_updated BEFORE UPDATE ON connectors
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_integration_hosts_updated BEFORE UPDATE ON integration_hosts
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_connector_snapshots_immutable BEFORE UPDATE ON connector_evidence_snapshots
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['connectors', 'connector_syncs', 'connector_sync_errors',
+      'connector_objects', 'evidence_sources', 'connector_evidence_snapshots',
+      'integration_hosts', 'host_check_results']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
+-- =====================================================================================
+-- ══ 1.4.0 #69 ══ VULNERABILITY MANAGEMENT: register, scans, imports, SLA, GRC links
+-- Mirrored in db/migrations/69-vulnerability-management.sql. If you change one, change the
+-- other. Sits after #36 (it references connectors and integration_hosts) and before the
+-- VIEWS and the final RLS loop. No column is added to findings or evidence (both are bases
+-- of `*` views checked at boot); the links are side tables. RLS policies come from the loop
+-- at the end of this file; FORCE is set here.
+-- =====================================================================================
+
+-- Report-import and bundled-scan evidence is source-tagged like connector evidence (#36).
+ALTER TABLE evidence_sources DROP CONSTRAINT evidence_sources_source_type_check;
+ALTER TABLE evidence_sources ADD CONSTRAINT evidence_sources_source_type_check
+    CHECK (source_type IN ('CONNECTOR', 'REPORT_IMPORT', 'BUNDLED_VAPT'));
+
+-- ── tables ──────────────────────────────────────────────────────────────────────────────
+
+-- One row per (organisation, severity) that overrides the built-in default (CRITICAL 15,
+-- HIGH 30, MEDIUM 90, LOW 180 days, INFO none; api/domain/vulnerabilities.DEFAULT_SLA_DAYS).
+-- days NULL = "no SLA for this severity", which is how an org switches a default off.
+CREATE TABLE vuln_sla_policies (
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    severity           text NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    days               integer CHECK (days IS NULL OR days BETWEEN 1 AND 3650),
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (tenant_id, severity)
+);
+
+-- The scan allow-list. A bundled scan may only touch a target an approver put here and
+-- confirmed they are authorised to scan; the runner enforces its own deny-list on top.
+CREATE TABLE vuln_scan_targets (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name                text NOT NULL CHECK (length(btrim(name)) > 0),
+    kind                text NOT NULL CHECK (kind IN ('HOST', 'CIDR', 'URL', 'IMAGE')),
+    value               text NOT NULL CHECK (length(btrim(value)) > 0),
+    asset_id            text,
+    enabled             boolean NOT NULL DEFAULT true,
+    approved_by_user_id text NOT NULL REFERENCES users(id),
+    approved_at         iso_ts NOT NULL,
+    notes               text,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, kind, value),
+    CONSTRAINT vst_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE SET NULL (asset_id)
+);
+
+CREATE TABLE vuln_scan_schedules (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    profile            text NOT NULL CHECK (profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
+    frequency          text NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
+    next_run_at        iso_ts NOT NULL,
+    last_run_at        iso_ts,
+    enabled            boolean NOT NULL DEFAULT true,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+
+CREATE TABLE vuln_schedule_targets (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    schedule_id text NOT NULL,
+    target_id   text NOT NULL,
+    PRIMARY KEY (schedule_id, target_id),
+    CONSTRAINT vsct_schedule_fk FOREIGN KEY (schedule_id, tenant_id)
+        REFERENCES vuln_scan_schedules (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vsct_target_fk FOREIGN KEY (target_id, tenant_id)
+        REFERENCES vuln_scan_targets (id, tenant_id) ON DELETE CASCADE
+);
+
+-- A bundled scan, an imported report or a connector pull. external_scan_id is the file's
+-- sha256 for an import (so the same file twice is one scan) or the vendor's scan id.
+-- scope_key + covered_hosts define "the same scope" for the re-scan auto-close rule.
+CREATE TABLE vuln_scans (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name               text NOT NULL,
+    source             text NOT NULL CHECK (source IN (
+                           'BUNDLED_VAPT', 'IMPORT_NESSUS', 'IMPORT_OPENVAS', 'IMPORT_BURP',
+                           'IMPORT_NMAP', 'IMPORT_NUCLEI', 'IMPORT_NAABU', 'IMPORT_TRIVY',
+                           'IMPORT_SARIF', 'IMPORT_CSV', 'IMPORT_JSON',
+                           'NESSUS_API', 'OPENVAS_API', 'FLEET')),
+    profile            text CHECK (profile IS NULL OR profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
+    connector_id       text,
+    schedule_id        text,
+    status             text NOT NULL DEFAULT 'QUEUED'
+                       CHECK (status IN ('QUEUED', 'RUNNING', 'COMPLETED', 'FAILED', 'CANCELLED')),
+    progress_pct       smallint CHECK (progress_pct IS NULL OR progress_pct BETWEEN 0 AND 100),
+    runner_job_id      text,
+    external_scan_id   text,
+    scope_key          text,
+    covered_hosts      text[] NOT NULL DEFAULT '{}',
+    scan_date          iso_ts NOT NULL,
+    started_at         iso_ts,
+    finished_at        iso_ts,
+    report_evidence_id text,
+    source_file_id     text,
+    tool_versions      jsonb NOT NULL DEFAULT '{}'::jsonb,
+    counts             jsonb NOT NULL DEFAULT '{}'::jsonb,
+    error              text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT vscan_connector_fk FOREIGN KEY (connector_id, tenant_id)
+        REFERENCES connectors (id, tenant_id) ON DELETE SET NULL (connector_id),
+    CONSTRAINT vscan_schedule_fk FOREIGN KEY (schedule_id, tenant_id)
+        REFERENCES vuln_scan_schedules (id, tenant_id) ON DELETE SET NULL (schedule_id),
+    CONSTRAINT vscan_report_fk FOREIGN KEY (report_evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (report_evidence_id),
+    CONSTRAINT vscan_file_fk FOREIGN KEY (source_file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE vuln_scan_scope (
+    tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    scan_id   text NOT NULL,
+    target_id text NOT NULL,
+    PRIMARY KEY (scan_id, target_id),
+    CONSTRAINT vss_scan_fk FOREIGN KEY (scan_id, tenant_id)
+        REFERENCES vuln_scans (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vss_target_fk FOREIGN KEY (target_id, tenant_id)
+        REFERENCES vuln_scan_targets (id, tenant_id) ON DELETE CASCADE
+);
+
+-- The register: one row per distinct finding (fingerprint), however many scans saw it.
+CREATE TABLE vulnerabilities (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    fingerprint         text NOT NULL,
+    title               text NOT NULL,
+    rule_source         text NOT NULL,
+    rule_id             text,
+    cve_ids             text[] NOT NULL DEFAULT '{}',
+    severity            text NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    cvss_score          numeric(3,1) CHECK (cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10),
+    cvss_vector         text,
+    description         text,
+    remediation         text,
+    host                text,
+    ip_address          text,
+    port                integer CHECK (port IS NULL OR port BETWEEN 0 AND 65535),
+    protocol            text,
+    url                 text,
+    asset_id            text,
+    integration_host_id text,
+    owner_person_id     text,
+    sla_due_at          iso_ts,
+    sla_overridden      boolean NOT NULL DEFAULT false,
+    status              text NOT NULL DEFAULT 'OPEN'
+                        CHECK (status IN ('OPEN', 'IN_PROGRESS', 'FIXED_PENDING_RETEST', 'CLOSED',
+                                          'RISK_ACCEPTED', 'FALSE_POSITIVE')),
+    first_seen_at       iso_ts NOT NULL,
+    last_seen_at        iso_ts NOT NULL,
+    last_scan_id        text,
+    times_seen          integer NOT NULL DEFAULT 1 CHECK (times_seen >= 0),
+    reopened_count      integer NOT NULL DEFAULT 0 CHECK (reopened_count >= 0),
+    closed_at           iso_ts,
+    closed_reason       text,
+    closed_by_user_id   text REFERENCES users(id) ON DELETE SET NULL,
+    accepted_until      iso_ts,
+    accept_reason       text,
+    accepted_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    decision_note       text,                    -- why it was marked a false positive
+    notes               text,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, fingerprint),
+    CONSTRAINT vuln_accepted_has_terms
+        CHECK (status <> 'RISK_ACCEPTED' OR (accepted_until IS NOT NULL AND accept_reason IS NOT NULL)),
+    CONSTRAINT vuln_closed_has_when CHECK (status <> 'CLOSED' OR closed_at IS NOT NULL),
+    CONSTRAINT vuln_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE SET NULL (asset_id),
+    CONSTRAINT vuln_host_fk FOREIGN KEY (integration_host_id, tenant_id)
+        REFERENCES integration_hosts (id, tenant_id) ON DELETE SET NULL (integration_host_id),
+    CONSTRAINT vuln_last_scan_fk FOREIGN KEY (last_scan_id, tenant_id)
+        REFERENCES vuln_scans (id, tenant_id) ON DELETE SET NULL (last_scan_id),
+    CONSTRAINT vuln_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- One sighting per (vulnerability, scan): the "times seen" history and what each scan said.
+CREATE TABLE vulnerability_occurrences (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    scan_id          text NOT NULL,
+    seen_at          iso_ts NOT NULL,
+    severity         text NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    cvss_score       numeric(3,1) CHECK (cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10),
+    raw_excerpt      text CHECK (raw_excerpt IS NULL OR length(raw_excerpt) <= 4096),
+    PRIMARY KEY (vulnerability_id, scan_id),
+    CONSTRAINT vocc_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vocc_scan_fk FOREIGN KEY (scan_id, tenant_id)
+        REFERENCES vuln_scans (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE vulnerability_controls (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    control_id       text NOT NULL,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (vulnerability_id, control_id),
+    CONSTRAINT vctl_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vctl_control_fk FOREIGN KEY (control_id, tenant_id)
+        REFERENCES controls (id, tenant_id) ON DELETE CASCADE
+);
+
+-- A side table, never a column on findings: v_assessment_findings is an `f.*` view checked
+-- at boot (_STAR_VIEWS in api/main.py).
+CREATE TABLE vulnerability_findings (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    finding_id       text NOT NULL,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (vulnerability_id, finding_id),
+    CONSTRAINT vfnd_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vfnd_finding_fk FOREIGN KEY (finding_id, tenant_id)
+        REFERENCES findings (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE vulnerability_risks (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    risk_id          text NOT NULL,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (vulnerability_id, risk_id),
+    CONSTRAINT vrsk_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vrsk_risk_fk FOREIGN KEY (risk_id, tenant_id)
+        REFERENCES risks (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Remediation tickets: ordinary Tasks, so they land on the owner's task list and calendar.
+CREATE TABLE vulnerability_tasks (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    task_id          text NOT NULL,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (vulnerability_id, task_id),
+    CONSTRAINT vtsk_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vtsk_task_fk FOREIGN KEY (task_id, tenant_id)
+        REFERENCES tasks (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE vulnerability_evidence (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    evidence_id      text NOT NULL,
+    kind             text NOT NULL DEFAULT 'OTHER' CHECK (kind IN ('RETEST', 'REPORT', 'OTHER')),
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (vulnerability_id, evidence_id),
+    CONSTRAINT vev_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vev_evidence_fk FOREIGN KEY (evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+
+-- One row per (vulnerability, SLA due date, alert kind) already raised by the daily
+-- sla_watch job. Keyed by the due date, so a changed SLA starts a fresh cycle.
+CREATE TABLE vulnerability_sla_marks (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    vulnerability_id text NOT NULL,
+    sla_due_at       iso_ts NOT NULL,
+    kind             text NOT NULL CHECK (kind IN ('DUE_SOON', 'BREACHED')),
+    notified_at      iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (vulnerability_id, sla_due_at, kind),
+    CONSTRAINT vslam_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
+        REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE
+);
+
+-- ── indexes ─────────────────────────────────────────────────────────────────────────────
+
+CREATE INDEX ix_vuln_open ON vulnerabilities (tenant_id, severity, sla_due_at)
+    WHERE status IN ('OPEN', 'IN_PROGRESS', 'FIXED_PENDING_RETEST');
+CREATE INDEX ix_vuln_asset ON vulnerabilities (tenant_id, asset_id);
+CREATE INDEX ix_vuln_host ON vulnerabilities (tenant_id, host);
+CREATE INDEX ix_vuln_cves ON vulnerabilities USING gin (cve_ids);
+CREATE INDEX ix_vuln_accepted ON vulnerabilities (tenant_id, accepted_until)
+    WHERE status = 'RISK_ACCEPTED';
+CREATE UNIQUE INDEX uq_vuln_scan_external ON vuln_scans (tenant_id, source, external_scan_id)
+    WHERE external_scan_id IS NOT NULL;
+CREATE INDEX ix_vuln_scans_recent ON vuln_scans (tenant_id, scan_date DESC);
+CREATE INDEX ix_vuln_scans_active ON vuln_scans (tenant_id, status)
+    WHERE status IN ('QUEUED', 'RUNNING');
+CREATE INDEX ix_vuln_schedules_due ON vuln_scan_schedules (tenant_id, next_run_at) WHERE enabled;
+CREATE INDEX ix_vuln_occ_scan ON vulnerability_occurrences (scan_id);
+CREATE INDEX ix_vuln_controls_control ON vulnerability_controls (control_id);
+CREATE INDEX ix_vuln_findings_finding ON vulnerability_findings (finding_id);
+CREATE INDEX ix_vuln_risks_risk ON vulnerability_risks (risk_id);
+CREATE INDEX ix_vuln_tasks_task ON vulnerability_tasks (task_id);
+CREATE INDEX ix_vuln_evidence_evidence ON vulnerability_evidence (evidence_id);
+
+-- ── triggers ────────────────────────────────────────────────────────────────────────────
+
+CREATE TRIGGER trg_vuln_scan_targets_updated BEFORE UPDATE ON vuln_scan_targets
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_vuln_scan_schedules_updated BEFORE UPDATE ON vuln_scan_schedules
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_vuln_scans_updated BEFORE UPDATE ON vuln_scans
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_vulnerabilities_updated BEFORE UPDATE ON vulnerabilities
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['vuln_sla_policies', 'vuln_scan_targets', 'vuln_scan_schedules', 'vuln_schedule_targets',
+      'vuln_scans', 'vuln_scan_scope', 'vulnerabilities', 'vulnerability_occurrences',
+      'vulnerability_controls', 'vulnerability_findings', 'vulnerability_risks', 'vulnerability_tasks',
+      'vulnerability_evidence', 'vulnerability_sla_marks']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+-- ══ 1.4.0 #56 ══ BUNDLED FLEET + OFFLINE AUDITRAIL-AGENT: enrolment packages
+-- Mirrored in db/migrations/56-fleet-agent.sql (with the files.purpose CHECK above). If you
+-- change one, change the other. Hosts, checks and evidence reuse #36's tables. Only sha256 of a
+-- download token is stored; the public route binds the tenant from the URL and looks the hash
+-- up under RLS, so no SECURITY DEFINER function is needed. RLS policy from the loop at the end
+-- of this file; FORCE is set here.
+-- =====================================================================================
+
+CREATE TABLE agent_enrollments (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    connector_id        text NOT NULL,
+    label               text NOT NULL CHECK (length(btrim(label)) > 0),
+    package_os          text NOT NULL CHECK (package_os IN ('DEB', 'RPM', 'MSI', 'PKG')),
+    lan_host            text,
+    status              text NOT NULL DEFAULT 'BUILDING'
+                        CHECK (status IN ('BUILDING', 'READY', 'FAILED', 'REVOKED', 'EXPIRED')),
+    package_file_id     text,
+    package_sha256      text,
+    orbit_version       text,
+    osquery_version     text,
+    build_error         text,
+    install_spki_sha256 text,                -- curl --pinnedpubkey of AGENT_PUBLIC_URL's TLS key
+    install_cert_sha256 text,                -- the same certificate's SHA-256, for PowerShell
+    download_token_hash text UNIQUE,
+    download_expires_at iso_ts,
+    max_downloads       integer NOT NULL DEFAULT 10 CHECK (max_downloads > 0),
+    download_count      integer NOT NULL DEFAULT 0 CHECK (download_count >= 0),
+    last_downloaded_at  iso_ts,
+    last_download_ip    inet,
+    created_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    revoked_at          iso_ts,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT agent_enrollments_ready_has_package
+        CHECK (status <> 'READY' OR (package_file_id IS NOT NULL AND package_sha256 IS NOT NULL)),
+    CONSTRAINT agent_enrollments_revoked_has_time
+        CHECK (status <> 'REVOKED' OR revoked_at IS NOT NULL),
+    CONSTRAINT agent_enrollments_connector_fk FOREIGN KEY (connector_id, tenant_id)
+        REFERENCES connectors (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT agent_enrollments_file_fk FOREIGN KEY (package_file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+
+CREATE INDEX ix_agent_enrollments_recent ON agent_enrollments (tenant_id, created_at DESC);
+CREATE INDEX ix_agent_enrollments_connector ON agent_enrollments (connector_id);
+
+CREATE TRIGGER trg_agent_enrollments_updated BEFORE UPDATE ON agent_enrollments
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads this table.
+ALTER TABLE agent_enrollments FORCE ROW LEVEL SECURITY;
+
+
+-- =====================================================================================
+-- ══ 1.4.0 #37 ══ AUTOMATED CONTROL TESTS + DRIFT ALERTS
+-- Mirrored in db/migrations/37-control-tests.sql. If you change one, change the other. The
+-- catalogue of tests is code (api/control_tests/catalog/*.py); these tables hold each
+-- organisation's copy of it, the append-only run history, exceptions and the finding links.
+-- No column is added to findings (v_assessment_findings is an `f.*` view checked at boot):
+-- control_test_findings is the link. RLS policies come from the loop at the end of this file;
+-- FORCE is set here.
+-- =====================================================================================
+
+-- One row per (organisation, catalogue test), created lazily by ensure_catalog(). parameters
+-- holds the organisation's overrides of the catalogue's thresholds (e.g. {"min_pct": 95}).
+CREATE TABLE control_tests (
+    id                   text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_key             text NOT NULL CHECK (test_key ~ '^[a-z0-9_]+(\.[a-z0-9_]+)+$'),
+    name                 text NOT NULL CHECK (length(btrim(name)) > 0),
+    description          text,
+    source_type          text NOT NULL,
+    enabled              boolean NOT NULL DEFAULT true,
+    interval_minutes     integer NOT NULL DEFAULT 1440 CHECK (interval_minutes >= 60),
+    owner_person_id      text,
+    auto_create_finding  boolean NOT NULL DEFAULT true,
+    finding_due_days     integer NOT NULL DEFAULT 30 CHECK (finding_due_days > 0),
+    count_error_as_drift boolean NOT NULL DEFAULT false,
+    parameters           jsonb NOT NULL DEFAULT '{}'::jsonb,
+    last_result          text CHECK (last_result IN ('PASS', 'FAIL', 'ERROR', 'SKIP')),
+    last_run_at          iso_ts,
+    last_pass_at         iso_ts,
+    last_fail_at         iso_ts,
+    last_drift_at        iso_ts,
+    next_run_at          iso_ts,
+    created_at           iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, test_key),
+    CONSTRAINT control_tests_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (owner_person_id)
+);
+
+CREATE TABLE control_test_controls (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id    text NOT NULL,
+    control_id text NOT NULL,
+    created_at iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (test_id, control_id),
+    CONSTRAINT ctc_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctc_control_fk FOREIGN KEY (control_id, tenant_id)
+        REFERENCES controls (id, tenant_id) ON DELETE CASCADE
+);
+
+-- A time-boxed "we know, it is accepted" for a failing test. Revoked, never deleted: the runs
+-- it suppressed point at it. The API caps expiry at 90 days; the CHECK is the backstop (91 days,
+-- because the API stores the end of the chosen day).
+CREATE TABLE control_test_exceptions (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id            text NOT NULL,
+    reason             text NOT NULL CHECK (length(btrim(reason)) > 0),
+    expires_at         iso_ts NOT NULL,
+    created_by_user_id text NOT NULL REFERENCES users(id),
+    revoked_at         iso_ts,
+    revoked_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT cte_expires_after_created CHECK (expires_at > created_at),
+    CONSTRAINT cte_at_most_90_days
+        CHECK (expires_at::timestamptz <= created_at::timestamptz + interval '91 days'),
+    CONSTRAINT cte_revoked_has_who CHECK (revoked_at IS NULL OR revoked_by_user_id IS NOT NULL),
+    CONSTRAINT cte_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Append-only (deny_update below). The exception FK is NO ACTION, not SET NULL: SET NULL is an
+-- UPDATE the trigger refuses, and exceptions are revoked rather than deleted, so the only
+-- delete that reaches them is the test's own cascade, which removes these runs in the same
+-- statement. failing_refs: [{kind: connector_object|host|vulnerability|evidence, id, label}].
+CREATE TABLE control_test_runs (
+    id                         text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id                    text NOT NULL,
+    triggered_by               text NOT NULL CHECK (triggered_by IN ('SCHEDULED', 'MANUAL')),
+    started_at                 iso_ts NOT NULL,
+    finished_at                iso_ts,
+    result                     text NOT NULL CHECK (result IN ('PASS', 'FAIL', 'ERROR', 'SKIP')),
+    previous_result            text CHECK (previous_result IN ('PASS', 'FAIL', 'ERROR', 'SKIP')),
+    is_drift                   boolean NOT NULL DEFAULT false,
+    summary                    text NOT NULL,
+    details                    jsonb,
+    failing_refs               jsonb NOT NULL DEFAULT '[]'::jsonb,
+    source_connector_ids       text[] NOT NULL DEFAULT '{}',
+    suppressed_by_exception_id text,
+    seq                        bigserial NOT NULL,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ctr_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctr_exception_fk FOREIGN KEY (suppressed_by_exception_id, tenant_id)
+        REFERENCES control_test_exceptions (id, tenant_id)
+);
+
+-- Which finding a failing test opened. resolved_at = the test passed again; the finding itself
+-- stays open for a human to close (CAPA effectiveness check). uq_ctf_open: one open link per test.
+CREATE TABLE control_test_findings (
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    test_id             text NOT NULL,
+    finding_id          text NOT NULL,
+    opened_at           iso_ts NOT NULL,
+    last_failing_run_id text,
+    resolved_at         iso_ts,
+    PRIMARY KEY (test_id, finding_id),
+    CONSTRAINT ctf_test_fk FOREIGN KEY (test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctf_finding_fk FOREIGN KEY (finding_id, tenant_id)
+        REFERENCES findings (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctf_run_fk FOREIGN KEY (last_failing_run_id, tenant_id)
+        REFERENCES control_test_runs (id, tenant_id) ON DELETE SET NULL (last_failing_run_id)
+);
+
+CREATE INDEX ix_control_tests_due ON control_tests (tenant_id, next_run_at) WHERE enabled;
+CREATE INDEX ix_ctc_control ON control_test_controls (control_id);
+CREATE INDEX ix_cte_test ON control_test_exceptions (test_id, expires_at);
+CREATE INDEX ix_ctr_test ON control_test_runs (test_id, started_at DESC, seq DESC);
+CREATE INDEX ix_ctr_drift ON control_test_runs (tenant_id, started_at DESC) WHERE is_drift;
+CREATE UNIQUE INDEX uq_ctf_open ON control_test_findings (test_id) WHERE resolved_at IS NULL;
+CREATE INDEX ix_ctf_finding ON control_test_findings (finding_id);
+
+CREATE TRIGGER trg_control_tests_updated BEFORE UPDATE ON control_tests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: runs cascade from their test (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_control_test_runs_immutable BEFORE UPDATE ON control_test_runs
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['control_tests', 'control_test_controls', 'control_test_exceptions',
+      'control_test_runs', 'control_test_findings']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
 
 
 -- =====================================================================================

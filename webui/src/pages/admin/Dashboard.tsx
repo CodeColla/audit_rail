@@ -1,5 +1,6 @@
 import { useCan, useOrgName } from "../../lib/auth";
 import { useQuery } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { get } from "../../lib/api";
 import { Bar, Card, Loading, PageHead, Pill } from "../../lib/ui";
 
@@ -14,7 +15,47 @@ type Dash = {
     open_auditor_asks: { id: string; number: string; text: string; bank_name: string }[];
     training_due?: { id: string; title: string; due_on: string | null; status: string; full_name: string }[];
   };
+  /** 1.4.0: each count is null when the caller cannot view its module. */
+  assurance?: {
+    failing_control_tests: number | null; drifted_control_tests_7d: number | null;
+    vulns_past_sla: { total: number; critical: number; high: number } | null;
+    certificates_expiring_30d: number | null; certificates_expired: number | null;
+    overdue_risk_treatments: number | null;
+  };
 };
+
+function Assurance({ a }: { a: NonNullable<Dash["assurance"]> }) {
+  const cards: { label: string; value: number; sub: string; to: string; testid: string }[] = [];
+  if (a.failing_control_tests != null)
+    cards.push({ label: "Failing control tests", value: a.failing_control_tests, testid: "kpi-failing-tests",
+      sub: a.drifted_control_tests_7d ? `${a.drifted_control_tests_7d} drifted in the last 7 days` : "no drift in 7 days",
+      to: "/control-tests?result=FAIL" });
+  if (a.vulns_past_sla != null)
+    cards.push({ label: "Critical / high past SLA", value: a.vulns_past_sla.total, testid: "kpi-vulns-sla",
+      sub: `${a.vulns_past_sla.critical} critical · ${a.vulns_past_sla.high} high`, to: "/vulnerabilities?sla=overdue" });
+  if (a.certificates_expiring_30d != null)
+    cards.push({ label: "Certificates expiring ≤30 days", value: a.certificates_expiring_30d, testid: "kpi-certs",
+      sub: a.certificates_expired ? `${a.certificates_expired} already expired` : "none expired",
+      to: "/certificates?badge=expiring_30" });
+  if (a.overdue_risk_treatments != null)
+    cards.push({ label: "Overdue risk treatments", value: a.overdue_risk_treatments, testid: "kpi-risk-treatments",
+      sub: "planned or in progress, past due", to: "/risks" });
+  if (!cards.length) return null;
+  return (
+    <>
+      <div className="mb-3 mt-7 flex items-center gap-2">
+        <h2 className="text-body font-semibold">Security assurance</h2>
+      </div>
+      <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        {cards.map((c) => (
+          <Link key={c.label} to={c.to} data-testid={c.testid} className="card p-4 transition-colors hover:border-accent">
+            <div className="eyebrow mb-2">{c.label}</div>
+            <div className={"text-display font-semibold leading-none tnum " + (c.value > 0 ? "text-bad" : "text-txt3")}>{c.value}</div>
+            <div className="mt-2 text-label text-txt2">{c.sub}</div>
+          </Link>))}
+      </div>
+    </>);
+}
 
 function Ring({ pct }: { pct: number }) {
   const r = 52, c = 2 * Math.PI * r, off = c * (1 - pct / 100);
@@ -82,6 +123,8 @@ export default function Dashboard() {
         <Kpi label="Open auditor asks" value={String(k.open_auditor_asks)} sub="awaiting response" />
         <Kpi label="Evidence freshness" value={`${k.evidence_freshness_pct}%`} sub="within validity" />
       </div>
+
+      {data.assurance && <Assurance a={data.assurance} />}
 
       <div className="mb-3 mt-7 flex items-center gap-2">
         <h2 className="text-body font-semibold">Readiness by bank assessment</h2>

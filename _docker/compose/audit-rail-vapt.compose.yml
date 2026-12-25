@@ -1,0 +1,64 @@
+# Audit Rail — bundled VAPT runner (#69). OPTIONAL and OFF by default.
+#
+#   ./_docker/scripts/service_ctl.sh build 6
+#   ./_docker/scripts/service_ctl.sh up 6
+#   # or directly:
+#   docker compose -f _docker/compose/audit-rail-vapt.compose.yml --profile vapt up -d
+#
+# The service sits behind the `vapt` profile, so a plain `docker compose up` never starts it:
+# an install that has not chosen to run scans (CloudPay, any shared/cloud deployment) carries
+# no scanner at all. Then set, in the API's env file:
+#
+#     VAPT_RUNNER_URL=http://audit-rail-vapt:8000
+#     VAPT_PAIRING_KEY=<the same value as below>
+#
+# and an Admin enables it per organisation on Vulnerabilities → Scans. See _docker/VAPT.md.
+#
+# Hardening, every line deliberate:
+#   • no `ports:` — reachable only from the API on the internal audit-rail network
+#   • read-only root filesystem; scratch space is a size-capped tmpfs; state is one volume
+#   • every capability dropped (naabu runs a TCP connect scan, so it needs no NET_RAW)
+#   • no-new-privileges, 1 CPU, 1 GiB memory, bounded process count
+services:
+  audit-rail-vapt:
+    profiles: ["vapt"]
+    build:
+      context: ../..
+      dockerfile: _docker/dockerfile/audit-rail-vapt.Dockerfile
+    image: audit-rail-vapt
+    container_name: audit-rail-vapt
+    restart: unless-stopped
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+    environment:
+      VAPT_PAIRING_KEY: ${VAPT_PAIRING_KEY:?set VAPT_PAIRING_KEY (openssl rand -hex 32)}
+      # Extra networks/hosts the scanner must never touch, comma-separated (your Docker
+      # address pools, the database host, the mail relay, …). Always denied regardless:
+      # 169.254.0.0/16, loopback, multicast, reserved space, Docker's default pools and the
+      # audit-rail-* containers.
+      VAPT_DENY_CIDRS: ${VAPT_DENY_CIDRS:-}
+      VAPT_DENY_HOSTS: ${VAPT_DENY_HOSTS:-}
+      VAPT_MAX_CONCURRENT: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    volumes:
+      - audit_rail_vapt_state:/var/lib/vapt
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 256
+    networks:
+      - audit-rail
+
+volumes:
+  audit_rail_vapt_state:
+
+networks:
+  audit-rail:
+    external: true

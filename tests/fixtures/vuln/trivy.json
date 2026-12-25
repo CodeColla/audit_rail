@@ -1,0 +1,11 @@
+{"SchemaVersion":2,"ArtifactName":"registry.acme.test/payments:1.4","ArtifactType":"container_image",
+ "Metadata":{"OS":{"Family":"debian","Name":"12.1"}},
+ "Results":[{"Target":"registry.acme.test/payments:1.4 (debian 12.1)","Class":"os-pkgs","Type":"debian",
+   "Vulnerabilities":[
+    {"VulnerabilityID":"CVE-2023-4911","PkgName":"libc6","InstalledVersion":"2.36-9","FixedVersion":"2.36-9+deb12u3","Severity":"HIGH","Title":"glibc: buffer overflow in ld.so","Description":"Looney Tunables.","PrimaryURL":"https://avd.aquasec.com/nvd/cve-2023-4911","CVSS":{"nvd":{"V3Vector":"CVSS:3.1/AV:L/AC:L/PR:L/UI:N/S:U/C:H/I:H/A:H","V3Score":7.8}}},
+    {"VulnerabilityID":"CVE-2023-4911","PkgName":"libc-bin","InstalledVersion":"2.36-9","FixedVersion":"2.36-9+deb12u3","Severity":"HIGH","Title":"glibc: buffer overflow in ld.so","CVSS":{"nvd":{"V3Score":7.8}}},
+    {"VulnerabilityID":"CVE-2011-3374","PkgName":"apt","InstalledVersion":"2.6.1","Severity":"LOW","Title":"apt: weak key validation"},
+    {"VulnerabilityID":"TEMP-0841856-B18BAF","PkgName":"bash","InstalledVersion":"5.2.15","Severity":"UNKNOWN"}]},
+  {"Target":"Dockerfile","Class":"config","Type":"dockerfile","Misconfigurations":[
+    {"ID":"DS002","Title":"Image user should not be 'root'","Severity":"HIGH","Status":"FAIL","Resolution":"Add 'USER <non root user name>' line to the Dockerfile","Message":"Specify at least 1 USER command"},
+    {"ID":"DS001","Title":"':latest' tag used","Severity":"MEDIUM","Status":"PASS"}]}]}

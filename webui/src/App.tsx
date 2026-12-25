@@ -19,6 +19,12 @@ import Assets from "./pages/registers/Assets";
 import DataInventory from "./pages/registers/DataInventory";
 import ThirdParties from "./pages/registers/ThirdParties";
 import Incidents from "./pages/registers/Incidents";
+import Certificates from "./pages/registers/Certificates";
+import Vulnerabilities from "./pages/security/Vulnerabilities";
+import ScanDetail from "./pages/security/ScanDetail";
+import Findings from "./pages/audits/Findings";
+import ControlTests from "./pages/controls/ControlTests";
+import ControlTestDetail from "./pages/controls/ControlTestDetail";
 import Roles from "./pages/people/Roles";
 import People from "./pages/people/People";
 import Training from "./pages/people/Training";
@@ -37,6 +43,9 @@ import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
 import TrustSettings from "./pages/admin/TrustSettings";
+import Integrations from "./pages/admin/integrations/Integrations";
+import IntegrationDetail from "./pages/admin/integrations/IntegrationDetail";
+import Servers from "./pages/Servers";
 import TrustPage from "./pages/trust/TrustPage";
 import TrustAccess from "./pages/trust/TrustAccess";
 import { RequireCan } from "./components/RequireCan";
@@ -119,6 +128,8 @@ export default function App() {
         <Route path="/assets" element={<Assets />} />
         <Route path="/assets/view/:id" element={<Assets />} />
         <Route path="/data" element={<DataInventory />} />
+        <Route path="/certificates" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
+        <Route path="/certificates/view/:id" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/third-parties" element={<ThirdParties />} />
         <Route path="/third-parties/view/:id" element={<ThirdParties />} />
         <Route path="/incidents" element={<Incidents />} />
@@ -141,6 +152,20 @@ export default function App() {
         <Route path="/admin" element={<RequireCan module="users" what="Administration"><Admin /></RequireCan>} />
         <Route path="/admin/api-tokens" element={<RequireCan module="org" what="API tokens"><ApiTokens /></RequireCan>} />
         <Route path="/admin/trust" element={<RequireCan module="trust_center" what="the trust page"><TrustSettings /></RequireCan>} />
+        {/* [1.4.0 #69 routes] Security → Vulnerabilities, and the org-wide findings register. */}
+        <Route path="/vulnerabilities" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><Vulnerabilities /></RequireCan>} />
+        <Route path="/vulnerabilities/view/:id" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><Vulnerabilities /></RequireCan>} />
+        <Route path="/vulnerabilities/scans/:id" element={<RequireCan module="vulnerabilities" what="vulnerabilities"><ScanDetail /></RequireCan>} />
+        <Route path="/findings" element={<RequireCan module="audits" what="findings"><Findings /></RequireCan>} />
+        <Route path="/control-tests" element={<RequireCan module="control_tests" what="control tests"><ControlTests /></RequireCan>} />
+        <Route path="/control-tests/:id" element={<RequireCan module="control_tests" what="control tests"><ControlTestDetail /></RequireCan>} />
+        <Route path="/findings/view/:id" element={<RequireCan module="audits" what="findings"><Findings /></RequireCan>} />
+        {/* [1.4.0 #36 routes] */}
+        <Route path="/admin/integrations" element={<RequireCan module="connectors" what="Integrations"><Integrations /></RequireCan>} />
+        <Route path="/admin/integrations/:id" element={<RequireCan module="connectors" what="Integrations"><IntegrationDetail /></RequireCan>} />
+        {/* [1.4.0 #56 routes] Security → Servers; a server opens in a drawer over the list. */}
+        <Route path="/servers" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
+        <Route path="/servers/view/:id" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />

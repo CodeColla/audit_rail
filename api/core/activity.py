@@ -24,7 +24,14 @@ def log(
     entity_type: str | None = None,
     entity_id: str | None = None,
     detail: dict | None = None,
+    actor_kind: str | None = None,
+    actor_ip: str | None = None,
+    actor_label: str | None = None,
 ) -> None:
+    """`actor_kind`/`actor_ip`/`actor_label` are for callers that are not a member, e.g. a
+    public download by token (#56: 'external'). Omitted, the column default applies."""
+    extra = {k: v for k, v in (("actor_kind", actor_kind), ("actor_ip", actor_ip),
+                               ("actor_label", actor_label)) if v is not None}
     now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         # Its own connection, so it binds its own tenant: the row must belong to tenant_id even
@@ -39,6 +46,7 @@ def log(
                 entity_id=entity_id,
                 detail=json.dumps(detail) if detail else None,
                 created_at=now,
+                **extra,
             ))
     except Exception as e:  # logging must not break the caller, but must not go silent either
         logger.error(f"activity.log failed for {action} (tenant {tenant_id}): {e}")

@@ -111,6 +111,54 @@ class Settings(BaseSettings):
     # Base URL of the web UI, used to build links inside emails.
     public_base_url: str = "http://localhost:3002"
 
+    # ── [1.4.0 #36] Integrations ────────────────────────────────────────────────
+    # AES-256-GCM key for connector credentials: base64 of exactly 32 bytes
+    # (`openssl rand -base64 32`). Its own key, never JWT_SECRET or TRUST_LINK_SECRET.
+    # CONNECTOR_ENCRYPTION_KEY is the older name and is read only when this one is empty.
+    integrations_secret_key: str = ""
+    connector_encryption_key: str = ""
+    # Comma-separated retired keys, still accepted for decryption so a rotation does not
+    # strand stored credentials. Each successful sync re-encrypts under the current key.
+    integrations_old_secret_keys: str = ""
+    # true on-prem, where the tools sit on the LAN. FALSE on CloudPay: a tenant-supplied URL
+    # must not be able to reach the internal network or cloud metadata.
+    integrations_allow_private_targets: bool = True
+    integrations_http_timeout_seconds: float = 20.0
+    integrations_sync_poll_seconds: int = 300
+    # A RUNNING sync older than this is treated as interrupted and released.
+    integrations_sync_lease_minutes: int = 60
+
+    # ── [1.4.0 #56] Bundled Fleet + offline auditrail-agent ──────────────────────────────
+    # All empty = profile `agent` is not running: the bundled Fleet is not offered and Servers
+    # still lists hosts from any external connector. Internal Docker URLs, never published.
+    fleet_internal_url: str = ""                 # http://audit-rail-fleet:8080
+    agent_builder_url: str = ""                  # http://audit-rail-agent-builder:8000
+    # How installers reach THIS AuditRail on the LAN (https://auditrail.lan). Empty = the
+    # PUBLIC_BASE_URL. Must be https for the pinned one-liners.
+    agent_public_url: str = ""
+    # The gateway port agents enrol through (the only port the agent profile publishes).
+    agent_port: int = 8443
+    agent_download_ttl_hours: int = 24
+    agent_max_downloads: int = 10
+    # The one organisation the bundled Fleet belongs to (free Fleet has no teams). Empty = the
+    # only organisation, or the one that already enabled it.
+    agent_bound_tenant_id: str = ""
+    # A package build (MSI under Wine especially) can take minutes.
+    agent_build_timeout_seconds: float = 900.0
+    # ── [1.4.0 #69] Vulnerability management and the bundled VAPT runner ───────────────────
+    # The runner's internal URL (compose profile `vapt`, never published). Empty = the bundled
+    # scanner is not offered; report imports still work. e.g. http://audit-rail-vapt:8000
+    vapt_runner_url: str = ""
+    # One-time pairing secret shared with the runner's VAPT_PAIRING_KEY. "Enable bundled VAPT"
+    # trades it for a runner token, which is stored encrypted on a `vapt` connector (#36).
+    vapt_pairing_key: str = ""
+    vapt_poll_seconds: int = 60
+    vapt_schedule_poll_minutes: int = 5
+    # A bundled scan still RUNNING after this long is marked FAILED ("runner stopped answering").
+    vapt_scan_timeout_minutes: int = 360
+    # Days before an SLA due date when the owner gets the "due soon" bell.
+    vuln_sla_warn_days: int = 7
+
 
 @lru_cache
 def get_settings() -> Settings:

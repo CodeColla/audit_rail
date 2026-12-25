@@ -12,6 +12,15 @@ comfortable lie:
                    Answered on paper, unprovable in an audit.
   * `covered`    — mapped, applicable, and backed by evidence that has not expired.
 
+`stale` carries a `stale_reason` (#37):
+
+  * `evidence`      — the rule above: no evidence, or only expired evidence.
+  * `failing_test`  — EVERY mapped applicable control has at least one enabled automated test
+                      and EVERY one of those tests is failing with no active exception. Fresh
+                      evidence does not save it: the test shows the control is broken now. A
+                      clause with any control lacking a test keeps the evidence rule, so
+                      controls nobody automated behave exactly as before.
+
 Evidence freshness reuses `util.evidence_status` (`valid | expiring | expired | no_expiry`), the
 same helper the control list and the evidence-gap view use. `expiring` still counts as covered —
 it is a warning, not a gap — and `no_expiry` counts too, because plenty of real evidence (a signed
@@ -22,6 +31,7 @@ from __future__ import annotations
 
 from sqlalchemy import func, select
 
+from api.control_tests.engine import tests_by_control
 from api.core.database import t
 from api.core.util import evidence_status, natural_key, today_iso
 
@@ -107,21 +117,27 @@ def compute(conn, tenant_id: str, framework_id: str) -> dict:
                                                    fc.c.tenant_id == tenant_id)).mappings(),
                      key=lambda x: (x["sort_order"], natural_key(x["ref"])))
     templates = suggested_templates(conn, tenant_id, [cl["id"] for cl in clauses])
+    tested = tests_by_control(conn, tenant_id)
 
     out, tally = [], {"covered": 0, "stale": 0, "uncovered": 0}
     for cl in clauses:
         controls = [x for x in by_clause.get(cl["id"], []) if x["applicability"] == "applicable"]
         fresh = [freshness(x["id"]) for x in controls]
+        failing_tests: list[str] = []
         if not controls:
-            state = "uncovered"
+            state, reason = "uncovered", None
+        elif all(x["id"] in tested and tested[x["id"]]["failing"] for x in controls):
+            state, reason = "stale", "failing_test"
+            failing_tests = sorted({n for x in controls for n in tested[x["id"]]["failing_tests"]})
         elif any(f not in ("none", "expired") for f in fresh):
-            state = "covered"
+            state, reason = "covered", None
         else:
-            state = "stale"
+            state, reason = "stale", "evidence"
         tally[state] += 1
         dated = [latest[x["id"]] for x in controls if latest.get(x["id"])]
         out.append({
             "id": cl["id"], "ref": cl["ref"], "title": cl["title"], "state": state,
+            "stale_reason": reason, "failing_tests": failing_tests,
             "controls": [{"id": x["id"], "code": x["code"], "statement": x["statement"]}
                          for x in controls],
             "evidence": {
