@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<report id="7a1e-report" format_id="a994b278-1f62-11e1-96ac-406186ea4fc5" extension="xml" content_type="text/xml">
+<owner><name>admin</name></owner>
+<report id="7a1e-report">
+<host><ip>192.168.10.20</ip><hostname>db01.lan</hostname><start>2026-12-01T10:00:00Z</start></host>
+<host><ip>192.168.10.21</ip></host>
+<results start="1" max="100">
+<result id="r1">
+<name>OpenSSH Multiple Vulnerabilities</name>
+<host>192.168.10.20<asset asset_id="a1"/><hostname>db01.lan</hostname></host>
+<port>22/tcp</port>
+<nvt oid="1.3.6.1.4.1.25623.1.0.123456">
+<type>nvt</type><name>OpenSSH &lt; 9.3p2 Remote Code Execution</name>
+<cvss_base>9.8</cvss_base>
+<severities score="9.8"><severity type="cvss_base_v3"><value>CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H</value></severity></severities>
+<tags>cvss_base_vector=AV:N/AC:L/Au:N/C:C/I:C/A:C|summary=OpenSSH is prone to RCE.|solution=Update to 9.3p2.|solution_type=VendorFix</tags>
+<solution type="VendorFix">Update to version 9.3p2 or later.</solution>
+<refs><ref type="cve" id="CVE-2023-38408"/><ref type="url" id="https://example.test"/></refs>
+</nvt>
+<threat>High</threat>
+<severity>9.8</severity>
+<description>Installed version: 8.9p1</description>
+</result>
+<result id="r2">
+<name>TCP timestamps</name>
+<host>192.168.10.21</host>
+<port>general/tcp</port>
+<nvt oid="1.3.6.1.4.1.25623.1.0.80091"><name>TCP Timestamps Information Disclosure</name><cvss_base>2.6</cvss_base>
+<tags>summary=The remote host implements TCP timestamps.|solution=Disable TCP timestamps.</tags></nvt>
+<threat>Low</threat><severity>2.6</severity><description>It was detected that the host implements RFC1323.</description>
+</result>
+<result id="r3">
+<name>OS Detection</name>
+<host>192.168.10.21</host><port>general/tcp</port>
+<nvt oid="1.3.6.1.4.1.25623.1.0.105937"><name>OS Detection Consolidation</name><cvss_base>0.0</cvss_base></nvt>
+<threat>Log</threat><severity>0.0</severity><description>Best matching OS: Debian 12</description>
+</result>
+<result id="r4">
+<name>Weak TLS</name>
+<host>192.168.10.20</host><port>443/tcp</port>
+<nvt oid="1.3.6.1.4.1.25623.1.0.117274"><name>SSL/TLS: Deprecated TLSv1.0 and TLSv1.1 Protocol Detection</name><cvss_base>4.3</cvss_base></nvt>
+<threat>Medium</threat><severity>4.3</severity><description>TLSv1.0 is enabled.</description>
+</result>
+</results>
+</report>
+</report>

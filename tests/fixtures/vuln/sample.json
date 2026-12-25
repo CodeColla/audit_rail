@@ -1,0 +1,3 @@
+{"scanner":"in-house","findings":[
+ {"name":"Open S3 bucket","severity":"CRITICAL","host":"s3://acme-backups","description":"Bucket is world-readable","fix":"Block public access","id":"S3-PUBLIC"},
+ {"title":"Weak password policy","risk":"5.0","asset":"ad.acme.test","remediation":"Enforce 14 characters","rule_id":"PW-1"}]}

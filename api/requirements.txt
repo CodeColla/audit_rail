@@ -46,6 +46,11 @@ loguru>=0.7
 cryptography>=42
 httpx>=0.28
 
+# [1.4.0 #69] Scanner report imports (.nessus, OpenVAS, Burp, Nmap XML) are uploaded by users,
+# so they are parsed with defusedxml, never the stdlib xml modules: it refuses DTDs, entity
+# expansion (billion laughs) and external entities (XXE).
+defusedxml>=0.7.1
+
 # Dev/test
 pytest>=8.0
 # pypdf is a hard dependency of xhtml2pdf, so it is always present wherever the renderer is.

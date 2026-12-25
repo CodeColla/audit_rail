@@ -75,6 +75,12 @@ MODULES: dict[str, tuple[str, ...]] = {
     # [1.4.0 #36] Integrations. Connecting a tool stores its credentials, so ADD/EDIT/DELETE
     # are admin acts (see EDITOR_EXCLUDED); everyone with VIEW sees status and sync history.
     "connectors":    CRUD,
+    # [1.4.0 #69] Vulnerability management. ADD = import a scanner report; EDIT = triage
+    # (owner, status, retest evidence, links to controls/findings/risks/tasks); APPROVE = accept
+    # a risk, mark a false positive, manage the scan allow-list, start or schedule a bundled
+    # scan, and set the SLA policy. Active scanning needs written authorisation, so APPROVE is
+    # an admin act (EDITOR_EXCLUDED).
+    "vulnerabilities": CRUD + (APPROVE,),
 }
 
 #: Human labels for the role editor.
@@ -89,6 +95,7 @@ MODULE_LABELS = {
     "obligations": "Obligations", "tasks": "Tasks", "training": "Training",
     "reports": "Reports", "trust_center": "Trust page",
     "connectors": "Integrations",                                   # [1.4.0 #36]
+    "vulnerabilities": "Vulnerabilities",                           # [1.4.0 #69]
 }
 
 
@@ -102,6 +109,7 @@ EDITOR_EXCLUDED = {
     ("trust_center", EDIT),
     ("risks", APPROVE),                                             # [#66]
     ("connectors", ADD), ("connectors", EDIT),                      # [1.4.0 #36]
+    ("vulnerabilities", APPROVE),                                   # [1.4.0 #69]
 }
 
 

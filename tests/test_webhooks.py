@@ -38,6 +38,7 @@ def test_event_catalogue_is_the_issue_scope():
         "training.completed", "training.overdue",   # #31
         "access_review.completed",          # #32
         "certificate.expiring",             # #68
+        "vulnerability.sla_breached", "vulnerability.scan_completed",   # #69
     }
 
 

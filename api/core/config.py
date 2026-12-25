@@ -128,6 +128,20 @@ class Settings(BaseSettings):
     # A RUNNING sync older than this is treated as interrupted and released.
     integrations_sync_lease_minutes: int = 60
 
+    # ── [1.4.0 #69] Vulnerability management and the bundled VAPT runner ───────────────────
+    # The runner's internal URL (compose profile `vapt`, never published). Empty = the bundled
+    # scanner is not offered; report imports still work. e.g. http://audit-rail-vapt:8000
+    vapt_runner_url: str = ""
+    # One-time pairing secret shared with the runner's VAPT_PAIRING_KEY. "Enable bundled VAPT"
+    # trades it for a runner token, which is stored encrypted on a `vapt` connector (#36).
+    vapt_pairing_key: str = ""
+    vapt_poll_seconds: int = 60
+    vapt_schedule_poll_minutes: int = 5
+    # A bundled scan still RUNNING after this long is marked FAILED ("runner stopped answering").
+    vapt_scan_timeout_minutes: int = 360
+    # Days before an SLA due date when the owner gets the "due soon" bell.
+    vuln_sla_warn_days: int = 7
+
 
 @lru_cache
 def get_settings() -> Settings:

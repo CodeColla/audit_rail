@@ -10,6 +10,7 @@
 #              push    Push built images (needs REGISTRY, refuses a dirty tree)
 #
 #   IDs        0  all          1  api          2  ui          3  postgres (local dev only)
+#              4  landing      6  vapt (optional bundled scanner, compose profile `vapt`)
 #
 #   REGISTRY=registry.example.com/you ./_docker/scripts/service_ctl.sh push 0
 #
@@ -27,6 +28,7 @@ REGISTRY="${REGISTRY:-}"                 # e.g. registry.example.com/iesg  (no t
 API_IMAGE="${API_IMAGE:-audit-rail-api}"
 UI_IMAGE="${UI_IMAGE:-audit-rail-ui}"
 LANDING_IMAGE="${LANDING_IMAGE:-audit-rail-landing}"
+VAPT_IMAGE="${VAPT_IMAGE:-audit-rail-vapt}"
 
 RED=$'\033[0;31m'; GREEN=$'\033[0;32m'; YELLOW=$'\033[1;33m'
 CYAN=$'\033[0;36m'; BOLD=$'\033[1m'; DIM=$'\033[2m'; NC=$'\033[0m'
@@ -43,6 +45,9 @@ ${BOLD}Audit Rail — service control${NC}
   2    ui          SPA served by nginx                 8080
   3    postgres    ${DIM}Local dev database only${NC}             5434
   4    landing     Static marketing site served by nginx  8081
+  6    vapt        ${DIM}Optional bundled scanner (Nuclei, naabu, Trivy)${NC}  internal only
+
+  ${DIM}vapt is never part of \`all\`: it is opt-in per install. See _docker/VAPT.md.${NC}
 
   The image tag is derived from git automatically — see below.
 EOF
@@ -55,11 +60,12 @@ case "$CMD" in -h|--help|help) usage; exit 0 ;; esac
 
 # id -> service name
 case "$TARGET" in
-  0) SERVICES=(api ui landing) ;;        # postgres is dev-only; `all` never touches it
+  0) SERVICES=(api ui landing) ;;        # postgres is dev-only and vapt is opt-in; `all` touches neither
   1) SERVICES=(api) ;;
   2) SERVICES=(ui) ;;
   3) SERVICES=(postgres) ;;
   4) SERVICES=(landing) ;;
+  6) SERVICES=(vapt) ;;
   *) echo "${RED}unknown id: $TARGET${NC}"; usage; exit 2 ;;
 esac
 
@@ -118,7 +124,7 @@ generate_host_sql() {
   echo "  host.sql  $(wc -l < "$out") lines"
 }
 
-image_for() { case "$1" in api) echo "$API_IMAGE" ;; ui) echo "$UI_IMAGE" ;; landing) echo "$LANDING_IMAGE" ;; esac; }
+image_for() { case "$1" in api) echo "$API_IMAGE" ;; ui) echo "$UI_IMAGE" ;; landing) echo "$LANDING_IMAGE" ;; vapt) echo "$VAPT_IMAGE" ;; esac; }
 
 build_one() {
   local svc="$1" image; image="$(image_for "$svc")"
@@ -182,10 +188,13 @@ case "$CMD" in
     for s in "${SERVICES[@]}"; do
       f="$(compose_file "$s")"
       [ -f "$f" ] || { echo "${RED}no compose file: $f${NC}" >&2; exit 1; }
+      # The scanner's service sits behind a compose profile so nothing else can start it by
+      # accident; asking for id 6 by name is the explicit opt-in.
+      PROFILE_ARGS=(); [ "$s" = vapt ] && PROFILE_ARGS=(--profile vapt)
       case "$CMD" in
-        up)   docker compose -f "$f" up -d ;;
-        down) docker compose -f "$f" down ;;
-        logs) docker compose -f "$f" logs -f ;;
+        up)   docker compose -f "$f" "${PROFILE_ARGS[@]}" up -d ;;
+        down) docker compose -f "$f" "${PROFILE_ARGS[@]}" down ;;
+        logs) docker compose -f "$f" "${PROFILE_ARGS[@]}" logs -f ;;
       esac
     done
     ;;

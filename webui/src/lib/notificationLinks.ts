@@ -19,6 +19,10 @@ export type NotificationRow = {
 const ROUTES: Record<string, (id: string) => string> = {
   // #68
   certificate: (id) => `/certificates/view/${id}`,
+  // #69: a digest bell ("5 vulnerabilities breached their SLA") has no single id.
+  vulnerability: (id) => (id ? `/vulnerabilities/view/${id}` : "/vulnerabilities"),
+  vuln_scan: (id) => (id ? `/vulnerabilities/scans/${id}` : "/vulnerabilities"),
+  finding: (id) => (id ? `/findings/view/${id}` : "/findings"),
   // Tasks have no per-task route; the list is where an overdue run is completed.
   task: () => "/tasks",
   risk: (id) => `/risks/view/${id}`,

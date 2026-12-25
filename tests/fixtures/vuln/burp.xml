@@ -1,0 +1,38 @@
+<?xml version="1.0"?>
+<!DOCTYPE issues>
+<issues burpVersion="2024.1.1" exportTime="Tue Dec 01 10:00:00 IST 2026">
+  <issue>
+    <serialNumber>1001</serialNumber>
+    <type>1049088</type>
+    <name>SQL injection</name>
+    <host ip="203.0.113.10">https://portal.acme.test</host>
+    <path><![CDATA[/login]]></path>
+    <location><![CDATA[/login [username parameter]]]></location>
+    <severity>High</severity>
+    <confidence>Certain</confidence>
+    <issueBackground><![CDATA[<p>SQL injection vulnerabilities arise when user-controllable data is incorporated into database SQL queries.</p>]]></issueBackground>
+    <remediationBackground><![CDATA[<p>Use <b>parameterized queries</b>.</p>]]></remediationBackground>
+    <issueDetail><![CDATA[The <b>username</b> parameter appears to be vulnerable.]]></issueDetail>
+    <requestresponse><request method="POST" base64="true"><![CDATA[UE9TVCAvbG9naW4gSFRUUC8xLjENCkhvc3Q6IHBvcnRhbC5hY21lLnRlc3QNCg0KdXNlcm5hbWU9YSc=]]></request></requestresponse>
+  </issue>
+  <issue>
+    <serialNumber>1002</serialNumber>
+    <type>5244416</type>
+    <name>Cookie without HttpOnly flag set</name>
+    <host ip="203.0.113.10">https://portal.acme.test</host>
+    <path><![CDATA[/]]></path>
+    <location><![CDATA[/]]></location>
+    <severity>Low</severity>
+    <confidence>Tentative</confidence>
+    <issueBackground><![CDATA[If the HttpOnly attribute is set on a cookie, then the cookie's value cannot be read by client-side JavaScript.]]></issueBackground>
+  </issue>
+  <issue>
+    <serialNumber>1003</serialNumber>
+    <type>8389632</type>
+    <name>Strict transport security not enforced</name>
+    <host ip="203.0.113.10">https://portal.acme.test</host>
+    <path><![CDATA[/]]></path>
+    <severity>Information</severity>
+    <confidence>Certain</confidence>
+  </issue>
+</issues>

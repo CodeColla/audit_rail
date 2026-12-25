@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<?xml-stylesheet href="file:///usr/bin/../share/nmap/nmap.xsl" type="text/xsl"?>
+<nmaprun scanner="nmap" args="nmap -sV --script vulners,vuln -oX nmap.xml 10.30.0.0/29" start="1764583200" version="7.94" xmloutputversion="1.05">
+<host starttime="1764583200" endtime="1764583300"><status state="up" reason="syn-ack"/>
+<address addr="10.30.0.2" addrtype="ipv4"/>
+<hostnames><hostname name="mail.acme.test" type="PTR"/></hostnames>
+<ports>
+<port protocol="tcp" portid="22"><state state="open" reason="syn-ack"/><service name="ssh" product="OpenSSH" version="8.2p1"/>
+<script id="vulners" output="cpe:/a:openbsd:openssh:8.2p1: CVE-2020-15778 6.8">
+<table key="cpe:/a:openbsd:openssh:8.2p1">
+<table><elem key="is_exploit">false</elem><elem key="cvss">6.8</elem><elem key="id">CVE-2020-15778</elem><elem key="type">cve</elem></table>
+<table><elem key="is_exploit">true</elem><elem key="cvss">9.8</elem><elem key="id">CVE-2023-38408</elem><elem key="type">cve</elem></table>
+<table><elem key="is_exploit">true</elem><elem key="cvss">7.5</elem><elem key="id">PACKETSTORM:12345</elem><elem key="type">packetstorm</elem></table>
+</table>
+</script>
+</port>
+<port protocol="tcp" portid="443"><state state="open" reason="syn-ack"/><service name="https" product="nginx" version="1.18.0"/>
+<script id="ssl-heartbleed" output="&#xa;  VULNERABLE:&#xa;  The Heartbleed Bug is a serious vulnerability in OpenSSL.&#xa;    State: VULNERABLE&#xa;    Risk factor: High&#xa;    IDs:  CVE:CVE-2014-0160&#xa;"/>
+</port>
+<port protocol="tcp" portid="8080"><state state="closed" reason="reset"/><service name="http-proxy"/></port>
+</ports>
+</host>
+<host starttime="1764583200" endtime="1764583300"><status state="down" reason="no-response"/>
+<address addr="10.30.0.3" addrtype="ipv4"/>
+</host>
+<runstats><finished time="1764583300"/></runstats>
+</nmaprun>
