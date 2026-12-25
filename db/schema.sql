@@ -2326,6 +2326,335 @@ CREATE INDEX ix_tp_countries     ON third_parties USING gin (countries);
 CREATE INDEX ix_are_roles        ON access_review_entries USING gin (roles);
 
 
+-- ══ 1.4.0 #68 — certificates, licences and subscriptions ═════════════════════════════
+-- Mirrors db/migrations/68-certificates-licenses.sql; change both together. Sits before the
+-- VIEWS and the final RLS loop so a fresh build gets tenant_isolation on all four tables.
+-- The expiry badge (valid / expiring_30 / … / renewed) is computed by the API, never stored.
+-- `reference` is a serial, licence ID or contract number. Never a licence KEY or private key:
+-- this table is readable by anyone with certificates.view.
+CREATE TABLE certificates_licenses (
+    id                      text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id               text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name                    text NOT NULL,
+    kind                    text NOT NULL
+                            CHECK (kind IN ('TLS_CERTIFICATE', 'SOFTWARE_LICENSE', 'SUBSCRIPTION', 'OTHER')),
+    issuer_vendor           text,
+    vendor_third_party_id   text,
+    version                 text,
+    reference               text,
+    common_name             text,
+    subject_alt_names       text[] NOT NULL DEFAULT '{}',
+    seats                   integer CHECK (seats IS NULL OR seats >= 0),
+    start_date              iso_ts,
+    expiry_date             iso_ts,                 -- NULL = perpetual
+    renewal_owner_person_id text,
+    lifecycle_status        text NOT NULL DEFAULT 'ACTIVE'
+                            CHECK (lifecycle_status IN ('ACTIVE', 'RENEWED', 'RETIRED')),
+    renewed_by_id           text,
+    auto_renew              boolean NOT NULL DEFAULT false,
+    cost_amount             numeric(12,2),
+    cost_currency           text,
+    notes                   text,
+    file_id                 text,
+    created_by_user_id      text REFERENCES users(id) ON DELETE SET NULL,
+    created_at              iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at              iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT certs_renewed_has_successor CHECK (lifecycle_status <> 'RENEWED' OR renewed_by_id IS NOT NULL),
+    CONSTRAINT certs_dates_ordered CHECK (start_date IS NULL OR expiry_date IS NULL OR start_date <= expiry_date),
+    CONSTRAINT certs_not_own_successor CHECK (renewed_by_id IS DISTINCT FROM id),
+    CONSTRAINT certs_vendor_fk FOREIGN KEY (vendor_third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE SET NULL (vendor_third_party_id),
+    CONSTRAINT certs_owner_fk FOREIGN KEY (renewal_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    -- Deleting a successor would leave its predecessor RENEWED with no successor, which the
+    -- CHECK above refuses; the API reverts the predecessor to ACTIVE first.
+    CONSTRAINT certs_renewed_by_fk FOREIGN KEY (renewed_by_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE SET NULL (renewed_by_id),
+    CONSTRAINT certs_file_fk FOREIGN KEY (file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX ix_certs_expiry ON certificates_licenses (tenant_id, expiry_date)
+    WHERE lifecycle_status = 'ACTIVE' AND expiry_date IS NOT NULL;
+CREATE INDEX ix_certs_tenant ON certificates_licenses (tenant_id, kind);
+CREATE TRIGGER trg_certificates_licenses_updated BEFORE UPDATE ON certificates_licenses
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- The applications, systems and services a certificate or licence supports.
+CREATE TABLE certificate_assets (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    asset_id       text NOT NULL,
+    created_at     iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, asset_id),
+    CONSTRAINT cert_assets_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT cert_assets_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_cert_assets_asset ON certificate_assets (asset_id);
+CREATE TRIGGER trg_certificate_assets_tenant BEFORE INSERT ON certificate_assets
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+
+CREATE TABLE certificate_data_items (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    data_item_id   text NOT NULL,
+    created_at     iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, data_item_id),
+    CONSTRAINT cert_data_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT cert_data_item_fk FOREIGN KEY (data_item_id, tenant_id)
+        REFERENCES data_items (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_cert_data_items_item ON certificate_data_items (data_item_id);
+CREATE TRIGGER trg_certificate_data_items_tenant BEFORE INSERT ON certificate_data_items
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+
+-- Each (certificate, expiry date, threshold) alerts once, the same idea as webhook_expiry_marks.
+-- Keyed by expiry_date so a corrected or extended expiry starts a fresh 90/60/30/0 cycle.
+CREATE TABLE certificate_expiry_marks (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    certificate_id text NOT NULL,
+    expiry_date    iso_ts NOT NULL,
+    threshold_days smallint NOT NULL CHECK (threshold_days IN (90, 60, 30, 0)),
+    notified_at    iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (certificate_id, expiry_date, threshold_days),
+    CONSTRAINT cert_marks_cert_fk FOREIGN KEY (certificate_id, tenant_id)
+        REFERENCES certificates_licenses (id, tenant_id) ON DELETE CASCADE
+);
+CREATE TRIGGER trg_certificate_expiry_marks_tenant BEFORE INSERT ON certificate_expiry_marks
+    FOR EACH ROW EXECUTE FUNCTION inherit_tenant('certificates_licenses', 'certificate_id');
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 68 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON certificates_licenses, certificate_assets,
+              certificate_data_items, certificate_expiry_marks TO app_rw;
+    END IF;
+END $$;
+
+
+-- =====================================================================================
+-- ══ 1.4.0 #66 ══ RISK ASSESSMENT — methodology, treatment actions, reviews, approval
+-- Mirrored by db/migrations/66-risk-assessment.sql. If you change one, change the other.
+-- =====================================================================================
+
+-- Approval workflow on the risk itself. Every pre-1.4.0 risk starts as DRAFT: none was ever
+-- approved in the tool, and backfilling APPROVED would claim a sign-off that never happened.
+-- review_reminded_for is the job's dedupe marker (api/jobs/risk_reviews.py): the review date a
+-- due-soon reminder went out for, or the day an overdue one did.
+ALTER TABLE risks
+    ADD COLUMN approval_status text NOT NULL DEFAULT 'DRAFT'
+        CONSTRAINT risks_approval_status_check
+        CHECK (approval_status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'ACCEPTED')),
+    ADD COLUMN submitted_at            iso_ts,
+    ADD COLUMN submitted_by_user_id    text REFERENCES users(id),
+    ADD COLUMN approved_at             iso_ts,
+    ADD COLUMN approved_by_user_id     text REFERENCES users(id),
+    ADD COLUMN approval_comment        text,
+    ADD COLUMN review_frequency_months smallint
+        CONSTRAINT risks_review_frequency_months_check CHECK (review_frequency_months > 0),
+    ADD COLUMN last_reviewed_at        iso_ts,
+    ADD COLUMN review_reminded_for     iso_ts,
+    ADD CONSTRAINT risks_approved_needs_who CHECK (approval_status NOT IN ('APPROVED', 'ACCEPTED')
+        OR (approved_at IS NOT NULL AND approved_by_user_id IS NOT NULL));
+
+-- One row per organisation; no row means the code defaults in api/domain/risk_methodology.py.
+-- matrix_size is pinned to 5 for 1.4.0 and kept as a column so a later 3x3 is a CHECK change.
+CREATE TABLE risk_methodologies (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL UNIQUE REFERENCES tenants(id) ON DELETE RESTRICT,
+    matrix_size        smallint NOT NULL DEFAULT 5 CHECK (matrix_size = 5),
+    appetite_max_score smallint NOT NULL DEFAULT 8 CHECK (appetite_max_score BETWEEN 1 AND 25),
+    updated_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id)
+);
+
+CREATE TABLE risk_scale_levels (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    axis       text NOT NULL CHECK (axis IN ('LIKELIHOOD', 'IMPACT')),
+    level      smallint NOT NULL CHECK (level BETWEEN 1 AND 5),
+    label      text NOT NULL,
+    definition text,
+    PRIMARY KEY (tenant_id, axis, level)
+);
+
+-- Coverage of 1..25 with no gap or overlap is checked by the API (a set-wide rule a row
+-- CHECK cannot express); the row CHECKs keep each band sane on its own.
+CREATE TABLE risk_bands (
+    tenant_id text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    band      text NOT NULL CHECK (band IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    min_score smallint NOT NULL,
+    max_score smallint NOT NULL,
+    colour    text NOT NULL CHECK (colour ~ '^#[0-9a-fA-F]{6}$'),
+    PRIMARY KEY (tenant_id, band),
+    CHECK (1 <= min_score AND min_score <= max_score AND max_score <= 25)
+);
+
+CREATE TABLE risk_treatment_actions (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id             text NOT NULL,
+    title               text NOT NULL,
+    description         text,
+    owner_person_id     text,
+    due_at              iso_ts,
+    status              text NOT NULL DEFAULT 'PLANNED'
+                            CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'DONE', 'CANCELLED')),
+    completed_at        iso_ts,
+    completion_note     text,
+    evidence_id         text,
+    task_id             text,
+    overdue_notified_at iso_ts,
+    created_by_user_id  text REFERENCES users(id),
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT rta_done_has_completed_at CHECK (status <> 'DONE' OR completed_at IS NOT NULL),
+    FOREIGN KEY (risk_id, tenant_id)         REFERENCES risks    (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people   (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (evidence_id, tenant_id)     REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id),
+    FOREIGN KEY (task_id, tenant_id)         REFERENCES tasks    (id, tenant_id) ON DELETE SET NULL (task_id)
+);
+
+-- Append-only reassessment snapshots: the scores, treatment and actions AS AT each review.
+-- before_scores holds the scores the review replaced, so a timeline shows before -> after.
+-- Person and user references are RESTRICT, never SET NULL: SET NULL is an UPDATE, which the
+-- immutability trigger refuses, so it would make the person undeletable with an opaque error.
+CREATE TABLE risk_reviews (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id             text NOT NULL,
+    reviewed_at         iso_ts NOT NULL,
+    reviewer_person_id  text,
+    reviewer_user_id    text REFERENCES users(id),
+    inherent_likelihood smallint,
+    inherent_impact     smallint,
+    inherent_score      smallint,
+    inherent_band       text,
+    residual_likelihood smallint,
+    residual_impact     smallint,
+    residual_score      smallint,
+    residual_band       text,
+    treatment           text,
+    status              text,
+    approval_status     text,
+    outcome             text NOT NULL DEFAULT 'NO_CHANGE'
+                            CHECK (outcome IN ('NO_CHANGE', 'RESCORED', 'CLOSED', 'ESCALATED')),
+    notes               text,
+    next_review_at      iso_ts,
+    before_scores       jsonb NOT NULL DEFAULT '{}',
+    actions_snapshot    jsonb NOT NULL DEFAULT '[]',
+    seq                 bigserial NOT NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (risk_id, tenant_id)            REFERENCES risks  (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (reviewer_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- Append-only approval trail. seq orders events inside one second.
+CREATE TABLE risk_approval_events (
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id     text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    risk_id       text NOT NULL,
+    action        text NOT NULL CHECK (action IN ('SUBMITTED', 'APPROVED', 'ACCEPTED', 'RETURNED', 'RESET')),
+    from_status   text,
+    to_status     text,
+    actor_user_id text NOT NULL REFERENCES users(id),
+    comment       text,
+    created_at    iso_ts NOT NULL DEFAULT now_iso(),
+    seq           bigserial NOT NULL,
+    UNIQUE (id, tenant_id),
+    FOREIGN KEY (risk_id, tenant_id) REFERENCES risks (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_rta_open ON risk_treatment_actions (tenant_id, due_at)
+    WHERE status IN ('PLANNED', 'IN_PROGRESS');
+CREATE INDEX ix_rta_risk ON risk_treatment_actions (risk_id);
+CREATE INDEX ix_risk_reviews_risk ON risk_reviews (risk_id, reviewed_at DESC, seq DESC);
+CREATE INDEX ix_risk_approval_events_risk ON risk_approval_events (risk_id, seq);
+CREATE INDEX ix_risks_approval ON risks (tenant_id, approval_status);
+
+CREATE TRIGGER trg_risk_methodologies_updated BEFORE UPDATE ON risk_methodologies
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_risk_treatment_actions_updated BEFORE UPDATE ON risk_treatment_actions
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: both cascade from risks (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_risk_reviews_immutable BEFORE UPDATE ON risk_reviews
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+CREATE TRIGGER trg_risk_approval_events_immutable BEFORE UPDATE ON risk_approval_events
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+-- ══ 1.4.0 #67 ══ Annual cybersecurity calendar (inside Tasks) ═════════════════════════════
+-- Mirrors db/migrations/67-cyber-calendar.sql; change both together. RLS comes from the loop at
+-- the end of this file. An activity is the plan ("quarterly VAPT"); its occurrences are the
+-- dated instances, materialised per year by api/domain/compliance_calendar.ensure_year() so
+-- each one carries its own status, notes and evidence. Overdue is derived, never stored (the
+-- v_work_queue rule): due_date < today AND status IN ('PLANNED', 'IN_PROGRESS').
+-- Recurrence reuses the tasks vocabulary (half-yearly = MONTHLY x 6); NULL frequency = one-off.
+CREATE TABLE calendar_activities (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    title              text NOT NULL,
+    description        text,
+    activity_type      text NOT NULL,             -- lookup_values kind 'calendar_activity_type'
+    department         text,                      -- lookup_values kind 'department'
+    owner_person_id    text,
+    start_date         iso_ts NOT NULL,
+    end_date           iso_ts,
+    frequency          text CHECK (frequency IN ('DAILY', 'WEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY')),
+    interval_count     integer CHECK (interval_count IS NULL OR interval_count > 0),
+    task_id            text,
+    control_id         text,
+    status             text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'ARCHIVED')),
+    created_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ca_recurrence_shape CHECK ((frequency IS NULL) = (interval_count IS NULL)),
+    CONSTRAINT ca_end_after_start CHECK (end_date IS NULL OR end_date >= start_date),
+    FOREIGN KEY (owner_person_id, tenant_id) REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    FOREIGN KEY (task_id, tenant_id)    REFERENCES tasks (id, tenant_id) ON DELETE SET NULL (task_id),
+    FOREIGN KEY (control_id, tenant_id) REFERENCES controls (id, tenant_id) ON DELETE SET NULL (control_id)
+);
+
+-- UNIQUE (activity_id, due_date) is what makes ensure_year() idempotent. `rescheduled_from`
+-- keeps the series date an occurrence was moved away from, so regenerating the year does not
+-- put a second occurrence back on the date the user deliberately moved it off.
+CREATE TABLE calendar_occurrences (
+    id                   text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    activity_id          text NOT NULL,
+    due_date             iso_ts NOT NULL,
+    rescheduled_from     iso_ts,
+    status               text NOT NULL DEFAULT 'PLANNED'
+                             CHECK (status IN ('PLANNED', 'IN_PROGRESS', 'DONE', 'SKIPPED')),
+    completed_at         iso_ts,
+    completed_by_user_id text REFERENCES users(id),
+    evidence_id          text,
+    task_run_id          text,
+    notes                text,
+    due_soon_notified_at iso_ts,
+    overdue_notified_at  iso_ts,
+    created_at           iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (activity_id, due_date),
+    CONSTRAINT co_done_has_completed_at CHECK (status <> 'DONE' OR completed_at IS NOT NULL),
+    FOREIGN KEY (activity_id, tenant_id) REFERENCES calendar_activities (id, tenant_id) ON DELETE CASCADE,
+    FOREIGN KEY (evidence_id, tenant_id) REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id),
+    FOREIGN KEY (task_run_id, tenant_id) REFERENCES task_runs (id, tenant_id) ON DELETE SET NULL (task_run_id)
+);
+CREATE INDEX ix_cal_occ_year ON calendar_occurrences (tenant_id, due_date);
+CREATE INDEX ix_cal_act_type ON calendar_activities (tenant_id, activity_type);
+CREATE TRIGGER trg_calendar_activities_updated BEFORE UPDATE ON calendar_activities
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_calendar_occurrences_updated BEFORE UPDATE ON calendar_occurrences
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+
 -- =====================================================================================
 -- ══ 1.4.0 #36 ══ INTEGRATIONS: connectors, syncs, collected evidence, hosts
 -- Mirrored in db/migrations/36-integrations.sql. If you change one, change the other.

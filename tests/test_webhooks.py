@@ -37,6 +37,7 @@ def test_event_catalogue_is_the_issue_scope():
         "soa.exported",                     # #29
         "training.completed", "training.overdue",   # #31
         "access_review.completed",          # #32
+        "certificate.expiring",             # #68
     }
 
 
