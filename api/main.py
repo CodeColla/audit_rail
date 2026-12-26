@@ -253,7 +253,17 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("control_test_runs", "suppressed_by_exception_id"),
                        ("control_test_findings", "last_failing_run_id"))],
     # [1.5.0 #34 columns]
-    # [1.5.0 #35 columns]
+    # [1.5.0 #35 columns] one sentinel per new table.
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/35-vendor-assessments.sql")
+      for tbl, col in (("vendor_questionnaire_templates", "scoring_config"),
+                       ("vendor_questionnaire_template_items", "fail_values"),
+                       ("vendor_profiles", "tier_override"),
+                       ("vendor_questionnaires", "token_hash"),
+                       ("vendor_questionnaire_answers", "is_failed"),
+                       ("vendor_questionnaire_files", "uploaded_by"),
+                       ("vendor_questionnaire_findings", "finding_id"),
+                       ("vendor_assessment_tasks", "kind"),
+                       ("vendor_reassessment_marks", "threshold_days"))],
 ]
 
 
@@ -499,7 +509,12 @@ app.include_router(control_tests.router, prefix="/api")
 
 # [1.5.0 #34 router]
 
-# [1.5.0 #35 routers]
+# [1.5.0 #35 routers] Vendor assessments. `router` holds only /third-parties/{tp_id}/<3+ segments>
+# paths (registers' GET /third-parties/{tp_id} would capture a 2-segment one); aggregates live on
+# /vendor-assessments.
+from api.routers import vendor_assessments  # noqa: E402
+app.include_router(vendor_assessments.router, prefix="/api")
+app.include_router(vendor_assessments.agg_router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
@@ -515,7 +530,10 @@ app.include_router(trust_center.public_router, prefix="/api")
 from api.routers import agent_public  # noqa: E402
 app.include_router(agent_public.public_router, prefix="/api")
 
-# [1.5.0 #35 public router]
+# [1.5.0 #35 public router] PUBLIC, unauthenticated: the vendor questionnaire form. Same shape as
+# the agent installer: tenant id in the URL, sha256(token) looked up under RLS.
+from api.routers import vendor_public  # noqa: E402
+app.include_router(vendor_public.public_router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

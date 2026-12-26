@@ -9,7 +9,7 @@ import { Card, cn, Drawer, inputCls, Loading, PageHead, Pill } from "../../lib/u
 import { OwnerSelect } from "../registers/Registers";
 import { SEV_LABEL, SEV_TONE, Severity, fmtDate } from "../../lib/vulnerabilities";
 
-type Source = "audit" | "vulnerability" | "control_test" | "manual";
+type Source = "audit" | "vulnerability" | "control_test" | "manual" | "vendor";
 type FindingStatus = "open" | "remediation" | "closed" | "accepted" | "false_positive";
 
 type Finding = {
@@ -28,6 +28,7 @@ type FindingDetail = Finding & {
   risk: { id: string; reference: string | null; title: string } | null;
   control_tests?: { id: string; name: string; last_result: string | null; opened_at: string;
     resolved_at: string | null }[];
+  vendor_questionnaires?: { id: string; template_name: string; third_party_id: string; third_party_name: string }[];
 };
 
 const STATUS_LABEL: Record<FindingStatus, string> = {
@@ -40,6 +41,7 @@ const SOURCE_LABEL: Record<Source, string> = {
   audit: "Audit", vulnerability: "Vulnerability", control_test: "Control test", manual: "Manual",
   // [1.5.0 #34 source]
   // [1.5.0 #35 source]
+  vendor: "Vendor",
 };
 
 function Field({ label, value, onSave, disabled, rows = 3 }: {
@@ -122,7 +124,8 @@ function CapaDrawer({ id, onClose }: { id: string; onClose: () => void }) {
           {f.effectiveness_checked_at && <p className="text-caption text-txt3">Effectiveness checked {fmtDate(f.effectiveness_checked_at)}</p>}
         </div>
       </Card>
-      {(f.assessments.length > 0 || f.vulnerabilities.length > 0 || f.risk || (f.control_tests ?? []).length > 0) && (
+      {(f.assessments.length > 0 || f.vulnerabilities.length > 0 || f.risk || (f.control_tests ?? []).length > 0
+        || (f.vendor_questionnaires ?? []).length > 0) && (
         <Card>
           <div className="eyebrow mb-2">Raised from</div>
           <div className="flex flex-col">
@@ -139,6 +142,10 @@ function CapaDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               <Link key={t.id} to={`/control-tests/${t.id}`} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0 hover:text-accent">
                 <span className="w-24 text-caption text-txt3">Control test</span><span className="flex-1 truncate">{t.name}</span>
                 <span className="text-caption text-txt3">{t.resolved_at ? `passing since ${fmtDate(t.resolved_at)}` : "still failing"}</span></Link>))}
+            {(f.vendor_questionnaires ?? []).map((q) => (
+              <Link key={q.id} to={`/third-parties/questionnaires/${q.id}`} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0 hover:text-accent">
+                <span className="w-24 text-caption text-txt3">Vendor</span><span className="flex-1 truncate">{q.third_party_name}</span>
+                <span className="text-caption text-txt3">{q.template_name}</span></Link>))}
             {f.risk && (
               <Link to={`/risks/view/${f.risk.id}`} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0 hover:text-accent">
                 <span className="w-24 text-caption text-txt3">Risk</span><span className="flex-1 truncate">{f.risk.reference ? `${f.risk.reference} · ` : ""}{f.risk.title}</span></Link>)}

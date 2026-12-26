@@ -583,6 +583,8 @@ def test_migration_creates_everything_on_a_database_without_it(app_client):
         tx = c.begin()
         try:
             c.execute(sqltext("ALTER TABLE responses DROP COLUMN answer_library_entry_id"))
+            # #35 (1.5.0) references the library and comes after #28: not in a pre-#28 database.
+            c.execute(sqltext("ALTER TABLE vendor_questionnaire_answers DROP CONSTRAINT vqa_library_fk"))
             c.execute(sqltext("DROP TABLE answer_library_evidence, answer_library_controls, "
                               "answer_library_entries"))
             _apply_migration(c)

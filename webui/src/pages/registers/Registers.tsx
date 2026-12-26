@@ -12,6 +12,7 @@ import { LinkedCertificatesCard } from "../../components/LinkedCertificatesCard"
 import { Certificate } from "../../lib/certificates";
 import { Card, cn, Drawer, inputCls, Loading, Modal, Pill, Table, Td } from "../../lib/ui";
 import { RiskGovernance } from "./risk/RiskGovernance";
+import { VendorAssessmentsCard } from "./vendor/VendorAssessmentsCard";
 import { APPROVAL_STATUSES, APPROVAL_TONE, BandChip, useMethodology } from "./risk/shared";
 
 // ─────────────────────────────────────────────────────────── types
@@ -1318,6 +1319,7 @@ function ThirdPartyDrawer({ id, onClose }: { id: string; onClose: () => void }) 
         <AddAssessment tpId={id} />
       </Card>
       {/* [1.5.0 #35 card] */}
+      <VendorAssessmentsCard tpId={id} />
       {tp.business_owner_name && <div className="text-label text-txt2">Business owner · <b>{tp.business_owner_name}</b></div>}
       <button onClick={() => del.mutate()} className="mt-2 text-label text-txt3 hover:text-bad">Delete this vendor</button>
     </Drawer>
