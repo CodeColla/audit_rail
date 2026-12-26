@@ -35,7 +35,7 @@ const uniq = () => Math.random().toString(36).slice(2, 7);
  */
 const tab = async (page: import("@playwright/test").Page, name: string) => {
   const rail = page.getByRole("complementary", { name: "Compliance" });
-  if (!(await rail.count())) await page.getByRole("button", { name: "Compliance" }).click();
+  if (!(await rail.count())) await page.getByRole("button", { name: "Compliance", exact: true }).click();
   return rail.getByRole("button", { name: new RegExp("^" + name, "i") });
 };
 

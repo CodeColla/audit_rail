@@ -119,16 +119,23 @@ test.beforeAll(async ({ request }) => {
   }
 });
 
-test("TC-01 Super Admin: nav under Organisation after People, empty list", async ({ page }) => {
+/** #80: People, Training and Access reviews live in the People & Access group, which folds. */
+async function openPeopleGroup(page: Page) {
+  const header = page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "People & Access section", exact: true });
+  if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
+}
+
+test("TC-01 Super Admin: nav under People & Access after People, empty list", async ({ page }) => {
   await uiLogin(page, ownerEmail);
-  const group = page.locator("div.flex.flex-col").filter({ has: page.getByText("Organisation", { exact: true }) }).last();
+  await openPeopleGroup(page);
+  const group = page.locator('[data-nav-group="people"]');
   const labels = (await group.getByRole("link").allTextContents()).map((s) => s.trim());
   const i = labels.findIndex((l) => l.startsWith("People"));
   expect(i).toBeGreaterThanOrEqual(0);
   // Training (#31) may also sit right after People; only require Access reviews somewhere after it.
   expect(labels.slice(i + 1).some((l) => /^Access reviews/.test(l))).toBe(true);
-  const nav = page.getByRole("link", { name: /Access reviews/ });
-  await expect(nav).toContainText("New");
+  const nav = page.getByRole("link", { name: "Access reviews", exact: true });
+  await expect(nav).not.toContainText("New");   // #80: the 1.3 badge is gone
   await nav.click();
   await expect(page).toHaveURL(/\/access-reviews$/);
   await expect(page.getByRole("heading", { name: "Access reviews" })).toBeVisible();
@@ -336,6 +343,7 @@ test("TC-11 Admin: store the pack as a document", async ({ page }) => {
 
 test("TC-12 Viewer: read-only workspace, history and downloads", async ({ page }) => {
   await uiLogin(page, users.viewer);
+  await openPeopleGroup(page);
   await expect(page.getByRole("link", { name: /Access reviews/ })).toBeVisible();
   await page.goto("/access-reviews");
   await expect(page.getByTestId("ar-view-only")).toBeVisible();
@@ -361,6 +369,7 @@ test("TC-12 Viewer: read-only workspace, history and downloads", async ({ page }
 
 test("TC-13 People only: no nav, Not allowed, API 403", async ({ page, request }) => {
   await uiLogin(page, users.peopleonly);
+  // Its only group, so it is open on a first visit.
   await expect(page.getByRole("link", { name: "People" })).toBeVisible();
   await expect(page.getByRole("link", { name: /Access reviews/ })).toHaveCount(0);
   for (const url of ["/access-reviews", `/access-reviews/${campaignId}`]) {

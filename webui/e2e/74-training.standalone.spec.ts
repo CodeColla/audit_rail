@@ -173,21 +173,28 @@ test.beforeAll(async ({ request }) => {
   org2Token = (await s2.json()).access_token;
 });
 
-test("TC-31-01 Training sits under Organisation, after People, for every role", async ({ page }) => {
+/** #80: People, Training and Access reviews live in the People & Access group, which folds. */
+async function peopleGroup(page: Page) {
+  const nav = page.getByRole("navigation", { name: "Main" });
+  const header = nav.getByRole("button", { name: "People & Access section", exact: true });
+  if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
+  return nav;
+}
+
+test("TC-31-01 Training sits under People & Access, after People, for every role", async ({ page }) => {
   for (const email of [ownerEmail, u.admin.email, u.editor.email, u.viewer.email]) {
     await uiLogin(page, email);
-    const nav = page.locator("nav");
-    const labels = (await nav.locator("a").allInnerTexts()).map((s) => s.replace(/\s*New$/i, "").trim());
+    const nav = await peopleGroup(page);
+    const labels = (await nav.locator('[data-nav-group="people"] a').allInnerTexts()).map((s) => s.trim());
     const i = labels.indexOf("People");
     expect(i, email).toBeGreaterThan(-1);
     expect(labels[i + 1]).toBe("Training");
-    await expect(nav.getByText("Organisation", { exact: true })).toBeVisible();
-    await nav.getByRole("link", { name: /Training/ }).click();
+    await nav.getByRole("link", { name: "Training", exact: true }).click();
     await expect(page.getByTestId("training-tab-catalogue")).toBeVisible();
   }
   // no training permission, but linked to a person: the entry shows, with My training only
   await uiLogin(page, u.noperm.email);
-  await page.locator("nav").getByRole("link", { name: /Training/ }).click();
+  await (await peopleGroup(page)).getByRole("link", { name: "Training", exact: true }).click();
   await expect(page.getByTestId("training-tab-mine")).toBeVisible();
   await expect(page.getByTestId("training-tab-catalogue")).toHaveCount(0);
   await expect(page.getByTestId("training-tab-assignments")).toHaveCount(0);
@@ -552,7 +559,7 @@ test("TC-31-19 The person drawer shows training history", async ({ page }) => {
     await expect(section.locator(`[data-training="${LATE}"]`)).toContainText("Overdue");
   }
   await uiLogin(page, u.noperm.email);
-  await expect(page.locator("nav").getByRole("link", { name: "People" })).toHaveCount(0);
+  await expect((await peopleGroup(page)).getByRole("link", { name: "People", exact: true })).toHaveCount(0);
 });
 
 test("TC-31-20 Completion report downloads as PDF and CSV", async ({ page }) => {

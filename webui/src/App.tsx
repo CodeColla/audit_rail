@@ -43,6 +43,7 @@ import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
 import TrustSettings from "./pages/admin/TrustSettings";
+import { SettingsRedirect } from "./pages/admin/SettingsTabs";
 import Integrations from "./pages/admin/integrations/Integrations";
 import IntegrationDetail from "./pages/admin/integrations/IntegrationDetail";
 import Servers from "./pages/Servers";
@@ -170,6 +171,7 @@ export default function App() {
         <Route path="/servers" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
         <Route path="/servers/view/:id" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
         {/* [1.5.0 #80 routes] */}
+        <Route path="/settings" element={<SettingsRedirect />} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />

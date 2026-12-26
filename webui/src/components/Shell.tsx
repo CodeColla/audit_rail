@@ -1,11 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from "react";
-import { Link, NavLink, useLocation } from "react-router-dom";
-import {
-  LayoutGrid, ClipboardCheck, Diamond, FileText, FolderCheck,
-  CalendarClock, BarChart3, Settings, Users, Boxes, ShieldCheck,
-  Flame, Database, Truck, Siren, KeyRound, LogOut, Library, GraduationCap, UserCheck, Globe, Plug,
-  BadgeCheck, Server, ShieldAlert, ListChecks, FlaskConical,
-} from "lucide-react";
+import { Link, useLocation } from "react-router-dom";
+import { ChevronDown, KeyRound, LogOut, Plug, Settings, type LucideIcon } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { get } from "../lib/api";
 import { Avatar, OrgLogo } from "./Avatar";
@@ -14,47 +9,21 @@ import { NotificationBell } from "./NotificationBell";
 import { useAuth, useCan } from "../lib/auth";
 import { cn } from "../lib/ui";
 import { PoweredBy, Wordmark } from "./Brand";
+import {
+  activeGroupId, firstPermitted, isItemActive, isTabActive, isVisible, NAV, navTarget, SETTINGS_TABS,
+  underPath, type NavGroup, type NavItem,
+} from "./nav";
 
-// `module` is the permission that makes an entry visible (module.view).
-// P4-S3: grouped, because the five registers became separate menus and a flat list of
-// fourteen items is unreadable. Obligations is deliberately absent — hidden, not deleted.
-const NAV: { section: string; items: {
-  to: string; label: string; icon: any; module: string; end?: boolean; badge?: string }[] }[] = [
-  { section: "", items: [
-    { to: "/", label: "Dashboard", icon: LayoutGrid, end: true, module: "dashboard" },
-  ]},
-  { section: "Compliance", items: [
-    { to: "/audits", label: "Audits", icon: ClipboardCheck, module: "audits" },
-    { to: "/answer-library", label: "Answer library", icon: Library, module: "answer_library", badge: "New" },
-    { to: "/controls", label: "Controls", icon: Diamond, module: "controls" },
-    { to: "/documents", label: "Documents", icon: FileText, module: "documents" },
-    { to: "/evidence", label: "Evidence", icon: FolderCheck, module: "evidence" },
-    { to: "/control-tests", label: "Control tests", icon: FlaskConical, module: "control_tests", badge: "New" },
-    // #69: every finding in the organisation — audit, vulnerability or manual — with its CAPA.
-    { to: "/findings", label: "Findings", icon: ListChecks, module: "audits", badge: "New" },
-    { to: "/tasks", label: "Tasks", icon: CalendarClock, module: "tasks" },
-  ]},
-  { section: "Registers", items: [
-    { to: "/risks", label: "Risks", icon: Flame, module: "risks" },
-    { to: "/assets", label: "Assets", icon: Boxes, module: "assets" },
-    { to: "/data", label: "Data inventory", icon: Database, module: "data" },
-    { to: "/certificates", label: "Certificates & licences", icon: BadgeCheck, module: "certificates", badge: "New" },
-    { to: "/third-parties", label: "Third parties", icon: Truck, module: "third_parties" },
-    { to: "/incidents", label: "Incidents", icon: Siren, module: "incidents" },
-  ]},
-  // [1.4.0 #56] Security: what AuditRail sees on your servers, through its own agent.
-  { section: "Security", items: [
-    { to: "/servers", label: "Servers", icon: Server, module: "servers", badge: "New" },
-    { to: "/vulnerabilities", label: "Vulnerabilities", icon: ShieldAlert, module: "vulnerabilities", badge: "New" },
-  ]},
-  { section: "Organisation", items: [
-    { to: "/people", label: "People", icon: Users, module: "people" },
-    // #31: also shown without training.view to anyone linked to a person, for My training.
-    { to: "/training", label: "Training", icon: GraduationCap, module: "training", badge: "New" },
-    { to: "/access-reviews", label: "Access reviews", icon: UserCheck, module: "access_reviews", badge: "New" },
-    { to: "/reports", label: "Reports", icon: BarChart3, module: "reports" },
-  ]},
-];
+const NAV_OPEN_KEY = "ar.nav.open";
+
+/** The groups this browser left open, or null before the user has ever folded one. */
+function readOpenGroups(): Set<string> | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(NAV_OPEN_KEY) ?? "null");
+    if (Array.isArray(v)) return new Set(v.filter((x): x is string => typeof x === "string"));
+  } catch { /* a corrupt value falls back to the default */ }
+  return null;
+}
 
 const TITLES: Record<string, string> = {
   "/": "Dashboard", "/people": "People", "/audits": "Audits", "/answer-library": "Answer library", "/controls": "Controls", "/frameworks": "Controls", "/training": "Training", "/access-reviews": "Access reviews",
@@ -66,6 +35,7 @@ const TITLES: Record<string, string> = {
   "/admin/trust": "Trust page", "/admin/integrations": "Integrations",
   "/account/password": "Account",
   "/evidence": "Evidence", "/tasks": "Tasks", "/reports": "Reports", "/admin": "Admin",
+  "/settings": "Settings",
 };
 
 /** Longest matching prefix, so `/risks/view/:id` still reads "Risks" instead of blank. */
@@ -196,6 +166,102 @@ function AccountMenu() {
   );
 }
 
+const ROW = "relative flex items-center gap-3 rounded-md px-3 py-1.5 text-sm font-medium";
+
+function NavRow({ to, label, icon: Icon, active, badge }:
+  { to: string; label: string; icon: LucideIcon; active: boolean; badge?: string }) {
+  return (
+    <Link to={to} aria-current={active ? "page" : undefined}
+      className={cn(ROW, active ? "bg-[rgba(249,115,22,0.09)] font-semibold text-ink" : "text-txt2 hover:bg-canvas hover:text-ink")}>
+      {active && <span className="absolute -left-4 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r bg-accent" />}
+      <Icon size={17} strokeWidth={1.7} className={active ? "text-accent" : "opacity-70"} />
+      {label}
+      {badge && (
+        <span className="ml-auto rounded bg-accent px-1.5 py-px text-micro font-bold uppercase tracking-wide text-white">{badge}</span>
+      )}
+    </Link>
+  );
+}
+
+/**
+ * The grouped menu (#80). The group holding the current page is always open: a user who reached a
+ * page by URL or from an in-page link still sees where they are. Everything else stays as the user
+ * left it, remembered per browser.
+ */
+function SideNav({ visible }: { visible: (item: NavItem) => boolean }) {
+  const can = useCan();
+  const { pathname } = useLocation();
+  const active = activeGroupId(pathname, can);
+  const [stored, setStored] = useState(readOpenGroups);
+  // First visit: only the first group the role can see (Compliance for nearly everyone), so the
+  // whole sidebar, footer included, fits a 1280x720 laptop without scrolling.
+  const firstGroup = NAV.find((g) => g.collapsible && g.items.some(visible))?.id;
+  const open = stored ?? new Set(firstGroup ? [firstGroup] : []);
+  // Collapsing the CURRENT group has to work too, but only until the next navigation reopens it.
+  const [closedActive, setClosedActive] = useState<string | null>(null);
+  const navRef = useRef<HTMLElement>(null);
+  useEffect(() => setClosedActive(null), [pathname]);
+
+  // Several open groups can outgrow a laptop screen; keep the current entry inside the list's own
+  // scroll box. Done by hand because scrollIntoView would also scroll the page.
+  useEffect(() => {
+    const nav = navRef.current;
+    const el = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!nav || !el) return;
+    const n = nav.getBoundingClientRect(), e = el.getBoundingClientRect();
+    if (e.bottom > n.bottom) nav.scrollTop += Math.ceil(e.bottom - n.bottom) + 4;
+    else if (e.top < n.top) nav.scrollTop -= Math.ceil(n.top - e.top) + 4;
+  }, [pathname, stored]);
+
+  const isOpen = (g: NavGroup) =>
+    !g.collapsible || (g.id === active ? closedActive !== g.id : open.has(g.id));
+
+  function toggle(g: NavGroup) {
+    const wasOpen = isOpen(g);
+    const next = new Set(open);
+    if (wasOpen) next.delete(g.id); else next.add(g.id);
+    if (g.id === active) setClosedActive(wasOpen ? g.id : null);
+    setStored(next);
+    try { localStorage.setItem(NAV_OPEN_KEY, JSON.stringify([...next])); } catch { /* private mode */ }
+  }
+
+  return (
+    <nav ref={navRef} aria-label="Main" className="-mr-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pb-1 pr-2">
+      {NAV.map((g) => {
+        const items = g.items.filter(visible);
+        if (!items.length) return null;
+        const expanded = isOpen(g);
+        const panel = `nav-group-${g.id}`;
+        // Tighter tracking than the old 0.18em: "Security & Infrastructure" must stay on one line.
+        const heading = "whitespace-nowrap pl-3 pr-1 text-micro font-semibold uppercase tracking-[0.1em] text-txt3";
+        return (
+          <div key={g.id} data-nav-group={g.id} className="flex flex-col gap-0.5">
+            {g.collapsible ? (
+              // "<Group> section", not the bare group name: Documents has its own "Compliance" button.
+              <button type="button" onClick={() => toggle(g)} aria-expanded={expanded} aria-controls={panel}
+                aria-label={`${g.section} section`}
+                className={cn(heading, "flex w-full items-center justify-between rounded pb-1 pt-2.5 text-left hover:text-ink")}>
+                {g.section}
+                <ChevronDown size={13} strokeWidth={2} aria-hidden
+                  className={cn("shrink-0 transition-transform", !expanded && "-rotate-90")} />
+              </button>
+            ) : (
+              <div className={cn(heading, "pb-1 pt-0.5")}>{g.section}</div>
+            )}
+            {/* `hidden` alone loses to the `flex` utility, hence the class swap. */}
+            <div id={panel} hidden={!expanded} className={cn("flex-col gap-0.5", expanded ? "flex" : "hidden")}>
+              {items.map((n) => (
+                <NavRow key={n.label} to={navTarget(n, can)} label={n.label} icon={n.icon} badge={n.badge}
+                  active={isItemActive(n, pathname, can)} />
+              ))}
+            </div>
+          </div>
+        );
+      })}
+    </nav>
+  );
+}
+
 export function Shell({ children }: { children: ReactNode }) {
   const { user } = useAuth();
   const can = useCan();
@@ -206,8 +272,9 @@ export function Shell({ children }: { children: ReactNode }) {
     queryKey: ["training", "me"], queryFn: () => get<{ person: unknown }>("/training/me"),
     enabled: !!user && !can("training", "view"), staleTime: 60_000,
   });
-  const visible = (module: string) =>
-    can(module, "view") || (module === "training" && !!trainingMe.data?.person);
+  const visible = (item: NavItem) =>
+    isVisible(item, can) || (item.modules.includes("training") && !!trainingMe.data?.person);
+  const settingsTo = firstPermitted(SETTINGS_TABS, can);
   const title = titleFor(loc.pathname);
   const orgName = user?.organisations?.find((o) => o.tenant_id === user?.tenant_id)?.name
     ?? "Your organisation";
@@ -215,91 +282,31 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="grid min-h-screen grid-cols-[236px_1fr]">
       {/* sidebar (fully light) */}
-      {/* The nav list scrolls INSIDE the sidebar. Splitting Registers into five menus pushed
-          the item count to fourteen; with a plain h-screen column the tail of the list (and
-          the pinned Roles/Admin footer) fell below the fold with nothing to scroll — they
-          rendered but could not be clicked. */}
+      {/* The nav list scrolls INSIDE the sidebar, so the pinned footer can never fall below the
+          fold, whatever the window height and however many groups are open. */}
       <aside className="sticky top-0 flex h-screen flex-col gap-1 overflow-hidden border-r border-bd bg-paper p-4">
-        <div className="flex shrink-0 items-center px-2 pb-4 pt-1.5">
+        <div className="flex shrink-0 items-center px-2 pb-3 pt-1">
           {/* 16px, not the 20px the old "SR" used: the org switcher sits directly beneath,
               and in-app the identity that matters is the customer's, not ours. */}
           <Wordmark size="sm" />
         </div>
         <div className="shrink-0"><OrgSwitcher /></div>
-        <nav className="-mr-2 flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto pr-2">
-          {NAV.map((group) => {
-            const items = group.items.filter((n) => visible(n.module));
-            if (!items.length) return null;
-            return (
-              <div key={group.section || "top"} className="flex flex-col gap-0.5">
-                {group.section && (
-                  <div className="px-3 pb-1 pt-3 text-micro font-semibold uppercase tracking-[0.18em] text-txt3">
-                    {group.section}
-                  </div>
-                )}
-                {items.map((n) => (
-            <NavLink key={n.to} to={n.to} end={n.end}
-              className={({ isActive }) => cn(
-                "relative flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-                isActive ? "bg-[rgba(249,115,22,0.09)] font-semibold text-ink" : "text-txt2 hover:bg-canvas hover:text-ink")}>
-              {({ isActive }) => (
-                <>
-                  {isActive && <span className="absolute -left-4 top-1/2 h-5 w-[3px] -translate-y-1/2 rounded-r bg-accent" />}
-                  <n.icon size={17} strokeWidth={1.7} className={isActive ? "text-accent" : "opacity-70"} />
-                  {n.label}
-                  {n.badge && (
-                    <span className="ml-auto rounded bg-accent px-1.5 py-px text-micro font-bold uppercase tracking-wide text-white">{n.badge}</span>
-                  )}
-                </>
-              )}
-            </NavLink>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
-        <div className="shrink-0 border-t border-bd pt-2.5">
-          {can("roles", "view") && (
-            <NavLink to="/roles" className={({ isActive }) => cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
-              <ShieldCheck size={16} strokeWidth={1.7} /> Roles
-            </NavLink>
-          )}
-          {can("org", "view") && (
-            <NavLink to="/admin/api-tokens" className={({ isActive }) => cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
-              <KeyRound size={16} strokeWidth={1.7} /> API tokens
-            </NavLink>
-          )}
+        <SideNav visible={visible} />
+        <div className="shrink-0 border-t border-bd pt-2">
           {/* [1.4.0 #36] Admins connect; Editors and Viewers can look but not change. */}
           {can("connectors", "view") && (
-            <NavLink to="/admin/integrations" className={({ isActive }) => cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
-              <Plug size={16} strokeWidth={1.7} /> Integrations
-            </NavLink>
+            <NavRow to="/admin/integrations" label="Integrations" icon={Plug}
+              active={underPath(loc.pathname, "/admin/integrations")} />
           )}
-          {/* #33: trust page settings and its access-request queue live under Admin. */}
-          {can("trust_center", "view") && (
-            <NavLink to="/admin/trust" className={({ isActive }) => cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
-              <Globe size={16} strokeWidth={1.7} /> Trust page
-            </NavLink>
+          {/* #80: General (Masters), Roles, API tokens and Trust page, as tabs over their own
+              routes. Matched per tab, not by prefix: "/admin" would also claim Integrations. */}
+          {settingsTo && (
+            <NavRow to={settingsTo} label="Settings" icon={Settings}
+              active={SETTINGS_TABS.some((t) => isTabActive(t, loc.pathname))} />
           )}
-          {can("users", "view") && (
-            <NavLink to="/admin" end className={({ isActive }) => cn(
-              "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium",
-              isActive ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>
-              <Settings size={16} strokeWidth={1.7} /> Admin
-            </NavLink>
-          )}
-          {/* Unconditional, and that fixes a latent bug: both links above are permission
-              gated, so a user with neither `roles.view` nor `users.view` used to get a bare
-              hairline anchored to the bottom of the sidebar with nothing under it. */}
-          <PoweredBy className="px-3 pb-0.5 pt-2.5" />
+          {/* Unconditional, so a role with neither link still gets a footer with something in
+              it rather than a bare hairline. */}
+          <PoweredBy className="px-3 pb-0.5 pt-2" />
         </div>
       </aside>
 

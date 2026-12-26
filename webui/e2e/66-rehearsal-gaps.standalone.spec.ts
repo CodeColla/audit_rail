@@ -120,7 +120,7 @@ test("Viewer: role label says Viewer, NO Complete button, Not-allowed pages inst
 test("a login with a temporary password reaches only the change-password screen; the API refuses the rest", async ({ page, request }) => {
   await uiLogin(page, tempEmail, TEMP);
   await expect(page.getByRole("heading", { name: /password/i }).first()).toBeVisible();
-  await expect(page.getByRole("link", { name: "Tasks" })).toHaveCount(0);   // no app shell
+  await expect(page.getByRole("navigation", { name: "Main" })).toHaveCount(0);   // no app shell
   const token = await apiLogin(request, tempEmail, TEMP);
   const r = await request.get("/api/dashboard", { headers: auth(token) });
   expect(r.status()).toBe(403);
