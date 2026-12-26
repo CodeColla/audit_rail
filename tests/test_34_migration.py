@@ -36,7 +36,7 @@ FUNCTIONS = ("dpia_freeze_decided", "dpia_answers_freeze")
 LOOKUP_KINDS = ("privacy_legal_basis", "rights_request_type", "rights_request_channel",
                 "data_subject_category", "personal_data_category", "transfer_mechanism")
 SECTION_START = "-- ══ 1.5.0 #34 ══ (reserved)\n"
-SECTION_END = "-- ══ 1.5.0 #35 ══ (reserved)"
+SECTION_END = "-- ══ 1.5.0 #35 ══"
 BRANCH_MARK = "  -- [1.5.0 #34 v_work_queue branches]\n"
 
 
