@@ -27,6 +27,15 @@ STATUSES = ("open", "remediation", "closed", "accepted", "false_positive")
 DONE = ("closed", "accepted", "false_positive")
 SOURCES = ("audit", "vulnerability", "control_test", "manual")
 # [1.5.0 #34 source]
+SOURCES += ("privacy",)
+
+
+def _from_privacy(tenant_id: str):
+    """[1.5.0 #34] raised from a DPIA (dpia_findings)."""
+    f, dpf = t("findings"), t("dpia_findings")
+    return exists().where(dpf.c.finding_id == f.c.id, dpf.c.tenant_id == tenant_id)
+
+
 # [1.5.0 #35 source]
 SOURCES += ("vendor",)
 
@@ -48,10 +57,12 @@ def _source_cols(tenant_id: str):
     from_audit = exists().where(fa.c.finding_id == f.c.id, fa.c.tenant_id == tenant_id)
     from_vuln = exists().where(vf.c.finding_id == f.c.id, vf.c.tenant_id == tenant_id)
     # [1.5.0 #34 source]
+    from_privacy = _from_privacy(tenant_id)
     # [1.5.0 #35 source]
+    from_vendor = _from_vendor(tenant_id)
     source = case((from_audit, "audit"), (from_vuln, "vulnerability"),
-                  (_from_test(tenant_id), "control_test"),
-                  (_from_vendor(tenant_id), "vendor"), else_="manual")
+                  (_from_test(tenant_id), "control_test"), (from_privacy, "privacy"),
+                  (from_vendor, "vendor"), else_="manual")
     return from_audit, from_vuln, source
 
 
@@ -80,7 +91,7 @@ def _overdue(row: dict, today: str) -> bool:
 
 @router.get("")
 def list_findings(status: str | None = Query(None, description="comma-separated; `active` = not done"),
-                  source: str | None = Query(None, pattern="^(audit|vulnerability|control_test|vendor|manual)$"),
+                  source: str | None = Query(None, pattern=f"^({'|'.join(SOURCES)})$"),
                   control_id: str | None = Query(None),
                   owner: str | None = Query(None, description="a person id, or `none`"),
                   q: str | None = Query(None), overdue: bool = Query(False),
@@ -106,12 +117,10 @@ def list_findings(status: str | None = Query(None, description="comma-separated;
             stmt = stmt.where(~from_audit, from_vuln)
         elif source == "control_test":
             stmt = stmt.where(~from_audit, ~from_vuln, _from_test(user.tenant_id))
-        elif source == "vendor":
-            stmt = stmt.where(~from_audit, ~from_vuln, ~_from_test(user.tenant_id),
-                              _from_vendor(user.tenant_id))
-        elif source == "manual":
-            stmt = stmt.where(~from_audit, ~from_vuln, ~_from_test(user.tenant_id),
-                              ~_from_vendor(user.tenant_id))
+        elif source:
+            # manual and every later source: the derived label itself, so "manual" never
+            # swallows a finding a newer source raised.
+            stmt = stmt.where(_src == source)
         if control_id:
             stmt = stmt.where(f.c.control_id == control_id)
         if owner == "none":

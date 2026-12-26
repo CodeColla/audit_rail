@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { NotAllowed } from "../../components/RequireCan";
+import { SettingsTabs } from "../admin/SettingsTabs";
 import { Loading, Modal, PageHead, Pill, TH, Table, Td, cn, inputCls } from "../../lib/ui";
 
 export type Vocab = { modules: { key: string; label: string; actions: string[] }[] };
@@ -147,7 +148,8 @@ export default function Roles() {
 
   return (
     <>
-      <PageHead eyebrow="Administration" title="Roles"
+      <SettingsTabs />
+      <PageHead eyebrow="Settings" title="Roles"
         lead="A role is a set of permissions. Everyone with a login holds exactly one — it decides which menus they see and what the API lets them do."
         action={can("roles", "add")
           ? <button onClick={() => setEditing(null)} className="btn btn-primary"><Plus size={15} strokeWidth={2.4} /> New role</button>

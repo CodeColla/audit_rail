@@ -119,13 +119,19 @@ test.beforeAll(async ({ request }) => {
   for (const g of grid) qid[g.number] = g.question_id;
 });
 
-test("TC-01 Editor: nav item with New badge and the empty library page", async ({ page }) => {
+/** #80: Answer library is a tab of Audits, no longer a sidebar entry of its own. */
+async function openLibrary(page: Page) {
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Audits", exact: true }).click();
+  await page.getByRole("tablist", { name: "Audits" }).getByRole("tab", { name: "Answer library" }).click();
+}
+
+test("TC-01 Editor: Answer library tab under Audits and the empty library page", async ({ page }) => {
   await uiLogin(page, editorEmail);
-  const nav = page.getByRole("link", { name: /Answer library/ });
-  await expect(nav).toBeVisible();
-  await expect(nav).toContainText("New");
-  await nav.click();
+  await expect(page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: /Answer library/ })).toHaveCount(0);
+  await openLibrary(page);
   await expect(page).toHaveURL(/\/answer-library$/);
+  await expect(page.getByRole("tab", { name: "Answer library" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tab", { name: "Answer library" })).not.toContainText("New");
   await expect(page.getByRole("heading", { name: "Answer library" })).toBeVisible();
   await expect(page.getByTestId("library-new")).toBeVisible();
   await expect(page.getByLabel("Search answer library")).toBeVisible();
@@ -305,7 +311,7 @@ test("TC-11 Viewer: library is read-only and the workspace offers no library act
   // an approved entry for the Viewer to look at
   expect((await request.post(`/api/answer-library/${encryptionId}/approve`, { headers: auth(editorToken) })).status()).toBe(200);
   await uiLogin(page, viewerEmail);
-  await page.getByRole("link", { name: /Answer library/ }).click();
+  await openLibrary(page);
   await expect(page.getByTestId("library-view-only")).toContainText("View only. You can read approved answers");
   await expect(page.getByTestId("library-new")).toHaveCount(0);
   await libraryRow(page, "Encryption at rest").click();
@@ -337,9 +343,12 @@ test("TC-12 Viewer: the API refuses every library write with 403", async ({ requ
   for (const r of await Promise.all(writes)) expect(r.status(), await r.text()).toBe(403);
 });
 
-test("TC-13 Audits-only role: no nav item, Not allowed by URL, no workspace library actions, API 403", async ({ page, request }) => {
+test("TC-13 Audits-only role: no library tab, Not allowed by URL, no workspace library actions, API 403", async ({ page, request }) => {
   await uiLogin(page, auditsOnlyEmail);
-  await expect(page.getByRole("link", { name: "Audits", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Audits", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Audits", exact: true })).toBeVisible();
+  // One permitted tab is no tab bar at all.
+  await expect(page.getByRole("tab", { name: "Answer library" })).toHaveCount(0);
   await expect(page.getByRole("link", { name: /Answer library/ })).toHaveCount(0);
   await page.goto("/answer-library");
   await expect(page.getByTestId("not-allowed")).toBeVisible();

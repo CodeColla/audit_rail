@@ -5,6 +5,7 @@ import { api, errText, get } from "../../lib/api";
 import { useAuth, useCan } from "../../lib/auth";
 import { OrgLogo } from "../../components/Avatar";
 import Webhooks from "./Webhooks";
+import { SettingsTabs } from "./SettingsTabs";
 import { Card, cn, inputCls, Loading, PageHead, Pill } from "../../lib/ui";
 
 /**
@@ -234,7 +235,8 @@ export default function Admin() {
 
   return (
     <>
-      <PageHead eyebrow="Administration" title="Masters"
+      <SettingsTabs />
+      <PageHead eyebrow="Settings" title="Masters"
         lead="The lists behind every dropdown in the app. Add your own values — departments, categories, job titles — and they appear immediately wherever that field is used." />
 
       {!canEdit && (

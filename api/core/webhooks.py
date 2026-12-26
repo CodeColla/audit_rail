@@ -56,6 +56,9 @@ EVENT_TYPES: tuple[str, ...] = (
     "control_test.failed",
     "control_test.drifted",
     # [1.5.0 #34]
+    # ids and references only in these payloads: never requester PII.
+    "rights_request.overdue",
+    "dpia.approved",
     # [1.5.0 #35]
     "vendor_questionnaire.submitted",
     "vendor_assessment.reviewed",

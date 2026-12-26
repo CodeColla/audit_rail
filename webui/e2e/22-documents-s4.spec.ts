@@ -204,7 +204,7 @@ test.describe("lifecycle", () => {
 
     // P6: discard moved from the editor's button bar into the Compliance rail, where version
     // management lives, and is guarded by a native confirm rather than a modal.
-    await page.getByRole("button", { name: "Compliance" }).click();
+    await page.getByRole("button", { name: "Compliance", exact: true }).click();
     const rail = page.getByRole("complementary", { name: "Compliance" });
     await rail.getByRole("button", { name: /^Versions/ }).click();
     page.once("dialog", (d) => d.accept());

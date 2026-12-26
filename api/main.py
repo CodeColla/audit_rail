@@ -253,6 +253,17 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("control_test_runs", "suppressed_by_exception_id"),
                        ("control_test_findings", "last_failing_run_id"))],
     # [1.5.0 #34 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/34-privacy-ropa-dpia-dsr.sql")
+      for tbl, col in (("privacy_deadline_policies", "reminder_days_before"),
+                       ("processing_activities", "dpia_required"),
+                       ("processing_activity_data_items", "data_item_id"),
+                       ("processing_activity_third_parties", "role"),
+                       ("dpias", "content_sha256"), ("dpia_answers", "question_key"),
+                       ("dpia_evidence", "evidence_id"), ("dpia_risks", "risk_id"),
+                       ("dpia_findings", "finding_id"), ("rights_requests", "extended_due_at"),
+                       ("rights_request_events", "to_status"),
+                       ("rights_request_evidence", "evidence_id"),
+                       ("rights_request_deadline_marks", "threshold_days"))],
     # [1.5.0 #35 columns] one sentinel per new table.
     *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/35-vendor-assessments.sql")
       for tbl, col in (("vendor_questionnaire_templates", "scoring_config"),
@@ -508,6 +519,8 @@ from api.routers import control_tests  # noqa: E402
 app.include_router(control_tests.router, prefix="/api")
 
 # [1.5.0 #34 router]
+from api.routers import privacy  # noqa: E402
+app.include_router(privacy.router, prefix="/api")
 
 # [1.5.0 #35 routers] Vendor assessments. `router` holds only /third-parties/{tp_id}/<3+ segments>
 # paths (registers' GET /third-parties/{tp_id} would capture a 2-segment one); aggregates live on

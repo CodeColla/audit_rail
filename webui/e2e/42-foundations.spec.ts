@@ -36,7 +36,11 @@ test.describe("navigation", () => {
     await page.goto("/");
     // the old single entry is gone…
     await expect(page.getByRole("link", { name: "Registers", exact: true })).toHaveCount(0);
-    // …replaced by five, under a "Registers" section heading
+    // …replaced by five. #80 moved them into Governance & Risk and Security & Infrastructure,
+    // which fold, so open both first.
+    const nav = page.getByRole("navigation", { name: "Main" });
+    for (const group of ["Governance & Risk", "Security & Infrastructure"])
+      await nav.getByRole("button", { name: `${group} section`, exact: true }).click();
     for (const label of ["Risks", "Assets", "Data inventory", "Third parties", "Incidents"]) {
       await expect(page.getByRole("link", { name: label, exact: true })).toBeVisible();
     }

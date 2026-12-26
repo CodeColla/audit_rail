@@ -90,6 +90,10 @@ MODULES: dict[str, tuple[str, ...]] = {
     # which silences a failing control's alerts and findings: an admin act (EDITOR_EXCLUDED).
     "control_tests": (VIEW, EDIT, APPROVE),
     # [1.5.0 #34]
+    # Privacy registers (RoPA, DPIA, rights requests). Its own module, not `data`: rights requests
+    # hold requester PII that inventory holders should not get by default. APPROVE = sign off
+    # (approve / reject) a DPIA and set the rights-request deadline policy: an admin act.
+    "privacy":       CRUD + (APPROVE,),
 }
 
 #: Human labels for the role editor.
@@ -108,6 +112,7 @@ MODULE_LABELS = {
     "vulnerabilities": "Vulnerabilities",                           # [1.4.0 #69]
     "control_tests": "Control tests",                               # [1.4.0 #37]
     # [1.5.0 #34]
+    "privacy": "Data privacy (RoPA, DPIA, rights requests)",
 }
 
 
@@ -124,6 +129,7 @@ EDITOR_EXCLUDED = {
     ("vulnerabilities", APPROVE),                                   # [1.4.0 #69]
     ("control_tests", APPROVE),                                     # [1.4.0 #37]
     # [1.5.0 #34]
+    ("privacy", APPROVE),
 }
 
 

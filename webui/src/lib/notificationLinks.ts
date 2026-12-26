@@ -38,6 +38,9 @@ const ROUTES: Record<string, (id: string) => string> = {
   access_review: (id) => `/access-reviews/${id}`,
   training: () => "/training",
   // [1.5.0 #34]
+  rights_request: (id) => `/data/requests/view/${id}`,
+  dpia: (id) => `/data/dpias/${id}`,
+  processing_activity: (id) => `/data/processing/view/${id}`,
   // [1.5.0 #35]
   vendor_questionnaire: (id) => `/third-parties/questionnaires/${id}`,
 };

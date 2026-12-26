@@ -43,6 +43,7 @@ import Reports from "./pages/admin/Reports";
 import Admin from "./pages/admin/Admin";
 import ApiTokens from "./pages/admin/ApiTokens";
 import TrustSettings from "./pages/admin/TrustSettings";
+import { SettingsRedirect } from "./pages/admin/SettingsTabs";
 import Integrations from "./pages/admin/integrations/Integrations";
 import IntegrationDetail from "./pages/admin/integrations/IntegrationDetail";
 import Servers from "./pages/Servers";
@@ -140,6 +141,12 @@ export default function App() {
         <Route path="/assets/view/:id" element={<Assets />} />
         <Route path="/data" element={<DataInventory />} />
         {/* [1.5.0 #34 routes] */}
+        <Route path="/data/processing" element={<DataInventory />} />
+        <Route path="/data/processing/view/:id" element={<DataInventory />} />
+        <Route path="/data/dpias" element={<DataInventory />} />
+        <Route path="/data/dpias/:id" element={<DataInventory />} />
+        <Route path="/data/requests" element={<DataInventory />} />
+        <Route path="/data/requests/view/:id" element={<DataInventory />} />
         <Route path="/certificates" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/certificates/view/:id" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/third-parties" element={<ThirdParties />} />
@@ -184,6 +191,7 @@ export default function App() {
         <Route path="/servers" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
         <Route path="/servers/view/:id" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
         {/* [1.5.0 #80 routes] */}
+        <Route path="/settings" element={<SettingsRedirect />} />
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />
