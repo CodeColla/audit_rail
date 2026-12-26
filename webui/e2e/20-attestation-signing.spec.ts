@@ -16,7 +16,7 @@ async function openAttestationTab(page: import("@playwright/test").Page) {
   await page.getByRole("cell", { name: DOC }).click();
   await expect(page.getByRole("heading", { name: DOC })).toBeVisible();
   // P6: attestation moved from a page tab into the Compliance rail.
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   await page.getByRole("complementary", { name: "Compliance" })
     .getByRole("button", { name: /^Attest/i }).click();
 }

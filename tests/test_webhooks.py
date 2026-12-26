@@ -40,6 +40,8 @@ def test_event_catalogue_is_the_issue_scope():
         "certificate.expiring",             # #68
         "vulnerability.sla_breached", "vulnerability.scan_completed",   # #69
         "control_test.failed", "control_test.drifted",                   # #37
+        "rights_request.overdue", "dpia.approved",                       # #34
+        "vendor_questionnaire.submitted", "vendor_assessment.reviewed",  # #35
     }
 
 

@@ -26,6 +26,24 @@ router = APIRouter(prefix="/findings", tags=["findings"])
 STATUSES = ("open", "remediation", "closed", "accepted", "false_positive")
 DONE = ("closed", "accepted", "false_positive")
 SOURCES = ("audit", "vulnerability", "control_test", "manual")
+# [1.5.0 #34 source]
+SOURCES += ("privacy",)
+
+
+def _from_privacy(tenant_id: str):
+    """[1.5.0 #34] raised from a DPIA (dpia_findings)."""
+    f, dpf = t("findings"), t("dpia_findings")
+    return exists().where(dpf.c.finding_id == f.c.id, dpf.c.tenant_id == tenant_id)
+
+
+# [1.5.0 #35 source]
+SOURCES += ("vendor",)
+
+
+def _from_vendor(tenant_id: str):
+    """[#35] raised by a failed critical item in a vendor questionnaire."""
+    f, vqf = t("findings"), t("vendor_questionnaire_findings")
+    return exists().where(vqf.c.finding_id == f.c.id, vqf.c.tenant_id == tenant_id)
 
 
 def _from_test(tenant_id: str):
@@ -38,8 +56,13 @@ def _source_cols(tenant_id: str):
     f, fa, vf = t("findings"), t("finding_assessments"), t("vulnerability_findings")
     from_audit = exists().where(fa.c.finding_id == f.c.id, fa.c.tenant_id == tenant_id)
     from_vuln = exists().where(vf.c.finding_id == f.c.id, vf.c.tenant_id == tenant_id)
+    # [1.5.0 #34 source]
+    from_privacy = _from_privacy(tenant_id)
+    # [1.5.0 #35 source]
+    from_vendor = _from_vendor(tenant_id)
     source = case((from_audit, "audit"), (from_vuln, "vulnerability"),
-                  (_from_test(tenant_id), "control_test"), else_="manual")
+                  (_from_test(tenant_id), "control_test"), (from_privacy, "privacy"),
+                  (from_vendor, "vendor"), else_="manual")
     return from_audit, from_vuln, source
 
 
@@ -68,7 +91,7 @@ def _overdue(row: dict, today: str) -> bool:
 
 @router.get("")
 def list_findings(status: str | None = Query(None, description="comma-separated; `active` = not done"),
-                  source: str | None = Query(None, pattern="^(audit|vulnerability|control_test|manual)$"),
+                  source: str | None = Query(None, pattern=f"^({'|'.join(SOURCES)})$"),
                   control_id: str | None = Query(None),
                   owner: str | None = Query(None, description="a person id, or `none`"),
                   q: str | None = Query(None), overdue: bool = Query(False),
@@ -94,8 +117,10 @@ def list_findings(status: str | None = Query(None, description="comma-separated;
             stmt = stmt.where(~from_audit, from_vuln)
         elif source == "control_test":
             stmt = stmt.where(~from_audit, ~from_vuln, _from_test(user.tenant_id))
-        elif source == "manual":
-            stmt = stmt.where(~from_audit, ~from_vuln, ~_from_test(user.tenant_id))
+        elif source:
+            # manual and every later source: the derived label itself, so "manual" never
+            # swallows a finding a newer source raised.
+            stmt = stmt.where(_src == source)
         if control_id:
             stmt = stmt.where(f.c.control_id == control_id)
         if owner == "none":
@@ -144,6 +169,12 @@ def finding_detail(finding_id: str, user: Principal = Depends(require("audits", 
             select(ct.c.id, ct.c.name, ct.c.last_result, ctf.c.opened_at, ctf.c.resolved_at)
             .join(ctf, and_(ctf.c.test_id == ct.c.id, ctf.c.tenant_id == ct.c.tenant_id))
             .where(ctf.c.finding_id == finding_id, ctf.c.tenant_id == tid)).mappings()]
+        vq, vqfd, tp = t("vendor_questionnaires"), t("vendor_questionnaire_findings"), t("third_parties")
+        out["vendor_questionnaires"] = [dict(r) for r in conn.execute(
+            select(vq.c.id, vq.c.template_name, vq.c.third_party_id, tp.c.name.label("third_party_name"))
+            .join(vqfd, and_(vqfd.c.questionnaire_id == vq.c.id, vqfd.c.tenant_id == vq.c.tenant_id))
+            .join(tp, and_(tp.c.id == vq.c.third_party_id, tp.c.tenant_id == vq.c.tenant_id))
+            .where(vqfd.c.finding_id == finding_id, vqfd.c.tenant_id == tid).distinct()).mappings()]
         if out.get("risk_id"):
             rk = t("risks")
             r = conn.execute(select(rk.c.id, rk.c.reference, rk.c.title).where(

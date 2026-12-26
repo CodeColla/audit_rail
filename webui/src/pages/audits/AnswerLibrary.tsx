@@ -8,6 +8,7 @@ import { AttachmentLink } from "../../components/AttachmentLink";
 import { ControlPicker, ControlOption } from "../../components/ControlPicker";
 import { cn, Empty, inputCls, Loading, Modal, PageHead, Pill, Segment, Table, Td } from "../../lib/ui";
 import { fmtDay, LibraryStatus, VALUE_LABEL, VALUE_OPTIONS } from "../../lib/answerLibrary";
+import { AuditsTabs } from "./AuditsTabs";
 
 // #28 — approved answers that can be reused across bank questionnaires.
 
@@ -63,6 +64,7 @@ export default function AnswerLibrary() {
 
   return (
     <>
+      <AuditsTabs />
       <PageHead eyebrow="Audits" title="Answer library"
         lead="Approved answers you can reuse across bank questionnaires. Control stock answers still pre-fill as before; the library adds wording that is not tied to a single control."
         action={canEdit ? (

@@ -12,6 +12,7 @@ import { LinkedCertificatesCard } from "../../components/LinkedCertificatesCard"
 import { Certificate } from "../../lib/certificates";
 import { Card, cn, Drawer, inputCls, Loading, Modal, Pill, Table, Td } from "../../lib/ui";
 import { RiskGovernance } from "./risk/RiskGovernance";
+import { VendorAssessmentsCard } from "./vendor/VendorAssessmentsCard";
 import { APPROVAL_STATUSES, APPROVAL_TONE, BandChip, useMethodology } from "./risk/shared";
 
 // ─────────────────────────────────────────────────────────── types
@@ -1004,6 +1005,17 @@ export function DataTab() {
           className="tnum text-accent hover:underline">{certCount.get(d.id)}</Link>
       : <span className="text-txt3">—</span>,
   }] : [];
+  // [1.5.0 #34 column]
+  // #34: read from the cache, not a hook (this runs after the early return above); DataInventory
+  // fetches it, and its re-render re-renders this table when the counts arrive.
+  const paUsage = can("privacy", "view") ? qc.getQueryData<Record<string, number>>(["privacy", "data-item-usage"]) : undefined;
+  if (paUsage) certColumn.push({
+    key: "pa", label: "Processing activities", sortValue: (d) => paUsage[d.id] ?? 0,
+    render: (d) => paUsage[d.id]
+      ? <Link to={`/data/processing?data_item_id=${d.id}`} onClick={(e) => e.stopPropagation()}
+          className="tnum text-accent hover:underline">{paUsage[d.id]}</Link>
+      : <span className="text-txt3">—</span>,
+  });
   const columns: Column<DataItem>[] = [
     { key: "name", label: "Data item", sortValue: (d) => d.name.toLowerCase(),
       render: (d) => <span className="font-medium">{d.name}</span> },
@@ -1316,6 +1328,8 @@ function ThirdPartyDrawer({ id, onClose }: { id: string; onClose: () => void }) 
         </div>
         <AddAssessment tpId={id} />
       </Card>
+      {/* [1.5.0 #35 card] */}
+      <VendorAssessmentsCard tpId={id} />
       {tp.business_owner_name && <div className="text-label text-txt2">Business owner · <b>{tp.business_owner_name}</b></div>}
       <button onClick={() => del.mutate()} className="mt-2 text-label text-txt3 hover:text-bad">Delete this vendor</button>
     </Drawer>

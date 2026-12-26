@@ -21,7 +21,7 @@
 
 ARG NUCLEI_VERSION=3.3.7
 ARG NAABU_VERSION=2.3.3
-ARG TRIVY_VERSION=0.58.1
+ARG TRIVY_VERSION=0.77.0
 ARG NUCLEI_TEMPLATES_VERSION=10.1.1
 
 # ── stage 1: fetch pinned release binaries and the offline data ───────────────────────────
@@ -36,14 +36,15 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /fetch
 # The project's own release archives, checked against the project's own checksum files.
+# naabu publishes one checksum file per OS (naabu-linux-checksums.txt), not a versioned one.
 RUN set -eux; \
     curl -fsSLO "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${TARGETARCH}.zip"; \
     curl -fsSLO "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_checksums.txt"; \
     grep " nuclei_${NUCLEI_VERSION}_linux_${TARGETARCH}.zip$" "nuclei_${NUCLEI_VERSION}_checksums.txt" | sha256sum -c -; \
     unzip -o "nuclei_${NUCLEI_VERSION}_linux_${TARGETARCH}.zip" nuclei -d /out; \
     curl -fsSLO "https://github.com/projectdiscovery/naabu/releases/download/v${NAABU_VERSION}/naabu_${NAABU_VERSION}_linux_${TARGETARCH}.zip"; \
-    curl -fsSLO "https://github.com/projectdiscovery/naabu/releases/download/v${NAABU_VERSION}/naabu_${NAABU_VERSION}_checksums.txt"; \
-    grep " naabu_${NAABU_VERSION}_linux_${TARGETARCH}.zip$" "naabu_${NAABU_VERSION}_checksums.txt" | sha256sum -c -; \
+    curl -fsSLO "https://github.com/projectdiscovery/naabu/releases/download/v${NAABU_VERSION}/naabu-linux-checksums.txt"; \
+    grep " naabu_${NAABU_VERSION}_linux_${TARGETARCH}.zip$" naabu-linux-checksums.txt | sha256sum -c -; \
     unzip -o "naabu_${NAABU_VERSION}_linux_${TARGETARCH}.zip" naabu -d /out; \
     TRIVY_ARCH="$( [ "${TARGETARCH}" = arm64 ] && echo ARM64 || echo 64bit )"; \
     curl -fsSLO "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${TRIVY_ARCH}.tar.gz"; \
@@ -62,10 +63,11 @@ RUN /out/trivy image --download-db-only --cache-dir /out/trivy-cache --no-progre
 
 # ── stage 2: the runtime ─────────────────────────────────────────────────────────────────
 FROM python:3.12-slim
-# naabu's connect scan needs no libpcap at runtime; ca-certificates for TLS checks and
-# registry pulls. Nothing else.
+# libpcap0.8: the naabu binary links libpcap.so.0.8 and will not start without it, even for
+# the connect scan the runner uses. On trixie apt resolves the name to libpcap0.8t64.
+# ca-certificates for TLS checks and registry pulls. Nothing else.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get install -y --no-install-recommends ca-certificates libpcap0.8 \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 10001 vapt \
  && useradd --system --uid 10001 --gid vapt --home-dir /var/lib/vapt --shell /usr/sbin/nologin vapt

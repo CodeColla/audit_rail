@@ -112,8 +112,10 @@ date each scan used.
 
 For a build host with no internet access, download on a connected machine and copy over:
 
-1. The three release archives and their `*_checksums.txt` for the pinned versions (see the
-   `ARG`s at the top of `audit-rail-vapt.Dockerfile`).
+1. The three release archives and their checksum files for the pinned versions (see the
+   `ARG`s at the top of `audit-rail-vapt.Dockerfile`): `nuclei_<version>_checksums.txt`,
+   `trivy_<version>_checksums.txt`, and naabu's `naabu-linux-checksums.txt` (naabu does not
+   publish a versioned one).
 2. `nuclei-templates-<version>.tar.gz` from the nuclei-templates releases.
 3. A Trivy DB: `trivy image --download-db-only --cache-dir ./trivy-cache`, then archive
    `./trivy-cache`.

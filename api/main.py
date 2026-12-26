@@ -252,6 +252,29 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("control_test_exceptions", "revoked_by_user_id"),
                        ("control_test_runs", "suppressed_by_exception_id"),
                        ("control_test_findings", "last_failing_run_id"))],
+    # [1.5.0 #34 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/34-privacy-ropa-dpia-dsr.sql")
+      for tbl, col in (("privacy_deadline_policies", "reminder_days_before"),
+                       ("processing_activities", "dpia_required"),
+                       ("processing_activity_data_items", "data_item_id"),
+                       ("processing_activity_third_parties", "role"),
+                       ("dpias", "content_sha256"), ("dpia_answers", "question_key"),
+                       ("dpia_evidence", "evidence_id"), ("dpia_risks", "risk_id"),
+                       ("dpia_findings", "finding_id"), ("rights_requests", "extended_due_at"),
+                       ("rights_request_events", "to_status"),
+                       ("rights_request_evidence", "evidence_id"),
+                       ("rights_request_deadline_marks", "threshold_days"))],
+    # [1.5.0 #35 columns] one sentinel per new table.
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/35-vendor-assessments.sql")
+      for tbl, col in (("vendor_questionnaire_templates", "scoring_config"),
+                       ("vendor_questionnaire_template_items", "fail_values"),
+                       ("vendor_profiles", "tier_override"),
+                       ("vendor_questionnaires", "token_hash"),
+                       ("vendor_questionnaire_answers", "is_failed"),
+                       ("vendor_questionnaire_files", "uploaded_by"),
+                       ("vendor_questionnaire_findings", "finding_id"),
+                       ("vendor_assessment_tasks", "kind"),
+                       ("vendor_reassessment_marks", "threshold_days"))],
 ]
 
 
@@ -495,6 +518,17 @@ app.include_router(findings.router, prefix="/api")
 from api.routers import control_tests  # noqa: E402
 app.include_router(control_tests.router, prefix="/api")
 
+# [1.5.0 #34 router]
+from api.routers import privacy  # noqa: E402
+app.include_router(privacy.router, prefix="/api")
+
+# [1.5.0 #35 routers] Vendor assessments. `router` holds only /third-parties/{tp_id}/<3+ segments>
+# paths (registers' GET /third-parties/{tp_id} would capture a 2-segment one); aggregates live on
+# /vendor-assessments.
+from api.routers import vendor_assessments  # noqa: E402
+app.include_router(vendor_assessments.router, prefix="/api")
+app.include_router(vendor_assessments.agg_router, prefix="/api")
+
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
@@ -508,6 +542,11 @@ app.include_router(trust_center.public_router, prefix="/api")
 # binds the tenant named in the link, then finds the token hash under RLS (agent_public.py).
 from api.routers import agent_public  # noqa: E402
 app.include_router(agent_public.public_router, prefix="/api")
+
+# [1.5.0 #35 public router] PUBLIC, unauthenticated: the vendor questionnaire form. Same shape as
+# the agent installer: tenant id in the URL, sha256(token) looked up under RLS.
+from api.routers import vendor_public  # noqa: E402
+app.include_router(vendor_public.public_router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

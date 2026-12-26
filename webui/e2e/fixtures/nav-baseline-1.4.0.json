@@ -1,0 +1,211 @@
+{
+  "description": "Pages reachable from the sidebar per role in AuditRail 1.4.0 (before #80). Recorded by webui/e2e/81-nav-rbac-matrix.standalone.spec.ts with NAV_BASELINE_OUT set, run against the 1.4.0 Shell.",
+  "roles": {
+    "Admin": [
+      "/",
+      "/access-reviews",
+      "/admin",
+      "/admin/api-tokens",
+      "/admin/integrations",
+      "/admin/trust",
+      "/answer-library",
+      "/assets",
+      "/audits",
+      "/certificates",
+      "/control-tests",
+      "/controls",
+      "/data",
+      "/documents",
+      "/evidence",
+      "/findings",
+      "/incidents",
+      "/people",
+      "/reports",
+      "/risks",
+      "/roles",
+      "/servers",
+      "/tasks",
+      "/third-parties",
+      "/training",
+      "/vulnerabilities"
+    ],
+    "Editor": [
+      "/",
+      "/access-reviews",
+      "/admin/integrations",
+      "/admin/trust",
+      "/answer-library",
+      "/assets",
+      "/audits",
+      "/certificates",
+      "/control-tests",
+      "/controls",
+      "/data",
+      "/documents",
+      "/evidence",
+      "/findings",
+      "/incidents",
+      "/people",
+      "/reports",
+      "/risks",
+      "/servers",
+      "/tasks",
+      "/third-parties",
+      "/training",
+      "/vulnerabilities"
+    ],
+    "Super Admin": [
+      "/",
+      "/access-reviews",
+      "/admin",
+      "/admin/api-tokens",
+      "/admin/integrations",
+      "/admin/trust",
+      "/answer-library",
+      "/assets",
+      "/audits",
+      "/certificates",
+      "/control-tests",
+      "/controls",
+      "/data",
+      "/documents",
+      "/evidence",
+      "/findings",
+      "/incidents",
+      "/people",
+      "/reports",
+      "/risks",
+      "/roles",
+      "/servers",
+      "/tasks",
+      "/third-parties",
+      "/training",
+      "/vulnerabilities"
+    ],
+    "Viewer": [
+      "/",
+      "/access-reviews",
+      "/admin/integrations",
+      "/admin/trust",
+      "/answer-library",
+      "/assets",
+      "/audits",
+      "/certificates",
+      "/control-tests",
+      "/controls",
+      "/data",
+      "/documents",
+      "/evidence",
+      "/findings",
+      "/incidents",
+      "/people",
+      "/reports",
+      "/risks",
+      "/servers",
+      "/tasks",
+      "/third-parties",
+      "/training",
+      "/vulnerabilities"
+    ],
+    "combo: answer_library + data": [
+      "/answer-library",
+      "/data"
+    ],
+    "combo: org + audits + reports": [
+      "/admin/api-tokens",
+      "/audits",
+      "/findings",
+      "/reports"
+    ],
+    "combo: roles + trust_center": [
+      "/admin/trust",
+      "/roles"
+    ],
+    "combo: users + connectors": [
+      "/admin",
+      "/admin/integrations"
+    ],
+    "my training: dashboard only, linked to a person": [
+      "/",
+      "/training"
+    ],
+    "only: access_reviews.view": [
+      "/access-reviews"
+    ],
+    "only: answer_library.view": [
+      "/answer-library"
+    ],
+    "only: assets.view": [
+      "/assets"
+    ],
+    "only: audits.view": [
+      "/audits",
+      "/findings"
+    ],
+    "only: certificates.view": [
+      "/certificates"
+    ],
+    "only: connectors.view": [
+      "/admin/integrations"
+    ],
+    "only: control_tests.view": [
+      "/control-tests"
+    ],
+    "only: controls.view": [
+      "/controls"
+    ],
+    "only: dashboard.view": [
+      "/"
+    ],
+    "only: data.view": [
+      "/data"
+    ],
+    "only: documents.view": [
+      "/documents"
+    ],
+    "only: evidence.view": [
+      "/evidence"
+    ],
+    "only: incidents.view": [
+      "/incidents"
+    ],
+    "only: obligations.view": [],
+    "only: org.view": [
+      "/admin/api-tokens"
+    ],
+    "only: people.view": [
+      "/people"
+    ],
+    "only: reports.view": [
+      "/reports"
+    ],
+    "only: risks.view": [
+      "/risks"
+    ],
+    "only: roles.view": [
+      "/roles"
+    ],
+    "only: servers.view": [
+      "/servers"
+    ],
+    "only: soa.view": [],
+    "only: tasks.view": [
+      "/tasks"
+    ],
+    "only: third_parties.view": [
+      "/third-parties"
+    ],
+    "only: training.view": [
+      "/training"
+    ],
+    "only: trust_center.view": [
+      "/admin/trust"
+    ],
+    "only: users.view": [
+      "/admin"
+    ],
+    "only: vulnerabilities.view": [
+      "/vulnerabilities"
+    ]
+  }
+}

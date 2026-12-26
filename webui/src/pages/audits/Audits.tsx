@@ -5,6 +5,7 @@ import { get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { DataTable } from "../../components/DataTable";
 import { Bar, inputCls, Loading, PageHead, Pill } from "../../lib/ui";
+import { AuditsTabs } from "./AuditsTabs";
 
 type Assessment = {
   id: string; title: string; bank_name: string; status: string; predicted_verdict: string | null;
@@ -25,6 +26,7 @@ export default function Audits() {
 
   return (
     <>
+      <AuditsTabs />
       <PageHead eyebrow="Assessments" title="Audits"
         lead="Every bank audit as a live workspace: import a checklist, pre-fill from your control library, chase evidence, export back."
         action={can("audits", "add")

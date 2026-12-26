@@ -1022,6 +1022,7 @@ def test_reports(bundled, app_client):
 # ── migration ──────────────────────────────────────────────────────────────────────────
 
 MIG = REPO / "db" / "migrations" / "56-fleet-agent.sql"
+MIG_35 = REPO / "db" / "migrations" / "35-vendor-assessments.sql"
 
 
 def _apply(conn):
@@ -1069,6 +1070,9 @@ def test_migration_runs_twice_and_matches_schema_sql(app_client):
         try:
             # a 1.4.0-before-#56 database: no table, the old purpose check, no servers grants
             c.execute(sqltext("DROP TABLE agent_enrollments"))
+            # #35 (1.5.0) comes after #56: a pre-#56 database holds no VENDOR_UPLOAD files.
+            c.execute(sqltext("DELETE FROM vendor_questionnaire_files"))
+            c.execute(sqltext("DELETE FROM files WHERE purpose = 'VENDOR_UPLOAD'"))
             c.execute(sqltext("ALTER TABLE files DROP CONSTRAINT files_purpose_check"))
             # NOT VALID: other tests already stored AGENT_PACKAGE rows
             c.execute(sqltext("ALTER TABLE files ADD CONSTRAINT files_purpose_check "
@@ -1078,7 +1082,12 @@ def test_migration_runs_twice_and_matches_schema_sql(app_client):
             first = _shape(c)
             _apply(c)
             assert _shape(c) == first, "a second run changed something"
-            assert first == expected, "the migration and db/schema.sql disagree"
+            assert "AGENT_PACKAGE" in first["files_check"]
+            # #35 widens files.purpose again; replay it so the end state is the 1.5.0 upgrade path.
+            from _db import split_sql
+            for stmt in split_sql(MIG_35.read_text()):
+                c.execute(sqltext(stmt))
+            assert _shape(c) == expected, "the migrations and db/schema.sql disagree"
             for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
                 assert c.execute(sqltext("SELECT has_table_privilege('app_rw', 'agent_enrollments', :p)"),
                                  {"p": priv}).scalar()

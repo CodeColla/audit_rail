@@ -306,8 +306,10 @@ CREATE TABLE files (
     size_bytes            integer,
     sha256                text,
     -- AGENT_PACKAGE (#56): auditrail-agent installers, the only rows the public agent route serves.
+    -- VENDOR_UPLOAD (#35): a vendor's questionnaire attachments, the only rows the public vendor
+    -- questionnaire route touches.
     purpose               text NOT NULL DEFAULT 'GENERIC'
-                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE', 'AGENT_PACKAGE')),
+                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE', 'AGENT_PACKAGE', 'VENDOR_UPLOAD')), -- [1.5.0 #35 widens]
     uploaded_by_member_id text REFERENCES tenant_members(id),
     created_at            iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id)
@@ -3401,6 +3403,677 @@ DO $$ DECLARE r text; BEGIN
 END $$;
 
 
+-- ══ 1.5.0 #34 ══ (reserved)
+-- =====================================================================================
+-- ══ 1.5.0 #34 ══ PRIVACY REGISTERS: RoPA, DPIA / TIA, DATA-SUBJECT RIGHTS REQUESTS
+-- Mirrored in db/migrations/34-privacy-ropa-dpia-dsr.sql. If you change one, change the other.
+-- GDPR and India's DPDP Act, side by side (regime GDPR / DPDP / BOTH). The DPIA question catalogue
+-- is code (api/domain/privacy_catalog.py); answers snapshot its wording. No column is added to
+-- evidence, people or findings (star views checked at boot): dpia_evidence, dpia_findings and
+-- rights_request_evidence are the links. The three privacy branches of v_work_queue are in the
+-- VIEWS block below. RLS policies come from the loop at the end of this file; FORCE is set here.
+-- =====================================================================================
+
+-- One row per (organisation, regime). The API creates missing rows lazily with the defaults
+-- (GDPR 30 days + up to 60 extension, DPDP 90 days, no extension, reminder 7 days before).
+-- Changing a policy never rewrites the due date of a request already logged.
+CREATE TABLE privacy_deadline_policies (
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    regime               text NOT NULL CHECK (regime IN ('GDPR', 'DPDP')),
+    due_days             integer NOT NULL CHECK (due_days BETWEEN 1 AND 365),
+    max_extension_days   integer NOT NULL DEFAULT 0 CHECK (max_extension_days BETWEEN 0 AND 365),
+    reminder_days_before integer NOT NULL DEFAULT 7 CHECK (reminder_days_before BETWEEN 0 AND 60),
+    updated_by_user_id   text REFERENCES users(id) ON DELETE SET NULL,
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (tenant_id, regime)
+);
+
+-- The record of processing activities. regime has no default on purpose: no organisation is
+-- steered to one law. The lookup-backed columns are free text (an off-list value is kept).
+CREATE TABLE processing_activities (
+    id                       text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    reference                text NOT NULL,
+    name                     text NOT NULL CHECK (length(btrim(name)) > 0),
+    purpose                  text NOT NULL,
+    description              text,
+    regime                   text NOT NULL CHECK (regime IN ('GDPR', 'DPDP', 'BOTH')),
+    our_role                 text NOT NULL DEFAULT 'CONTROLLER'
+                             CHECK (our_role IN ('CONTROLLER', 'PROCESSOR', 'JOINT_CONTROLLER')),
+    legal_basis              text,
+    data_subject_categories  text[] NOT NULL DEFAULT '{}',
+    personal_data_categories text[] NOT NULL DEFAULT '{}',
+    special_category_data    boolean NOT NULL DEFAULT false,
+    children_data            boolean NOT NULL DEFAULT false,
+    sources                  text,
+    recipients_note          text,
+    cross_border_transfer    boolean NOT NULL DEFAULT false,
+    transfer_countries       text[] NOT NULL DEFAULT '{}',
+    transfer_mechanism       text,
+    retention_period         text,
+    security_measures        text,
+    owner_person_id          text,
+    status                   text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'ACTIVE', 'RETIRED')),
+    dpia_required            text NOT NULL DEFAULT 'UNKNOWN' CHECK (dpia_required IN ('UNKNOWN', 'YES', 'NO')),
+    last_reviewed_at         iso_ts,
+    next_review_at           iso_ts,
+    created_by_user_id       text REFERENCES users(id) ON DELETE SET NULL,
+    created_at               iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at               iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, reference),
+    CONSTRAINT pa_transfer_has_countries CHECK (NOT cross_border_transfer OR cardinality(transfer_countries) > 0),
+    CONSTRAINT pa_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+);
+
+CREATE TABLE processing_activity_data_items (
+    tenant_id              text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    processing_activity_id text NOT NULL,
+    data_item_id           text NOT NULL,
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (processing_activity_id, data_item_id),
+    CONSTRAINT padi_pa_fk FOREIGN KEY (processing_activity_id, tenant_id)
+        REFERENCES processing_activities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT padi_item_fk FOREIGN KEY (data_item_id, tenant_id)
+        REFERENCES data_items (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE processing_activity_third_parties (
+    tenant_id              text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    processing_activity_id text NOT NULL,
+    third_party_id         text NOT NULL,
+    role                   text NOT NULL DEFAULT 'PROCESSOR'
+                           CHECK (role IN ('PROCESSOR', 'SUB_PROCESSOR', 'JOINT_CONTROLLER', 'RECIPIENT')),
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (processing_activity_id, third_party_id),
+    CONSTRAINT patp_pa_fk FOREIGN KEY (processing_activity_id, tenant_id)
+        REFERENCES processing_activities (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT patp_tp_fk FOREIGN KEY (third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE CASCADE
+);
+
+-- A DPIA (or TIA). Amending an APPROVED one creates version n+1 with the same reference and
+-- supersedes_id; approving the amendment marks the old one SUPERSEDED. A decided row is frozen
+-- by dpia_freeze_decided(). dpia_pa_fk is SET NULL (column-list form) so a decided DPIA survives
+-- the deletion of its processing activity; the API fills project_description at create time, so
+-- dpia_subject still holds after that SET NULL.
+CREATE TABLE dpias (
+    id                          text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    reference                   text NOT NULL,
+    version                     integer NOT NULL DEFAULT 1 CHECK (version >= 1),
+    kind                        text NOT NULL DEFAULT 'DPIA' CHECK (kind IN ('DPIA', 'TIA')),
+    title                       text NOT NULL CHECK (length(btrim(title)) > 0),
+    processing_activity_id      text,
+    project_description         text,
+    regime                      text NOT NULL CHECK (regime IN ('GDPR', 'DPDP', 'BOTH')),
+    status                      text NOT NULL DEFAULT 'DRAFT'
+                                CHECK (status IN ('DRAFT', 'IN_REVIEW', 'APPROVED', 'REJECTED', 'SUPERSEDED')),
+    screening_result            text NOT NULL DEFAULT 'UNDETERMINED'
+                                CHECK (screening_result IN ('REQUIRED', 'NOT_REQUIRED', 'UNDETERMINED')),
+    risk_description            text,
+    inherent_risk               text CHECK (inherent_risk IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    measures                    text,
+    residual_risk               text CHECK (residual_risk IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    dpo_consulted               boolean NOT NULL DEFAULT false,
+    dpo_advice                  text,
+    prior_consultation_required boolean NOT NULL DEFAULT false,
+    owner_person_id             text,
+    reviewer_person_id          text,
+    supersedes_id               text,
+    amendment_reason            text,
+    submitted_at                iso_ts,
+    submitted_by_user_id        text REFERENCES users(id) ON DELETE SET NULL,
+    decided_at                  iso_ts,
+    decided_by_user_id          text REFERENCES users(id) ON DELETE SET NULL,
+    decision_note               text,
+    signed_off_by_person_id     text,
+    content_sha256              text,
+    next_review_at              iso_ts,
+    created_by_user_id          text REFERENCES users(id) ON DELETE SET NULL,
+    created_at                  iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at                  iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, reference, version),
+    CONSTRAINT dpia_subject CHECK (processing_activity_id IS NOT NULL OR length(btrim(coalesce(project_description, ''))) > 0),
+    CONSTRAINT dpia_decided_shape CHECK (status NOT IN ('APPROVED', 'REJECTED')
+        OR (decided_at IS NOT NULL AND content_sha256 IS NOT NULL)),
+    CONSTRAINT dpia_approved_signed CHECK (status <> 'APPROVED' OR signed_off_by_person_id IS NOT NULL),
+    CONSTRAINT dpia_amend_has_reason CHECK (supersedes_id IS NULL OR amendment_reason IS NOT NULL),
+    CONSTRAINT dpia_not_own_parent CHECK (supersedes_id IS DISTINCT FROM id),
+    CONSTRAINT dpia_pa_fk FOREIGN KEY (processing_activity_id, tenant_id)
+        REFERENCES processing_activities (id, tenant_id) ON DELETE SET NULL (processing_activity_id),
+    CONSTRAINT dpia_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT dpia_reviewer_fk FOREIGN KEY (reviewer_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT dpia_signer_fk FOREIGN KEY (signed_off_by_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT dpia_supersedes_fk FOREIGN KEY (supersedes_id, tenant_id)
+        REFERENCES dpias (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- question_text is a snapshot of the catalogue wording (api/domain/privacy_catalog.py), so a
+-- signed-off DPIA keeps the questions it was signed against. Writable only while the DPIA is a
+-- DRAFT (dpia_answers_freeze).
+CREATE TABLE dpia_answers (
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    dpia_id            text NOT NULL,
+    question_key       text NOT NULL CHECK (question_key ~ '^[a-z0-9_]+(\.[a-z0-9_]+)+$'),
+    section            text NOT NULL,
+    question_text      text NOT NULL,
+    answer_choice      text CHECK (answer_choice IN ('YES', 'NO', 'NA', 'UNSURE')),
+    answer_text        text,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (dpia_id, question_key),
+    CONSTRAINT dpa_dpia_fk FOREIGN KEY (dpia_id, tenant_id)
+        REFERENCES dpias (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE dpia_evidence (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    dpia_id     text NOT NULL,
+    evidence_id text NOT NULL,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (dpia_id, evidence_id),
+    CONSTRAINT dpe_dpia_fk FOREIGN KEY (dpia_id, tenant_id)
+        REFERENCES dpias (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT dpe_ev_fk FOREIGN KEY (evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE dpia_risks (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    dpia_id    text NOT NULL,
+    risk_id    text NOT NULL,
+    created_at iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (dpia_id, risk_id),
+    CONSTRAINT dpr_dpia_fk FOREIGN KEY (dpia_id, tenant_id)
+        REFERENCES dpias (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT dpr_risk_fk FOREIGN KEY (risk_id, tenant_id)
+        REFERENCES risks (id, tenant_id) ON DELETE CASCADE
+);
+
+-- The link that makes a finding's derived source "privacy" (api/routers/findings.py).
+CREATE TABLE dpia_findings (
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    dpia_id    text NOT NULL,
+    finding_id text NOT NULL,
+    created_at iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (dpia_id, finding_id),
+    CONSTRAINT dpf_dpia_fk FOREIGN KEY (dpia_id, tenant_id)
+        REFERENCES dpias (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT dpf_finding_fk FOREIGN KEY (finding_id, tenant_id)
+        REFERENCES findings (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Requester PII lives here and in this table only: activity_log rows and webhook payloads carry
+-- the id and reference, never the name, email, phone or identity notes. due_at is computed from
+-- the policy when the request is logged; overdue is derived (coalesce(extended_due_at, due_at)).
+CREATE TABLE rights_requests (
+    id                         text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    reference                  text NOT NULL,
+    regime                     text NOT NULL CHECK (regime IN ('GDPR', 'DPDP', 'BOTH')),
+    request_type               text NOT NULL,
+    channel                    text,
+    requester_name             text NOT NULL CHECK (length(btrim(requester_name)) > 0),
+    requester_email            email_addr,
+    requester_phone            text,
+    requester_reference        text,
+    on_behalf_of               text,
+    identity_verified_at       iso_ts,
+    identity_verification_note text,
+    processing_activity_id     text,
+    received_at                iso_ts NOT NULL,
+    due_at                     iso_ts NOT NULL,
+    extended_due_at            iso_ts,
+    extension_reason           text,
+    assignee_person_id         text,
+    status                     text NOT NULL DEFAULT 'OPEN'
+                               CHECK (status IN ('OPEN', 'IN_PROGRESS', 'EXTENDED', 'COMPLETED', 'REJECTED')),
+    outcome                    text CHECK (outcome IN ('FULFILLED', 'PARTIALLY_FULFILLED', 'REFUSED', 'WITHDRAWN')),
+    outcome_notes              text,
+    rejection_reason           text,
+    completed_at               iso_ts,
+    closed_by_user_id          text REFERENCES users(id) ON DELETE SET NULL,
+    created_by_user_id         text REFERENCES users(id) ON DELETE SET NULL,
+    created_at                 iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at                 iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, reference),
+    CONSTRAINT rr_due_after_received CHECK (due_at >= received_at),
+    CONSTRAINT rr_extended_shape CHECK (status <> 'EXTENDED'
+        OR (extended_due_at IS NOT NULL AND extended_due_at > due_at AND extension_reason IS NOT NULL)),
+    CONSTRAINT rr_completed_shape CHECK (status <> 'COMPLETED' OR (completed_at IS NOT NULL AND outcome IS NOT NULL)),
+    CONSTRAINT rr_rejected_shape CHECK (status <> 'REJECTED' OR (completed_at IS NOT NULL AND rejection_reason IS NOT NULL)),
+    CONSTRAINT rr_pa_fk FOREIGN KEY (processing_activity_id, tenant_id)
+        REFERENCES processing_activities (id, tenant_id) ON DELETE SET NULL (processing_activity_id),
+    CONSTRAINT rr_assignee_fk FOREIGN KEY (assignee_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- Append-only (deny_update below); DELETE stays allowed so a request's deletion cascades.
+CREATE TABLE rights_request_events (
+    id            text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id     text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    request_id    text NOT NULL,
+    kind          text NOT NULL CHECK (kind IN ('CREATED', 'NOTE', 'STATUS', 'ASSIGNED', 'EXTENDED', 'VERIFIED')),
+    body          text,
+    from_status   text,
+    to_status     text,
+    actor_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at    iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT rre_request_fk FOREIGN KEY (request_id, tenant_id)
+        REFERENCES rights_requests (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE rights_request_evidence (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    request_id  text NOT NULL,
+    evidence_id text NOT NULL,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (request_id, evidence_id),
+    CONSTRAINT rrev_req_fk FOREIGN KEY (request_id, tenant_id)
+        REFERENCES rights_requests (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT rrev_ev_fk FOREIGN KEY (evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+
+-- api/jobs/privacy_deadlines.py: one reminder per (request, effective due date, threshold).
+-- threshold_days is the actual day count: the policy's reminder_days_before, 1, 0, or -1 for
+-- overdue. An extension moves the effective due date, which starts a fresh set of reminders.
+CREATE TABLE rights_request_deadline_marks (
+    tenant_id      text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    request_id     text NOT NULL,
+    due_on         iso_ts NOT NULL,
+    threshold_days smallint NOT NULL CHECK (threshold_days BETWEEN -1 AND 60),
+    notified_at    iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (request_id, due_on, threshold_days),
+    CONSTRAINT rrdm_req_fk FOREIGN KEY (request_id, tenant_id)
+        REFERENCES rights_requests (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_pa_tenant_status ON processing_activities (tenant_id, status);
+CREATE INDEX ix_pa_review ON processing_activities (tenant_id, next_review_at)
+    WHERE status = 'ACTIVE' AND next_review_at IS NOT NULL;
+CREATE INDEX ix_padi_item ON processing_activity_data_items (data_item_id);
+CREATE INDEX ix_patp_tp ON processing_activity_third_parties (third_party_id);
+CREATE INDEX ix_dpias_status ON dpias (tenant_id, status);
+CREATE INDEX ix_dpias_pa ON dpias (processing_activity_id);
+CREATE UNIQUE INDEX uq_dpias_successor ON dpias (supersedes_id) WHERE supersedes_id IS NOT NULL;
+CREATE INDEX ix_dpe_ev ON dpia_evidence (evidence_id);
+CREATE INDEX ix_dpr_risk ON dpia_risks (risk_id);
+CREATE INDEX ix_dpf_finding ON dpia_findings (finding_id);
+CREATE INDEX ix_rr_open_due ON rights_requests (tenant_id, coalesce(extended_due_at, due_at))
+    WHERE status IN ('OPEN', 'IN_PROGRESS', 'EXTENDED');
+CREATE INDEX ix_rr_assignee ON rights_requests (tenant_id, assignee_person_id);
+CREATE INDEX ix_rre_request ON rights_request_events (request_id, created_at);
+CREATE INDEX ix_rrev_ev ON rights_request_evidence (evidence_id);
+
+-- A decided DPIA (APPROVED, REJECTED, SUPERSEDED) is frozen. The only changes allowed are
+-- APPROVED -> SUPERSEDED (its amendment was approved), next_review_at, processing_activity_id
+-- -> NULL (the FK's SET NULL when the activity is deleted), updated_at (set_updated_at), and a
+-- *_by_user_id going NULL (those FKs are ON DELETE SET NULL, so removing a login must not fail).
+
+CREATE FUNCTION dpia_freeze_decided() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    o jsonb := to_jsonb(OLD) - ARRAY['status', 'next_review_at', 'processing_activity_id', 'updated_at'];
+    n jsonb := to_jsonb(NEW) - ARRAY['status', 'next_review_at', 'processing_activity_id', 'updated_at'];
+    k text;
+BEGIN
+    IF OLD.status NOT IN ('APPROVED', 'REJECTED', 'SUPERSEDED') THEN
+        RETURN NEW;
+    END IF;
+    IF NEW.status IS DISTINCT FROM OLD.status
+       AND NOT (OLD.status = 'APPROVED' AND NEW.status = 'SUPERSEDED') THEN
+        RAISE EXCEPTION 'DPIA % v% is % and frozen: amend it instead', OLD.reference, OLD.version, OLD.status;
+    END IF;
+    IF NEW.processing_activity_id IS NOT NULL
+       AND NEW.processing_activity_id IS DISTINCT FROM OLD.processing_activity_id THEN
+        RAISE EXCEPTION 'DPIA % v% is % and frozen: amend it instead', OLD.reference, OLD.version, OLD.status;
+    END IF;
+    FOREACH k IN ARRAY ARRAY['created_by_user_id', 'submitted_by_user_id', 'decided_by_user_id'] LOOP
+        IF n ->> k IS NULL THEN
+            o := o - k;
+            n := n - k;
+        END IF;
+    END LOOP;
+    IF o IS DISTINCT FROM n THEN
+        RAISE EXCEPTION 'DPIA % v% is % and frozen: amend it instead', OLD.reference, OLD.version, OLD.status;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE FUNCTION dpia_answers_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE st text;
+BEGIN
+    SELECT d.status INTO st FROM dpias d WHERE d.id = NEW.dpia_id AND d.tenant_id = NEW.tenant_id;
+    IF st IS NOT NULL AND st <> 'DRAFT' THEN
+        RAISE EXCEPTION 'DPIA answers can change only while the DPIA is a draft (it is %)', st;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER trg_processing_activities_updated BEFORE UPDATE ON processing_activities
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_dpias_updated BEFORE UPDATE ON dpias
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_dpias_freeze BEFORE UPDATE ON dpias
+    FOR EACH ROW EXECUTE FUNCTION dpia_freeze_decided();
+CREATE TRIGGER trg_dpia_answers_freeze BEFORE INSERT OR UPDATE ON dpia_answers
+    FOR EACH ROW EXECUTE FUNCTION dpia_answers_freeze();
+CREATE TRIGGER trg_rights_requests_updated BEFORE UPDATE ON rights_requests
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: events cascade from their request (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_rre_immutable BEFORE UPDATE ON rights_request_events
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['privacy_deadline_policies', 'processing_activities',
+      'processing_activity_data_items', 'processing_activity_third_parties', 'dpias',
+      'dpia_answers', 'dpia_evidence', 'dpia_risks', 'dpia_findings', 'rights_requests',
+      'rights_request_events', 'rights_request_evidence', 'rights_request_deadline_marks']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
+-- =====================================================================================
+-- ══ 1.5.0 #35 ══ VENDOR ASSESSMENTS — questionnaire templates, send, score, review
+-- Mirrored in db/migrations/35-vendor-assessments.sql. If you change one, change the other.
+-- Reusable vendor questionnaire templates (separate from audit `templates`: those need a bank
+-- name, sit behind audits.* and have no weight / critical flag), each vendor's tier override,
+-- questionnaires with snapshotted questions and a token link the vendor answers without an
+-- account, their uploads, and the findings / tasks a decision opens. The OUTCOME of a review is
+-- written into the existing third_party_assessments row, which is not altered, so the
+-- dashboard's expiring-assessments list and v_work_queue keep working unchanged.
+-- The public vendor route binds the tenant from the URL and looks sha256(token) up UNDER RLS
+-- (the #56 pattern), so FORCE is safe: no SECURITY DEFINER function reads these tables. If one
+-- ever does, FORCE must come off that table (see the note at the RLS section below).
+-- RLS policies come from the loop at the end of this file; FORCE and grants are set here.
+-- =====================================================================================
+
+CREATE TABLE vendor_questionnaire_templates (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    description        text,
+    version_label      text NOT NULL DEFAULT 'v1',
+    status             text NOT NULL DEFAULT 'DRAFT' CHECK (status IN ('DRAFT', 'ACTIVE', 'ARCHIVED')),
+    intro_text         text,
+    -- api/domain/scoring.py's shape; {} = the vendor defaults in api/domain/vendor_scoring.py.
+    scoring_config     jsonb NOT NULL DEFAULT '{}'::jsonb,
+    origin             text NOT NULL DEFAULT 'MANUAL'
+                       CHECK (origin IN ('MANUAL', 'IMPORT', 'AUDIT_TEMPLATE', 'STARTER')),
+    source_template_id text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, name, version_label),
+    CONSTRAINT vqt_source_fk FOREIGN KEY (source_template_id, tenant_id)
+        REFERENCES templates (id, tenant_id) ON DELETE SET NULL (source_template_id)
+);
+
+CREATE TABLE vendor_questionnaire_template_items (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    template_id        text NOT NULL,
+    section            text,
+    number             text,
+    text               text NOT NULL CHECK (length(btrim(text)) > 0),
+    guidance           text,
+    response_scale     text[] NOT NULL DEFAULT '{yes,partial,no,na}',
+    fail_values        text[] NOT NULL DEFAULT '{no}',
+    weight             numeric(5,2) NOT NULL DEFAULT 1 CHECK (weight > 0),
+    is_critical        boolean NOT NULL DEFAULT false,
+    evidence_requested boolean NOT NULL DEFAULT false,
+    control_id         text,
+    sort_order         integer NOT NULL DEFAULT 0,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT vqti_fail_in_scale CHECK (fail_values <@ response_scale),
+    CONSTRAINT vqti_template_fk FOREIGN KEY (template_id, tenant_id)
+        REFERENCES vendor_questionnaire_templates (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vqti_control_fk FOREIGN KEY (control_id, tenant_id)
+        REFERENCES controls (id, tenant_id) ON DELETE SET NULL (control_id)
+);
+
+-- Tier override and cadence. No row = the computed tier and its default cadence.
+CREATE TABLE vendor_profiles (
+    third_party_id           text PRIMARY KEY,
+    tenant_id                text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    tier_override            smallint CHECK (tier_override BETWEEN 1 AND 3),
+    override_reason          text,
+    reassess_months_override integer CHECK (reassess_months_override BETWEEN 1 AND 60),
+    default_template_id      text,
+    updated_by_user_id       text REFERENCES users(id) ON DELETE SET NULL,
+    updated_at               iso_ts NOT NULL DEFAULT now_iso(),
+    CONSTRAINT vp_override_has_reason
+        CHECK (tier_override IS NULL OR length(btrim(coalesce(override_reason, ''))) > 0),
+    CONSTRAINT vp_tp_fk FOREIGN KEY (third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vp_template_fk FOREIGN KEY (default_template_id, tenant_id)
+        REFERENCES vendor_questionnaire_templates (id, tenant_id) ON DELETE SET NULL (default_template_id)
+);
+
+-- One questionnaire per review; third_party_assessment_id is THE existing outcome row. The
+-- raw token exists only in the link the API hands back once; token_hash is sha256 hex. The API
+-- also checks that the assessment belongs to third_party_id (a composite FK would need a new
+-- UNIQUE on third_party_assessments, which this release does not alter).
+CREATE TABLE vendor_questionnaires (
+    id                        text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                 text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    third_party_id            text NOT NULL,
+    third_party_assessment_id text NOT NULL,
+    template_id               text,
+    template_name             text NOT NULL,
+    scoring_config            jsonb NOT NULL,
+    status                    text NOT NULL DEFAULT 'DRAFT'
+                              CHECK (status IN ('DRAFT', 'SENT', 'SUBMITTED', 'REVIEWED', 'CANCELLED')),
+    respondent_name           text,
+    respondent_email          email_addr,
+    delivery                  text CHECK (delivery IN ('COPY_LINK', 'EMAIL')),
+    token_hash                text UNIQUE,
+    token_issued_at           iso_ts,
+    expires_at                iso_ts,
+    token_revoked_at          iso_ts,
+    send_count                integer NOT NULL DEFAULT 0 CHECK (send_count >= 0),
+    first_opened_at           iso_ts,
+    last_saved_at             iso_ts,
+    submitted_at              iso_ts,
+    submitted_ip              inet,
+    submitter_name            text,
+    submitter_email           text,
+    attestation_text          text,
+    score_pct                 integer CHECK (score_pct BETWEEN 0 AND 100),
+    verdict                   text,
+    failed_item_count         integer,
+    reviewed_at               iso_ts,
+    reviewed_by_user_id       text REFERENCES users(id) ON DELETE SET NULL,
+    review_notes              text,
+    created_by_user_id        text REFERENCES users(id) ON DELETE SET NULL,
+    created_at                iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at                iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT vq_sent_has_token
+        CHECK (status <> 'SENT' OR (token_hash IS NOT NULL AND expires_at IS NOT NULL)),
+    -- A staff-filled questionnaire that was never sent (delivery NULL) may skip SENT.
+    CONSTRAINT vq_submitted_shape
+        CHECK (status NOT IN ('SUBMITTED', 'REVIEWED') OR submitted_at IS NOT NULL OR delivery IS NULL),
+    CONSTRAINT vq_reviewed_shape
+        CHECK (status <> 'REVIEWED' OR (reviewed_at IS NOT NULL AND reviewed_by_user_id IS NOT NULL)),
+    CONSTRAINT vq_tp_fk FOREIGN KEY (third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vq_assessment_fk FOREIGN KEY (third_party_assessment_id, tenant_id)
+        REFERENCES third_party_assessments (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vq_template_fk FOREIGN KEY (template_id, tenant_id)
+        REFERENCES vendor_questionnaire_templates (id, tenant_id) ON DELETE SET NULL (template_id)
+);
+
+-- One row per question, snapshotted from the template at creation, so editing or deleting
+-- the template never changes a questionnaire already in a vendor's hands.
+CREATE TABLE vendor_questionnaire_answers (
+    id                      text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id               text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    questionnaire_id        text NOT NULL,
+    template_item_id        text,
+    section                 text,
+    number                  text,
+    text                    text NOT NULL,
+    guidance                text,
+    response_scale          text[] NOT NULL,
+    fail_values             text[] NOT NULL,
+    weight                  numeric(5,2) NOT NULL,
+    is_critical             boolean NOT NULL,
+    evidence_requested      boolean NOT NULL,
+    control_id              text,
+    sort_order              integer NOT NULL,
+    value                   text,
+    comment                 text CHECK (length(comment) <= 4000),
+    answered_by             text CHECK (answered_by IN ('VENDOR', 'STAFF')),
+    answered_by_user_id     text REFERENCES users(id) ON DELETE SET NULL,
+    answered_at             iso_ts,
+    answer_library_entry_id text,
+    review_status           text NOT NULL DEFAULT 'PENDING'
+                            CHECK (review_status IN ('PENDING', 'ACCEPTED', 'NEEDS_INFO', 'REJECTED')),
+    reviewer_note           text,
+    is_failed               boolean,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT vqa_value_in_scale CHECK (value IS NULL OR value = ANY (response_scale)),
+    CONSTRAINT vqa_vq_fk FOREIGN KEY (questionnaire_id, tenant_id)
+        REFERENCES vendor_questionnaires (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vqa_item_fk FOREIGN KEY (template_item_id, tenant_id)
+        REFERENCES vendor_questionnaire_template_items (id, tenant_id) ON DELETE SET NULL (template_item_id),
+    CONSTRAINT vqa_control_fk FOREIGN KEY (control_id, tenant_id)
+        REFERENCES controls (id, tenant_id) ON DELETE SET NULL (control_id),
+    CONSTRAINT vqa_library_fk FOREIGN KEY (answer_library_entry_id, tenant_id)
+        REFERENCES answer_library_entries (id, tenant_id) ON DELETE SET NULL (answer_library_entry_id)
+);
+
+-- Files a vendor (or staff) attached. The blob is a files row with purpose VENDOR_UPLOAD, the
+-- only purpose the public vendor route will touch; "promote to evidence" re-files the bytes as
+-- a GENERIC evidence row and records it here (SET NULL: deleting that evidence must not 500).
+CREATE TABLE vendor_questionnaire_files (
+    id               text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    questionnaire_id text NOT NULL,
+    answer_id        text,
+    file_id          text NOT NULL,
+    uploaded_by      text NOT NULL CHECK (uploaded_by IN ('VENDOR', 'STAFF')),
+    evidence_id      text,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT vqf_vq_fk FOREIGN KEY (questionnaire_id, tenant_id)
+        REFERENCES vendor_questionnaires (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vqf_answer_fk FOREIGN KEY (answer_id, tenant_id)
+        REFERENCES vendor_questionnaire_answers (id, tenant_id) ON DELETE SET NULL (answer_id),
+    CONSTRAINT vqf_file_fk FOREIGN KEY (file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT vqf_ev_fk FOREIGN KEY (evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE SET NULL (evidence_id)
+);
+
+-- The finding a failed critical answer opened (one per answer). No column is added to
+-- findings (v_assessment_findings is an `f.*` view checked at boot): this is the link.
+CREATE TABLE vendor_questionnaire_findings (
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    questionnaire_id text NOT NULL,
+    answer_id        text NOT NULL,
+    finding_id       text NOT NULL,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (answer_id, finding_id),
+    CONSTRAINT vqfd_vq_fk FOREIGN KEY (questionnaire_id, tenant_id)
+        REFERENCES vendor_questionnaires (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vqfd_answer_fk FOREIGN KEY (answer_id, tenant_id)
+        REFERENCES vendor_questionnaire_answers (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vqfd_finding_fk FOREIGN KEY (finding_id, tenant_id)
+        REFERENCES findings (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Remediation tasks a PASS_WITH_ACTIONS decision opened, and the one reassessment task the
+-- reassessment job opens 30 days before an assessment expires (uq_vat_reassess).
+CREATE TABLE vendor_assessment_tasks (
+    tenant_id                 text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    task_id                   text PRIMARY KEY,
+    third_party_id            text NOT NULL,
+    third_party_assessment_id text,
+    answer_id                 text,
+    kind                      text NOT NULL CHECK (kind IN ('REMEDIATION', 'REASSESSMENT')),
+    created_at                iso_ts NOT NULL DEFAULT now_iso(),
+    CONSTRAINT vat_task_fk FOREIGN KEY (task_id, tenant_id)
+        REFERENCES tasks (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vat_tp_fk FOREIGN KEY (third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT vat_asm_fk FOREIGN KEY (third_party_assessment_id, tenant_id)
+        REFERENCES third_party_assessments (id, tenant_id) ON DELETE SET NULL (third_party_assessment_id),
+    CONSTRAINT vat_answer_fk FOREIGN KEY (answer_id, tenant_id)
+        REFERENCES vendor_questionnaire_answers (id, tenant_id) ON DELETE SET NULL (answer_id)
+);
+
+-- Each (assessment, expiry date, threshold) reminds once. A new expiry starts a fresh cycle.
+CREATE TABLE vendor_reassessment_marks (
+    tenant_id                 text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    third_party_assessment_id text NOT NULL,
+    expires_at                iso_ts NOT NULL,
+    threshold_days            smallint NOT NULL CHECK (threshold_days IN (60, 30, 0)),
+    notified_at               iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (third_party_assessment_id, expires_at, threshold_days),
+    CONSTRAINT vrm_asm_fk FOREIGN KEY (third_party_assessment_id, tenant_id)
+        REFERENCES third_party_assessments (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_vq_open_per_assessment ON vendor_questionnaires (third_party_assessment_id)
+    WHERE status IN ('DRAFT', 'SENT', 'SUBMITTED');
+CREATE INDEX ix_vq_tp ON vendor_questionnaires (tenant_id, third_party_id, created_at DESC);
+CREATE INDEX ix_vq_status ON vendor_questionnaires (tenant_id, status);
+CREATE INDEX ix_vq_live_token ON vendor_questionnaires (tenant_id, expires_at)
+    WHERE status = 'SENT' AND token_revoked_at IS NULL;
+CREATE INDEX ix_vqti_template ON vendor_questionnaire_template_items (template_id, sort_order);
+CREATE INDEX ix_vqa_vq ON vendor_questionnaire_answers (questionnaire_id, sort_order);
+CREATE INDEX ix_vqf_vq ON vendor_questionnaire_files (questionnaire_id);
+CREATE INDEX ix_vqf_ev ON vendor_questionnaire_files (evidence_id);
+CREATE INDEX ix_vqfd_finding ON vendor_questionnaire_findings (finding_id);
+CREATE INDEX ix_vat_tp ON vendor_assessment_tasks (third_party_id);
+CREATE UNIQUE INDEX uq_vat_reassess ON vendor_assessment_tasks (third_party_assessment_id)
+    WHERE kind = 'REASSESSMENT';
+
+CREATE TRIGGER trg_vqt_updated BEFORE UPDATE ON vendor_questionnaire_templates
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_vq_updated BEFORE UPDATE ON vendor_questionnaires
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_vendor_profiles_updated BEFORE UPDATE ON vendor_profiles
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 35 asserts. The tables have no sequences (text uuid keys).
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON vendor_questionnaire_templates,
+              vendor_questionnaire_template_items, vendor_profiles, vendor_questionnaires,
+              vendor_questionnaire_answers, vendor_questionnaire_files,
+              vendor_questionnaire_findings, vendor_assessment_tasks,
+              vendor_reassessment_marks TO app_rw;
+    END IF;
+END $$;
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['vendor_questionnaire_templates', 'vendor_questionnaire_template_items',
+      'vendor_profiles', 'vendor_questionnaires', 'vendor_questionnaire_answers',
+      'vendor_questionnaire_files', 'vendor_questionnaire_findings', 'vendor_assessment_tasks',
+      'vendor_reassessment_marks']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
 -- =====================================================================================
 -- VIEWS — the dashboard is SELECTs, not hand-written UNIONs in Python.
 -- NOTE: api/database.py reflects with views=False, so t('...') CANNOT see these. They are
@@ -3633,6 +4306,18 @@ SELECT tenant_id, kind, entity_type, entity_id, title, due_on, owner_person_id F
   SELECT rm.tenant_id, 'auditor_ask', 'review_message', rm.id, left(rm.body, 120),
          rm.created_at, NULL
     FROM review_messages rm WHERE rm.kind = 'ask' AND rm.resolved_at IS NULL
+  -- [1.5.0 #34 v_work_queue branches]
+  UNION ALL
+  SELECT rr.tenant_id, 'rights_request_due', 'rights_request', rr.id,
+         rr.reference || ' ' || rr.request_type, coalesce(rr.extended_due_at, rr.due_at),
+         rr.assignee_person_id
+    FROM rights_requests rr WHERE rr.status IN ('OPEN', 'IN_PROGRESS', 'EXTENDED')
+  UNION ALL
+  SELECT d.tenant_id, 'dpia_signoff', 'dpia', d.id, d.title, d.submitted_at, d.reviewer_person_id
+    FROM dpias d WHERE d.status = 'IN_REVIEW'
+  UNION ALL
+  SELECT d.tenant_id, 'dpia_review', 'dpia', d.id, d.title, d.next_review_at, d.owner_person_id
+    FROM dpias d WHERE d.status = 'APPROVED' AND d.next_review_at IS NOT NULL
 ) q;
 
 
