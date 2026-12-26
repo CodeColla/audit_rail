@@ -37,6 +37,8 @@ const ROUTES: Record<string, (id: string) => string> = {
   assessment: (id) => `/audits/${id}`,
   access_review: (id) => `/access-reviews/${id}`,
   training: () => "/training",
+  // [1.5.0 #34]
+  // [1.5.0 #35]
 };
 
 export function notificationLink(n: Pick<NotificationRow, "entity_type" | "entity_id">): string | null {

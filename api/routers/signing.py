@@ -5,10 +5,10 @@ sha256(token), so the raw value exists nowhere in the DB — solely in the link.
 
 Everything (tenant, document, signer) is derived from the token row, and no
 client-supplied id is ever trusted, so a token can only act within its own
-tenant. RLS is inert today (the app is the table owner; policies aren't FORCEd —
-see db/schema.sql), so this derive-from-the-token discipline is the belt that
-holds tenant isolation without a GUC. When M15 lands app_rw + FORCE, this route
-is the one that must also set audit_rail.tenant_id from tok["tenant_id"].
+tenant. RLS is live (#25: the app connects as the non-owner app_rw), so with no
+JWT this route binds audit_rail.tenant_id itself, from the token, through the
+SECURITY DEFINER lookup signing_token_tenant() (see _bind_token_tenant). The
+derive-from-the-token discipline stays as defence in depth alongside RLS.
 """
 
 from __future__ import annotations

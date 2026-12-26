@@ -55,6 +55,8 @@ EVENT_TYPES: tuple[str, ...] = (
     # [1.4.0 #37]
     "control_test.failed",
     "control_test.drifted",
+    # [1.5.0 #34]
+    # [1.5.0 #35]
 )
 
 #: Sent by the "test ping" action only. Not subscribable, and it never counts toward auto-disable.

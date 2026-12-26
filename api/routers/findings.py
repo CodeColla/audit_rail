@@ -26,6 +26,8 @@ router = APIRouter(prefix="/findings", tags=["findings"])
 STATUSES = ("open", "remediation", "closed", "accepted", "false_positive")
 DONE = ("closed", "accepted", "false_positive")
 SOURCES = ("audit", "vulnerability", "control_test", "manual")
+# [1.5.0 #34 source]
+# [1.5.0 #35 source]
 
 
 def _from_test(tenant_id: str):
@@ -38,6 +40,8 @@ def _source_cols(tenant_id: str):
     f, fa, vf = t("findings"), t("finding_assessments"), t("vulnerability_findings")
     from_audit = exists().where(fa.c.finding_id == f.c.id, fa.c.tenant_id == tenant_id)
     from_vuln = exists().where(vf.c.finding_id == f.c.id, vf.c.tenant_id == tenant_id)
+    # [1.5.0 #34 source]
+    # [1.5.0 #35 source]
     source = case((from_audit, "audit"), (from_vuln, "vulnerability"),
                   (_from_test(tenant_id), "control_test"), else_="manual")
     return from_audit, from_vuln, source

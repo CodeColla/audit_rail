@@ -307,7 +307,7 @@ CREATE TABLE files (
     sha256                text,
     -- AGENT_PACKAGE (#56): auditrail-agent installers, the only rows the public agent route serves.
     purpose               text NOT NULL DEFAULT 'GENERIC'
-                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE', 'AGENT_PACKAGE')),
+                          CHECK (purpose IN ('GENERIC', 'DOC_IMAGE', 'AGENT_PACKAGE')), -- [1.5.0 #35 widens]
     uploaded_by_member_id text REFERENCES tenant_members(id),
     created_at            iso_ts NOT NULL DEFAULT now_iso(),
     UNIQUE (id, tenant_id)
@@ -3401,6 +3401,12 @@ DO $$ DECLARE r text; BEGIN
 END $$;
 
 
+-- ══ 1.5.0 #34 ══ (reserved)
+
+
+-- ══ 1.5.0 #35 ══ (reserved)
+
+
 -- =====================================================================================
 -- VIEWS — the dashboard is SELECTs, not hand-written UNIONs in Python.
 -- NOTE: api/database.py reflects with views=False, so t('...') CANNOT see these. They are
@@ -3633,6 +3639,7 @@ SELECT tenant_id, kind, entity_type, entity_id, title, due_on, owner_person_id F
   SELECT rm.tenant_id, 'auditor_ask', 'review_message', rm.id, left(rm.body, 120),
          rm.created_at, NULL
     FROM review_messages rm WHERE rm.kind = 'ask' AND rm.resolved_at IS NULL
+  -- [1.5.0 #34 v_work_queue branches]
 ) q;
 
 

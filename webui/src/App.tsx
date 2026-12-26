@@ -52,6 +52,7 @@ import { RequireCan } from "./components/RequireCan";
 
 export default function App() {
   const { user } = useAuth();
+  // [1.5.0 #35 public branch]
   // The magic-link signing page is public and standalone — reachable in every auth state,
   // so it's matched before the guest/member/login branches (a logged-out signer must not
   // bounce to /login). It's always a fresh full-page load from the emailed link.
@@ -128,10 +129,12 @@ export default function App() {
         <Route path="/assets" element={<Assets />} />
         <Route path="/assets/view/:id" element={<Assets />} />
         <Route path="/data" element={<DataInventory />} />
+        {/* [1.5.0 #34 routes] */}
         <Route path="/certificates" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/certificates/view/:id" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/third-parties" element={<ThirdParties />} />
         <Route path="/third-parties/view/:id" element={<ThirdParties />} />
+        {/* [1.5.0 #35 routes] */}
         <Route path="/incidents" element={<Incidents />} />
         <Route path="/incidents/view/:id" element={<Incidents />} />
         {/* P4-S5: a control gets a full page, not a Drawer — it's the record the whole
@@ -166,6 +169,7 @@ export default function App() {
         {/* [1.4.0 #56 routes] Security → Servers; a server opens in a drawer over the list. */}
         <Route path="/servers" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
         <Route path="/servers/view/:id" element={<RequireCan module="servers" what="Servers"><Servers /></RequireCan>} />
+        {/* [1.5.0 #80 routes] */}
         <Route path="/account/password" element={<ChangePassword />} />
         <Route path="/login" element={<Navigate to="/" replace />} />
         <Route path="/signup" element={<Navigate to="/" replace />} />

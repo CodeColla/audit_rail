@@ -46,10 +46,17 @@ to show because YOU chose its wording; it's never `str(e)`.
   `with engine.begin() as conn:` inside the handler body for anything that writes — this
   repo's routers use `engine.begin()` almost everywhere a write happens, wrapping the
   ownership check and the write in the same transaction.
-- **Tenant scoping is app-level, not RLS.** RLS policies exist in `db/schema.sql` but are
-  inert (the app connects as the table owner) — every query needs its own
+- **Tenant scoping is RLS *and* app-level; you still write both.** Since #25 the API connects
+  as `app_rw`, a non-owner role, and every table with a `tenant_id` has RLS enabled with a
+  `tenant_isolation` policy on `current_tenant()` (the per-transaction `audit_rail.tenant_id`
+  that `TenantScopeMiddleware` / `set_request_tenant()` bind). `main.py` refuses to boot if it
+  connects as an owner, superuser or BYPASSRLS role, or if any tenant table lacks RLS. RLS is
+  defence in depth, not a substitute: every query still needs its own
   `.where(x.c.tenant_id == user.tenant_id)`, or a composite FK that pins it structurally.
-  Several past bugs were exactly this check missing on one route.
+  Several past bugs were exactly this check missing on one route. New tables also get
+  `FORCE ROW LEVEL SECURITY` in their own migration, except tables a pre-tenant SECURITY
+  DEFINER lookup reads (`signing_tokens`, `trust_center`, …). Those must never be FORCEd: see
+  `db/migrations/25-row-level-security.sql`.
 - **`require("module", "action")`** (from `api.core.permissions`) is the permission
   dependency — `Depends(require("audits", "edit"))` etc. Modules and actions are catalogued
   in `api/core/permissions.py`.

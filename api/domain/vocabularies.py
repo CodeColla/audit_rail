@@ -97,6 +97,7 @@ KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
         "Policy review", "ISO internal audit", "Risk assessment", "Management review",
         "Security awareness training", "Vendor review", "Other",
     )),
+    # [1.5.0 #34 kinds]
 }
 
 #: Register enums, mirroring the CHECK constraints in db/schema.sql. They live here rather

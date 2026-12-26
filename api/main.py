@@ -252,6 +252,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("control_test_exceptions", "revoked_by_user_id"),
                        ("control_test_runs", "suppressed_by_exception_id"),
                        ("control_test_findings", "last_failing_run_id"))],
+    # [1.5.0 #34 columns]
+    # [1.5.0 #35 columns]
 ]
 
 
@@ -495,6 +497,10 @@ app.include_router(findings.router, prefix="/api")
 from api.routers import control_tests  # noqa: E402
 app.include_router(control_tests.router, prefix="/api")
 
+# [1.5.0 #34 router]
+
+# [1.5.0 #35 routers]
+
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
@@ -508,6 +514,8 @@ app.include_router(trust_center.public_router, prefix="/api")
 # binds the tenant named in the link, then finds the token hash under RLS (agent_public.py).
 from api.routers import agent_public  # noqa: E402
 app.include_router(agent_public.public_router, prefix="/api")
+
+# [1.5.0 #35 public router]
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

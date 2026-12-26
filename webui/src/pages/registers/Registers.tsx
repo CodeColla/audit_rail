@@ -1004,6 +1004,7 @@ export function DataTab() {
           className="tnum text-accent hover:underline">{certCount.get(d.id)}</Link>
       : <span className="text-txt3">—</span>,
   }] : [];
+  // [1.5.0 #34 column]
   const columns: Column<DataItem>[] = [
     { key: "name", label: "Data item", sortValue: (d) => d.name.toLowerCase(),
       render: (d) => <span className="font-medium">{d.name}</span> },
@@ -1316,6 +1317,7 @@ function ThirdPartyDrawer({ id, onClose }: { id: string; onClose: () => void }) 
         </div>
         <AddAssessment tpId={id} />
       </Card>
+      {/* [1.5.0 #35 card] */}
       {tp.business_owner_name && <div className="text-label text-txt2">Business owner · <b>{tp.business_owner_name}</b></div>}
       <button onClick={() => del.mutate()} className="mt-2 text-label text-txt3 hover:text-bad">Delete this vendor</button>
     </Drawer>
