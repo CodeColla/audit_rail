@@ -130,6 +130,12 @@ export default function App() {
         <Route path="/assets/view/:id" element={<Assets />} />
         <Route path="/data" element={<DataInventory />} />
         {/* [1.5.0 #34 routes] */}
+        <Route path="/data/processing" element={<DataInventory />} />
+        <Route path="/data/processing/view/:id" element={<DataInventory />} />
+        <Route path="/data/dpias" element={<DataInventory />} />
+        <Route path="/data/dpias/:id" element={<DataInventory />} />
+        <Route path="/data/requests" element={<DataInventory />} />
+        <Route path="/data/requests/view/:id" element={<DataInventory />} />
         <Route path="/certificates" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/certificates/view/:id" element={<RequireCan module="certificates" what="certificates & licences"><Certificates /></RequireCan>} />
         <Route path="/third-parties" element={<ThirdParties />} />

@@ -22,7 +22,43 @@ type Dash = {
     certificates_expiring_30d: number | null; certificates_expired: number | null;
     overdue_risk_treatments: number | null;
   };
+  /** 1.5.0 #34: null without privacy.view (rights requests carry personal data). */
+  privacy?: {
+    open_requests: number; overdue_requests: number; due_7d_requests: number; dpias_awaiting_signoff: number;
+    requests: { id: string; title: string; due_on: string | null; owner_name: string | null; status: "overdue" | "due_soon" | "open" }[];
+    dpia_signoffs: { id: string; title: string; due_on: string | null; owner_name: string | null }[];
+  } | null;
 };
+
+function Privacy({ p }: { p: NonNullable<Dash["privacy"]> }) {
+  return (
+    <>
+      <div className="mb-3 mt-7 flex items-center gap-2">
+        <h2 className="text-body font-semibold">Privacy</h2>
+        <Link to="/data/requests" className="ml-auto text-label text-accent hover:underline">All rights requests →</Link>
+      </div>
+      <div className="grid gap-4 md:grid-cols-[repeat(3,minmax(0,1fr))_minmax(0,2fr)]" data-testid="privacy-card">
+        <Link to="/data/requests" className="card p-4 transition-colors hover:border-accent">
+          <div className="eyebrow mb-2">Open rights requests</div>
+          <div className="text-display font-semibold leading-none tnum">{p.open_requests}</div>
+          <div className="mt-2 text-label text-txt2">{p.due_7d_requests} due within 7 days</div>
+        </Link>
+        <Link to="/data/requests?view=overdue" className="card p-4 transition-colors hover:border-accent">
+          <div className="eyebrow mb-2">Overdue requests</div>
+          <div className={"text-display font-semibold leading-none tnum " + (p.overdue_requests > 0 ? "text-bad" : "text-txt3")}>{p.overdue_requests}</div>
+          <div className="mt-2 text-label text-txt2">past the statutory deadline</div>
+        </Link>
+        <Link to="/data/dpias?status=IN_REVIEW" className="card p-4 transition-colors hover:border-accent">
+          <div className="eyebrow mb-2">DPIAs awaiting sign-off</div>
+          <div className={"text-display font-semibold leading-none tnum " + (p.dpias_awaiting_signoff > 0 ? "text-warn" : "text-txt3")}>{p.dpias_awaiting_signoff}</div>
+          <div className="mt-2 text-label text-txt2">submitted for review</div>
+        </Link>
+        <Queue title="Rights requests by deadline" count={p.open_requests} tone={p.overdue_requests ? "bad" : "warn"}
+          items={p.requests.map((r) => ({ key: r.id, main: r.title, meta: `${r.due_on ? `due ${r.due_on.slice(0, 10)}` : ""}${r.owner_name ? ` · ${r.owner_name}` : ""}`,
+            right: <Link to={`/data/requests/view/${r.id}`}><Pill tone={r.status}>{r.status === "due_soon" ? "due soon" : r.status}</Pill></Link> }))} />
+      </div>
+    </>);
+}
 
 function Assurance({ a }: { a: NonNullable<Dash["assurance"]> }) {
   const cards: { label: string; value: number; sub: string; to: string; testid: string }[] = [];
@@ -125,6 +161,7 @@ export default function Dashboard() {
       </div>
 
       {data.assurance && <Assurance a={data.assurance} />}
+      {data.privacy && <Privacy p={data.privacy} />}
 
       <div className="mb-3 mt-7 flex items-center gap-2">
         <h2 className="text-body font-semibold">Readiness by bank assessment</h2>

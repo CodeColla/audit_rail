@@ -1005,6 +1005,16 @@ export function DataTab() {
       : <span className="text-txt3">—</span>,
   }] : [];
   // [1.5.0 #34 column]
+  // #34: read from the cache, not a hook (this runs after the early return above); DataInventory
+  // fetches it, and its re-render re-renders this table when the counts arrive.
+  const paUsage = can("privacy", "view") ? qc.getQueryData<Record<string, number>>(["privacy", "data-item-usage"]) : undefined;
+  if (paUsage) certColumn.push({
+    key: "pa", label: "Processing activities", sortValue: (d) => paUsage[d.id] ?? 0,
+    render: (d) => paUsage[d.id]
+      ? <Link to={`/data/processing?data_item_id=${d.id}`} onClick={(e) => e.stopPropagation()}
+          className="tnum text-accent hover:underline">{paUsage[d.id]}</Link>
+      : <span className="text-txt3">—</span>,
+  });
   const columns: Column<DataItem>[] = [
     { key: "name", label: "Data item", sortValue: (d) => d.name.toLowerCase(),
       render: (d) => <span className="font-medium">{d.name}</span> },
