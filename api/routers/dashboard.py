@@ -142,6 +142,7 @@ def dashboard(user: Principal = Depends(require("dashboard", "view")), conn=Depe
     return {
         "kpis": kpis,
         "assurance": _assurance(conn, user, today),
+        "privacy": _privacy(conn, user, today),
         "readiness_by_bank": readiness,
         "queues": {
             "overdue_tasks": overdue_tasks,
@@ -193,3 +194,36 @@ def _assurance(conn, user: Principal, today: str) -> dict:
             rta.c.tenant_id == tid, rta.c.status.in_(("PLANNED", "IN_PROGRESS")),
             rta.c.due_at.isnot(None), func.substr(rta.c.due_at, 1, 10) < today)).scalar()
     return out
+
+
+def _privacy(conn, user: Principal, today: str) -> dict | None:
+    """[1.5.0 #34] The Privacy card: open / overdue / due-this-week rights requests and DPIAs
+    awaiting sign-off, from v_work_queue. Null unless the caller holds privacy.view. The explicit
+    tenant filter keeps this right whatever the view's security mode (the #31 rule above)."""
+    if ("privacy", "view") not in load_permissions(user):
+        return None
+    tid = user.tenant_id
+    rows = [dict(x) for x in conn.execute(text(
+        "SELECT w.kind, w.entity_id AS id, w.title, w.due_on, p.full_name AS owner_name "
+        "FROM v_work_queue w "
+        "LEFT JOIN people p ON p.id = w.owner_person_id AND p.tenant_id = w.tenant_id "
+        "WHERE w.tenant_id = :t AND w.kind IN ('rights_request_due', 'dpia_signoff') "
+        "ORDER BY w.due_on NULLS LAST, w.title"), {"t": tid}).mappings()]
+    week = add_days(today, 7)
+    requests, signoffs = [], []
+    for r in rows:
+        day = (r["due_on"] or "")[:10]
+        if r["kind"] == "rights_request_due":
+            r["status"] = "overdue" if day and day < today else (
+                "due_soon" if day and day <= week else "open")
+            requests.append(r)
+        else:
+            signoffs.append(r)
+    return {
+        "open_requests": len(requests),
+        "overdue_requests": sum(1 for r in requests if r["status"] == "overdue"),
+        "due_7d_requests": sum(1 for r in requests if r["status"] == "due_soon"),
+        "dpias_awaiting_signoff": len(signoffs),
+        "requests": requests[:20],
+        "dpia_signoffs": signoffs[:20],
+    }

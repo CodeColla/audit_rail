@@ -98,6 +98,43 @@ KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
         "Security awareness training", "Vendor review", "Other",
     )),
     # [1.5.0 #34 kinds]
+    # Privacy registers. Existing organisations get the same lists from
+    # db/migrations/34-privacy-ropa-dpia-dsr.sql; keep the two in step. The regime is in the
+    # label so one list serves both laws. A starting vocabulary, not legal advice.
+    "privacy_legal_basis": ("Privacy legal basis", (
+        "GDPR — Consent (Art. 6(1)(a))", "GDPR — Contract (Art. 6(1)(b))",
+        "GDPR — Legal obligation (Art. 6(1)(c))", "GDPR — Vital interests (Art. 6(1)(d))",
+        "GDPR — Public task (Art. 6(1)(e))", "GDPR — Legitimate interests (Art. 6(1)(f))",
+        "DPDP — Consent (s.6)", "DPDP — Voluntarily provided (s.7(a))",
+        "DPDP — State benefit or function (s.7(b)/(c))",
+        "DPDP — Legal obligation / court order (s.7(d)/(e))",
+        "DPDP — Medical emergency / epidemic / disaster (s.7(f)–(h))",
+        "DPDP — Employment (s.7(i))",
+    )),
+    "rights_request_type": ("Rights request type", (
+        "GDPR — Access (Art. 15)", "GDPR — Rectification (Art. 16)", "GDPR — Erasure (Art. 17)",
+        "GDPR — Restriction (Art. 18)", "GDPR — Portability (Art. 20)",
+        "GDPR — Objection (Art. 21)", "GDPR — Automated decision review (Art. 22)",
+        "DPDP — Access to information (s.11)", "DPDP — Correction / completion / updating (s.12)",
+        "DPDP — Erasure (s.12)", "DPDP — Grievance redressal (s.13)", "DPDP — Nomination (s.14)",
+        "Consent withdrawal (GDPR Art. 7(3) / DPDP s.6(4))",
+    )),
+    "rights_request_channel": ("Rights request channel", (
+        "Email", "Web form", "Letter", "Phone", "In person", "Consent manager (DPDP)",
+    )),
+    "data_subject_category": ("Data subject category", (
+        "Customers", "Prospects", "Employees", "Job applicants", "Contractors",
+        "Vendor contacts", "Website visitors", "Children",
+    )),
+    "personal_data_category": ("Personal data category", (
+        "Identity", "Contact", "Financial", "Government ID (Aadhaar/PAN/passport)", "Health",
+        "Biometric", "Location", "Online identifiers", "Employment", "Children's data",
+    )),
+    "transfer_mechanism": ("Cross-border transfer mechanism", (
+        "GDPR — Adequacy decision", "GDPR — Standard contractual clauses",
+        "GDPR — Binding corporate rules", "GDPR — Art. 49 derogation",
+        "DPDP — Permitted country (s.16)", "Not applicable",
+    )),
 }
 
 #: Register enums, mirroring the CHECK constraints in db/schema.sql. They live here rather

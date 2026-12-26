@@ -39,6 +39,8 @@ const STATUS_TONE: Record<FindingStatus, string> = {
 const SOURCE_LABEL: Record<Source, string> = {
   audit: "Audit", vulnerability: "Vulnerability", control_test: "Control test", manual: "Manual",
   // [1.5.0 #34 source]
+  // `Source` is declared outside this slot, so the key is spread in rather than typed there.
+  ...({ privacy: "Privacy" } as Record<string, string>),
   // [1.5.0 #35 source]
 };
 
