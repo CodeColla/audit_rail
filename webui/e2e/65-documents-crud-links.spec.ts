@@ -70,7 +70,7 @@ test("Details tab: classification, owner, type and next review are all editable 
   const otherOwner = people.find((p: any) => p.id !== people[0].id) ?? people[0];
 
   await page.goto(`/documents/${id}`);
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   await page.getByRole("button", { name: "Edit details" }).click();
 
   await page.getByLabel("Type").selectOption({ label: "Procedure" });
@@ -81,7 +81,7 @@ test("Details tab: classification, owner, type and next review are all editable 
 
   await expect(page.getByRole("button", { name: "Edit details" })).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   // scoped to the rail: the header line right above also shows type/classification/review,
   // so an unscoped match would be ambiguous
   const rail = page.getByRole("complementary", { name: "Compliance" });
@@ -98,7 +98,7 @@ test("Linked Controls section attaches and detaches, reflected on the control's 
   const ctl = controls[0];
 
   await page.goto(`/documents/${id}`);
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   // scoped to the rail: the rich-text editor toolbar has its own unrelated "Link" button
   // (for inserting a hyperlink into the document body), which an unscoped locator also matches
   const rail = page.getByRole("complementary", { name: "Compliance" });
@@ -116,7 +116,7 @@ test("Linked Controls section attaches and detaches, reflected on the control's 
 
   // detach from the document's side
   await page.goto(`/documents/${id}`);
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   await rail.getByRole("button", { name: "remove" }).click();
   await expect(rail.getByText(`Linked controls · 0`)).toBeVisible();
   await page.goto(`/controls/view/${ctl.id}`);
@@ -140,7 +140,7 @@ test("Linked Audit Point section attaches and detaches, reflected in the Workspa
   expect(put.ok(), await put.text()).toBeTruthy();
 
   await page.goto(`/documents/${id}`);
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   // scoped to the rail: the rich-text editor toolbar has its own unrelated "Link" button
   const rail = page.getByRole("complementary", { name: "Compliance" });
   // Linked Audit Points renders below Linked Controls in the rail
@@ -157,7 +157,7 @@ test("Linked Audit Point section attaches and detaches, reflected in the Workspa
 
   // detach from the document's side, confirm it's gone from the drawer too
   await page.goto(`/documents/${id}`);
-  await page.getByRole("button", { name: "Compliance" }).click();
+  await page.getByRole("button", { name: "Compliance", exact: true }).click();
   await rail.getByRole("button", { name: "remove" }).click();
   await expect(rail.getByText(`Linked audit points · 0`)).toBeVisible();
   await page.goto(`/audits/${aid}`);

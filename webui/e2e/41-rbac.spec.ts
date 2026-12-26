@@ -36,20 +36,31 @@ async function newOrg(page: Page) {
   return { n, token: await page.evaluate(() => localStorage.getItem("ar_token")) };
 }
 
+/** #80: sidebar groups fold; open them all before checking what a role can see. */
+async function openAllGroups(page: Page) {
+  const closed = page.getByRole("navigation", { name: "Main" }).locator('button[aria-expanded="false"]');
+  while (await closed.count()) await closed.first().click();
+}
+
 test("the owner sees every menu, including Roles", async ({ page }) => {
   await newOrg(page);
+  await openAllGroups(page);
   // P4-S3 split the single "Registers" entry into five sibling menus.
   for (const name of ["Dashboard", "People", "Audits", "Controls", "Documents", "Evidence",
-                      "Tasks", "Reports", "Roles",
+                      "Tasks & Calendar", "Reports", "Settings",
                       "Risks", "Assets", "Data inventory", "Third parties", "Incidents"]) {
     await expect(page.getByRole("link", { name, exact: true }),
       `${name} should be visible to the owner`).toBeVisible();
   }
+  // #80: Roles is a Settings tab, behind the same roles.view as before.
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: "Roles" })).toBeVisible();
 });
 
 test("the Roles screen lists the built-in roles and protects them", async ({ page }) => {
   await newOrg(page);
-  await page.getByRole("link", { name: "Roles", exact: true }).click();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: "Roles" }).click();
 
   for (const r of ["Admin", "Editor", "Viewer"]) {
     await expect(page.getByRole("row", { name: new RegExp(`^${r}\\b`) })).toBeVisible();
@@ -95,10 +106,13 @@ test("a Viewer sees fewer menus and no write buttons", async ({ page, request, b
 
   // can see the read-only workspace — a Viewer holds <module>.view on every non-admin module…
   await expect(viewer.getByRole("link", { name: "Documents", exact: true })).toBeVisible();
+  await openAllGroups(viewer);
   await expect(viewer.getByRole("link", { name: "Risks", exact: true })).toBeVisible();
-  // …but not the admin surfaces
+  // …but not the admin surfaces: Settings shows only the Trust page (trust_center.view), so it
+  // goes straight there with no tab bar, and no Roles tab anywhere.
   await expect(viewer.getByRole("link", { name: "Roles", exact: true })).toHaveCount(0);
   await expect(viewer.getByRole("link", { name: "Users", exact: true })).toHaveCount(0);
+  await expect(viewer.getByRole("link", { name: "Settings", exact: true })).toHaveAttribute("href", "/admin/trust");
 
   // reachable, but with no create affordance
   await viewer.goto("/risks");

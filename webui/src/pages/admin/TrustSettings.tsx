@@ -4,6 +4,7 @@ import { Copy, Eye } from "lucide-react";
 import { api, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { Card, cn, inputCls, Loading, Modal, PageHead, Pill, Table, Td } from "../../lib/ui";
+import { SettingsTabs } from "./SettingsTabs";
 
 /**
  * Admin → Trust page (#33): the public page's settings, which documents it shows, and the
@@ -89,7 +90,8 @@ function SettingsCard({ s, canEdit }: { s: Settings; canEdit: boolean }) {
 
   return (
     <>
-      <PageHead eyebrow="Admin · Organisation" title="Trust page"
+      <SettingsTabs />
+      <PageHead eyebrow="Settings · Organisation" title="Trust page"
         lead="A public page where prospects and customers can read the security documents you choose to share."
         action={
           <div className="flex shrink-0 gap-2">

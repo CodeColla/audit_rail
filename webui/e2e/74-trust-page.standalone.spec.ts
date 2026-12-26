@@ -86,7 +86,12 @@ async function uiLogin(page: Page, email: string) {
 
 async function trustAdmin(page: Page, email: string) {
   await uiLogin(page, email);
-  await page.getByRole("link", { name: "Trust page" }).click();
+  // #80: Trust page is a Settings tab. Settings opens the first tab the role holds: General for an
+  // admin, the Trust page itself for an Editor (its only one, so no tab bar).
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL(/\/admin(\/trust)?$/);
+  if (!/\/admin\/trust$/.test(page.url()))
+    await page.getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: "Trust page" }).click();
   await expect(page.getByRole("heading", { name: "Trust page", exact: true })).toBeVisible();
 }
 
@@ -141,13 +146,14 @@ test.beforeAll(async ({ request }) => {
   for (const title of DOCS) docId[title] = await publishDoc(request, ownerToken, ownerId, title);
 });
 
-test("TC-01 Super Admin finds Trust page under Admin with defaults", async ({ page }) => {
+test("TC-01 Super Admin finds Trust page under Settings with defaults", async ({ page }) => {
   await uiLogin(page, ownerEmail);
-  const footerLink = page.getByRole("link", { name: "Trust page" });
-  await expect(footerLink).toBeVisible();
-  await expect(page.getByRole("link", { name: "API tokens" })).toBeVisible();
-  await footerLink.click();
-  await expect(page.getByText("Admin · Organisation")).toBeVisible();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  const tabs = page.getByRole("tablist", { name: "Settings" });
+  await expect(tabs.getByRole("tab", { name: "API tokens" })).toBeVisible();
+  await tabs.getByRole("tab", { name: "Trust page" }).click();
+  await expect(page).toHaveURL(/\/admin\/trust$/);
+  await expect(page.getByText("Settings · Organisation")).toBeVisible();
   await expect(page.getByRole("button", { name: "Save", exact: true })).toBeVisible();
   await expect(page.getByLabel("Public address")).not.toHaveValue("");
   await expect(page.getByRole("switch", { name: "Published" })).not.toBeChecked();

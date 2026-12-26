@@ -5,6 +5,7 @@ import { api, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { Loading, Modal, PageHead, Pill, Table, Td, inputCls } from "../../lib/ui";
 import { Matrix, type Vocab } from "../people/Roles";
+import { SettingsTabs } from "./SettingsTabs";
 
 /**
  * Scoped API tokens for machine access (#27). Create, copy once, list, revoke.
@@ -159,7 +160,8 @@ export default function ApiTokens() {
 
   return (
     <>
-      <PageHead eyebrow="Administration" title="API tokens"
+      <SettingsTabs />
+      <PageHead eyebrow="Settings" title="API tokens"
         lead="A token lets a script or connector call the API without a person's login. It can only do what its permissions allow, can be revoked at any time, and its use is recorded under its own name."
         action={canEdit
           ? <button onClick={() => setCreating(true)} className="btn btn-primary">

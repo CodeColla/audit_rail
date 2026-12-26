@@ -40,6 +40,8 @@ const ROUTES: { path: string; expect: RegExp; name: string }[] = [
   { path: "/tasks", name: "Tasks", expect: /task/i },
   { path: "/reports", name: "Reports", expect: /report/i },
   { path: "/admin", name: "Admin", expect: /admin/i },
+  // #80: the Settings alias lands on its first tab, General (/admin, the Masters page).
+  { path: "/settings", name: "Settings", expect: /masters/i },
 ];
 
 for (const r of ROUTES) {
@@ -67,13 +69,22 @@ for (const r of ROUTES) {
 
 test("smoke: sidebar navigates between sections", async ({ page }) => {
   await page.goto("/");
-  // walks the whole list top to bottom — including the pinned Roles entry at the very
-  // bottom, which is what catches the sidebar overflowing past the fold
-  for (const name of ["People", "Controls", "Risks", "Incidents", "Documents",
-                      "Evidence", "Tasks", "Roles"]) {
-    await page.getByRole("link", { name, exact: true }).click();
+  // #80: groups fold, so open a group before using a link in it. Walks every group and ends on
+  // the pinned Settings entry at the very bottom, which is what catches the sidebar overflowing
+  // past the fold; Roles is a Settings tab now.
+  const nav = page.getByRole("navigation", { name: "Main" });
+  for (const [group, name] of [["People & Access", "People"], ["Compliance", "Controls"],
+                               ["Governance & Risk", "Risks"], ["Governance & Risk", "Incidents"],
+                               ["Compliance", "Documents"], ["Compliance", "Evidence"],
+                               ["Security & Infrastructure", "Assets"], ["Governance & Risk", "Tasks & Calendar"]]) {
+    const header = nav.getByRole("button", { name: `${group} section`, exact: true });
+    if ((await header.getAttribute("aria-expanded")) === "false") await header.click();
+    await nav.getByRole("link", { name, exact: true }).click();
     await expect(page.locator("h1").first()).toBeVisible();
   }
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("tablist", { name: "Settings" }).getByRole("tab", { name: "Roles" }).click();
+  await expect(page.getByRole("heading", { name: "Roles" })).toBeVisible();
 });
 
 test("smoke: unknown route falls back into the app, not a blank page", async ({ page }) => {
