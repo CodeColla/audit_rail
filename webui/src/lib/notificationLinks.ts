@@ -42,6 +42,7 @@ const ROUTES: Record<string, (id: string) => string> = {
   dpia: (id) => `/data/dpias/${id}`,
   processing_activity: (id) => `/data/processing/view/${id}`,
   // [1.5.0 #35]
+  vendor_questionnaire: (id) => `/third-parties/questionnaires/${id}`,
 };
 
 export function notificationLink(n: Pick<NotificationRow, "entity_type" | "entity_id">): string | null {

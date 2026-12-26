@@ -50,10 +50,20 @@ import Servers from "./pages/Servers";
 import TrustPage from "./pages/trust/TrustPage";
 import TrustAccess from "./pages/trust/TrustAccess";
 import { RequireCan } from "./components/RequireCan";
+import VendorQuestionnaire from "./pages/vendor/VendorQuestionnaire";
+import QuestionnaireReview from "./pages/registers/vendor/QuestionnaireReview";
+import TemplateEditor from "./pages/registers/vendor/TemplateEditor";
 
 export default function App() {
   const { user } = useAuth();
-  // [1.5.0 #35 public branch]
+  // [1.5.0 #35 public branch] The vendor questionnaire link: public and standalone in every auth
+  // state, like /sign/ — a vendor has no account here.
+  if (window.location.pathname.startsWith("/vendor/"))
+    return (
+      <Routes>
+        <Route path="/vendor/:ref" element={<VendorQuestionnaire />} />
+      </Routes>
+    );
   // The magic-link signing page is public and standalone — reachable in every auth state,
   // so it's matched before the guest/member/login branches (a logged-out signer must not
   // bounce to /login). It's always a fresh full-page load from the emailed link.
@@ -142,6 +152,10 @@ export default function App() {
         <Route path="/third-parties" element={<ThirdParties />} />
         <Route path="/third-parties/view/:id" element={<ThirdParties />} />
         {/* [1.5.0 #35 routes] */}
+        <Route path="/third-parties/assessments" element={<RequireCan module="third_parties" what="vendor assessments"><ThirdParties /></RequireCan>} />
+        <Route path="/third-parties/templates" element={<RequireCan module="third_parties" what="vendor questionnaire templates"><ThirdParties /></RequireCan>} />
+        <Route path="/third-parties/templates/:id" element={<RequireCan module="third_parties" what="vendor questionnaire templates"><TemplateEditor /></RequireCan>} />
+        <Route path="/third-parties/questionnaires/:id" element={<RequireCan module="third_parties" what="vendor questionnaires"><QuestionnaireReview /></RequireCan>} />
         <Route path="/incidents" element={<Incidents />} />
         <Route path="/incidents/view/:id" element={<Incidents />} />
         {/* P4-S5: a control gets a full page, not a Drawer — it's the record the whole
