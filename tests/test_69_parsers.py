@@ -125,6 +125,33 @@ def test_nuclei_severity_and_matcher_names():
     assert rules["CVE-2021-41773"].cve_ids == ["CVE-2021-41773"]
     assert rules["http-missing-security-headers:x-frame-options"].severity == "INFO"
     assert rules["exposed-git"].severity == "MEDIUM"
+    # #95: no tags in this fixture: an empty list, never None
+    assert all(it.rule_tags == [] for it in rules.values())
+
+
+def test_nuclei_tags_become_rule_tags():
+    """#95: info.tags (a comma-separated string, or a list) lands in rule_tags, lower-cased,
+    de-duplicated and sorted; the severity rules match on it (e.g. default-login)."""
+    import json as _json
+    lines = [
+        {"template-id": "tomcat-default-login", "ip": "198.51.100.46", "port": "8080",
+         "matched-at": "http://198.51.100.46:8080/manager", "type": "http",
+         "info": {"name": "Tomcat default login", "severity": "high",
+                  "tags": "default-login, Tomcat,apache,tomcat"}},
+        {"template-id": "ssh-password-auth", "ip": "10.0.0.46", "port": "22",
+         "matched-at": "10.0.0.46:22", "type": "javascript",
+         "info": {"name": "SSH password auth", "severity": "info", "tags": ["ssh", "network"]}},
+        {"template-id": "no-tags", "ip": "10.0.0.46", "matched-at": "10.0.0.46:443",
+         "info": {"name": "n", "severity": "info", "tags": 7}},
+    ]
+    data = "\n".join(_json.dumps(x) for x in lines).encode()
+    rules = _by_rule(parse("nuclei", data)[1])
+    assert rules["tomcat-default-login"].rule_tags == ["apache", "default-login", "tomcat"]
+    assert rules["ssh-password-auth"].rule_tags == ["network", "ssh"]
+    assert rules["no-tags"].rule_tags == []
+    # the other parsers never set tags
+    _fmt, res = parse("naabu", _load("naabu.jsonl"))
+    assert all(it.rule_tags == [] for it in res.items)
 
 
 def test_trivy_one_item_per_package_and_unknown_is_info():

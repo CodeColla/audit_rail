@@ -12,26 +12,38 @@ import { DataTable, Column } from "../../components/DataTable";
 import { Card, cn, Drawer, Empty, inputCls, Loading, Modal, PageHead, Pill, Table, Td } from "../../lib/ui";
 import { OwnerSelect } from "../registers/Registers";
 import {
-  CLOSED_REASON_LABEL, EMPTY_SCOPE, PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEV_TEXT, SEV_TONE, SEVERITIES,
+  CLOSED_REASON_LABEL, EMPTY_SCOPE, EXPOSURE_LABEL, EXPOSURES, Exposure, PROFILE_LABEL, SCAN_TONE, SEV_LABEL,
+  SEV_TEXT, SEV_TONE, SEVERITIES,
   SLA_LABEL, SLA_TONE, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, STATUSES, Scan, Schedule, Severity,
   SlaPolicy, Target, VaptScope, VaptStatus, VulnDetail, VulnSummary, VulnStatus, Vulnerability, fmtDate,
-  scopeEmpty, scopeSummary, slaText, where,
+  scopeEmpty, scopeSummary, sevWhy, slaText, where,
 } from "../../lib/vulnerabilities";
 import TemplatePicker, { useScopeResolution } from "./TemplatePicker";
+import SeverityRulesTab from "./SeverityRules";
 
-type Tab = "register" | "scans" | "targets" | "imports" | "sla";
+type Tab = "register" | "scans" | "targets" | "imports" | "sla" | "rules";
 const TABS: { key: Tab; label: string }[] = [
   { key: "register", label: "Register" }, { key: "scans", label: "Scans" },
   { key: "targets", label: "Targets" }, { key: "imports", label: "Imports" }, { key: "sla", label: "SLA" },
   // [1.6.0 #95 tab]
+  { key: "rules", label: "Severity rules" },
 ];
 const MANUAL: VulnStatus[] = ["OPEN", "IN_PROGRESS", "FIXED_PENDING_RETEST", "CLOSED"];
 
 const Err = ({ msg }: { msg: string }) =>
   msg ? <div className="rounded-md bg-bad-bg px-3 py-2 text-label text-bad">{msg}</div> : null;
 
-export function SevPill({ s }: { s: Severity }) {
-  return <Pill tone={SEV_TONE[s]}>{SEV_LABEL[s]}</Pill>;
+/** The effective severity. #95: when it is not the scanner's grade (`from`), a small "↑ from INFO"
+ *  marker follows, and the tooltip says which rule (or person) changed it. */
+export function SevPill({ s, from, why }: { s: Severity; from?: Severity | null; why?: string | null }) {
+  if (!from || from === s) return <Pill tone={SEV_TONE[s]}>{SEV_LABEL[s]}</Pill>;
+  const up = SEVERITIES.indexOf(s) < SEVERITIES.indexOf(from);
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title={why || `Scanner said ${SEV_LABEL[from]}`}>
+      <Pill tone={SEV_TONE[s]}>{SEV_LABEL[s]}</Pill>
+      <span className="text-caption text-txt3" data-testid="sev-from">{up ? "↑" : "↓"} from {from}</span>
+    </span>
+  );
 }
 export function StatusPill({ s }: { s: VulnStatus }) {
   return <Pill tone={STATUS_TONE[s]}>{STATUS_LABEL[s]}</Pill>;
@@ -153,6 +165,76 @@ function FalsePositiveModal({ v, onClose }: { v: VulnDetail; onClose: () => void
           {m.isPending ? "Saving…" : "Mark false positive"}</button>
       </form>
     </Modal>
+  );
+}
+
+function OverrideModal({ v, onClose }: { v: VulnDetail; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [sev, setSev] = useState<Severity>(v.severity);
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState("");
+  const m = useMutation({
+    mutationFn: () => api.patch(`/vulnerabilities/${v.id}`, { severity: sev, severity_reason: reason.trim() }),
+    onSuccess: () => { invalidateAll(qc); onClose(); },
+    onError: (e: any) => setErr(errText(e, "Could not change the severity.")),
+  });
+  return (
+    <Modal open onClose={onClose} title="Override severity">
+      <form onSubmit={(e) => { e.preventDefault(); m.mutate(); }} className="flex flex-col gap-3">
+        <p className="text-label text-txt2">A grade set by hand is kept through rescans and re-grades until someone resets
+          it. The scanner said <b>{SEV_LABEL[v.scanner_severity]}</b>. The SLA due date follows the new grade unless it was
+          set by hand.</p>
+        <label className="text-sm font-medium">Severity
+          <select value={sev} onChange={(e) => setSev(e.target.value as Severity)} className={inputCls + " mt-1"}>
+            {SEVERITIES.map((s) => <option key={s} value={s}>{SEV_LABEL[s]}</option>)}
+          </select></label>
+        <label className="text-sm font-medium">Reason *
+          <textarea required minLength={3} value={reason} onChange={(e) => setReason(e.target.value)} rows={3}
+            placeholder="e.g. Port filtered at the perimeter firewall; reachable only from the jump host"
+            className={inputCls + " mt-1"} /></label>
+        <Err msg={err} />
+        <button disabled={reason.trim().length < 3 || m.isPending} className="btn btn-primary justify-center disabled:opacity-50">
+          {m.isPending ? "Saving…" : "Set severity"}</button>
+      </form>
+    </Modal>
+  );
+}
+
+const SOURCE_TEXT = { SCANNER: "Scanner", RULE: "Severity rule", MANUAL: "Set by hand" } as const;
+
+function SeverityCard({ v, onOverride }: { v: VulnDetail; onOverride: () => void }) {
+  const can = useCan();
+  const qc = useQueryClient();
+  const [err, setErr] = useState("");
+  const reset = useMutation({
+    mutationFn: () => api.patch(`/vulnerabilities/${v.id}`, { severity_source: "RESET" }),
+    onSuccess: () => { setErr(""); invalidateAll(qc); },
+    onError: (e: any) => setErr(errText(e, "Could not reset the severity.")),
+  });
+  const edit = can("vulnerabilities", "edit");
+  return (
+    <Card>
+      <div className="mb-2 flex items-center justify-between">
+        <div className="eyebrow">Severity</div>
+        {edit && (
+          <div className="flex gap-2">
+            {v.severity_source === "MANUAL" && <button className="btn" disabled={reset.isPending}
+              onClick={() => reset.mutate()} title="Back to the severity rules">Reset to rules</button>}
+            <button className="btn" onClick={onOverride}>Override</button>
+          </div>)}
+      </div>
+      <div className="flex flex-col" data-testid="severity-card">
+        <Row label="Effective"><SevPill s={v.severity} from={v.scanner_severity} why={sevWhy(v)} /></Row>
+        <Row label="Scanner">{SEV_LABEL[v.scanner_severity]}</Row>
+        <Row label="Graded by">{SOURCE_TEXT[v.severity_source]}
+          {v.severity_source === "RULE" && <> · <Link to="/vulnerabilities?tab=rules" className="hover:text-accent hover:underline">
+            {v.severity_rule_name ?? "(deleted rule)"}</Link></>}</Row>
+        {v.severity_reason && <Row label="Reason"><span className="whitespace-pre-wrap">{v.severity_reason}</span></Row>}
+        {v.severity_adjusted_at && <Row label="Adjusted">{fmtDate(v.severity_adjusted_at)}</Row>}
+        {v.rule_tags.length > 0 && <Row label="Tags"><span className="font-mono text-caption">{v.rule_tags.join(", ")}</span></Row>}
+      </div>
+      {err && <div className="mt-2"><Err msg={err} /></div>}
+    </Card>
   );
 }
 
@@ -302,7 +384,7 @@ function LinksCard({ v }: { v: VulnDetail }) {
 function VulnDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const can = useCan();
   const qc = useQueryClient();
-  const [modal, setModal] = useState<"" | "accept" | "fp">("");
+  const [modal, setModal] = useState<"" | "accept" | "fp" | "severity">("");
   const [err, setErr] = useState("");
   const { data: v, isError } = useQuery({ queryKey: ["vulnerability", id], queryFn: () => get<VulnDetail>(`/vulnerabilities/${id}`) });
   const patch = useMutation({
@@ -323,7 +405,7 @@ function VulnDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   return (
     <Drawer open onClose={onClose} sub={`${v.rule_source.toUpperCase()}${v.rule_id ? ` · ${v.rule_id}` : ""}`} title={v.title}>
       <div className="flex flex-wrap items-center gap-2">
-        <SevPill s={v.severity} />
+        <SevPill s={v.severity} from={v.scanner_severity} why={sevWhy(v)} />
         {v.cvss_score != null && <span className="rounded border border-bd bg-canvas px-2 py-0.5 text-caption font-medium tnum">CVSS {v.cvss_score.toFixed(1)}</span>}
         <StatusPill s={v.status} />
         {v.status !== "CLOSED" && !decided && <Pill tone={SLA_TONE[v.sla_state]}>{SLA_LABEL[v.sla_state]}</Pill>}
@@ -360,6 +442,8 @@ function VulnDrawer({ id, onClose }: { id: string; onClose: () => void }) {
         </div>
         {err && <div className="mt-2"><Err msg={err} /></div>}
       </Card>
+
+      <SeverityCard v={v} onOverride={() => setModal("severity")} />
 
       <Card>
         <div className="eyebrow mb-2">Affected</div>
@@ -418,7 +502,7 @@ function VulnDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               <span className="w-24 shrink-0 tnum text-txt3">{fmtDate(o.seen_at)}</span>
               <span className="min-w-0 flex-1 truncate">{o.scan_name}</span>
               <span className="text-caption text-txt3">{SOURCE_LABEL[o.scan_source] ?? o.scan_source}</span>
-              <SevPill s={o.severity} />
+              <SevPill s={o.adjusted_severity ?? o.severity} from={o.severity} why={o.severity_reason} />
             </Link>))}
         </div>
       </Card>
@@ -431,6 +515,7 @@ function VulnDrawer({ id, onClose }: { id: string; onClose: () => void }) {
 
       {modal === "accept" && <AcceptModal v={v} onClose={() => setModal("")} />}
       {modal === "fp" && <FalsePositiveModal v={v} onClose={() => setModal("")} />}
+      {modal === "severity" && <OverrideModal v={v} onClose={() => setModal("")} />}
     </Drawer>
   );
 }
@@ -471,7 +556,8 @@ function RegisterTab({ kpi, setKpi }: { kpi: string; setKpi: (k: string) => void
   const list = useQuery({ queryKey: ["vulnerabilities", "list", qs],
     queryFn: () => get<Vulnerability[]>(`/vulnerabilities${qs ? `?${qs}` : ""}`), placeholderData: keepPreviousData });
   const columns: Column<Vulnerability>[] = [
-    { key: "sev", label: "Severity", sortValue: (v) => SEVERITIES.indexOf(v.severity), render: (v) => <SevPill s={v.severity} /> },
+    { key: "sev", label: "Severity", sortValue: (v) => SEVERITIES.indexOf(v.severity),
+      render: (v) => <SevPill s={v.severity} from={v.scanner_severity} why={sevWhy(v)} /> },
     { key: "title", label: "Vulnerability", sortValue: (v) => v.title.toLowerCase(),
       render: (v) => (
         <div className="min-w-0">
@@ -800,7 +886,7 @@ function SchedulesCard() {
 function AddTargetModal({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
   const can = useCan();
-  const [f, setF] = useState({ name: "", kind: "HOST", value: "", asset_id: "", notes: "" });
+  const [f, setF] = useState({ name: "", kind: "HOST", value: "", asset_id: "", notes: "", exposure: "" });
   const [authorised, setAuthorised] = useState(false);
   const [err, setErr] = useState("");
   const assets = useQuery({ queryKey: ["assets", ""], queryFn: () => get<{ id: string; name: string }[]>("/assets"),
@@ -809,7 +895,7 @@ function AddTargetModal({ onClose }: { onClose: () => void }) {
   const m = useMutation({
     mutationFn: () => api.post("/vulnerabilities/targets", {
       name: f.name.trim() || f.value.trim(), kind: f.kind, value: f.value.trim(),
-      asset_id: f.asset_id || null, notes: f.notes.trim() || null, authorised }),
+      asset_id: f.asset_id || null, notes: f.notes.trim() || null, exposure: f.exposure || null, authorised }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["vuln-targets"] }); onClose(); },
     onError: (e: any) => setErr(errText(e, "Could not add the target.")),
   });
@@ -836,6 +922,15 @@ function AddTargetModal({ onClose }: { onClose: () => void }) {
               <option value="">— none —</option>
               {(assets.data ?? []).map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
             </select></label>)}
+        <label className="text-sm font-medium">Exposure
+          <select value={f.exposure} onChange={(e) => set("exposure")(e.target.value)} className={inputCls + " mt-1"}
+            aria-label="Exposure">
+            <option value="">Infer from the IP address</option>
+            {EXPOSURES.map((x) => <option key={x} value={x}>{EXPOSURE_LABEL[x]}</option>)}
+          </select>
+          <span className="mt-1 block text-caption font-normal text-txt3">Severity rules use it. Private addresses are taken
+            as internal, any other as internet: set it for a NAT'd public service you scan from inside, or for a DMZ.</span>
+        </label>
         <label className="text-sm font-medium">Notes
           <input value={f.notes} onChange={(e) => set("notes")(e.target.value)} placeholder="Change ticket, scope letter…"
             className={inputCls + " mt-1"} /></label>
@@ -865,6 +960,12 @@ function TargetsTab() {
     onSuccess: () => { setErr(""); qc.invalidateQueries({ queryKey: ["vuln-targets"] }); },
     onError: (e: any) => setErr(errText(e, "Could not update the target.")),
   });
+  const expo = useMutation({
+    mutationFn: ({ id, exposure }: { id: string; exposure: Exposure | null }) =>
+      api.patch(`/vulnerabilities/targets/${id}`, { exposure }),
+    onSuccess: () => { setErr(""); qc.invalidateQueries({ queryKey: ["vuln-targets"] }); },
+    onError: (e: any) => setErr(errText(e, "Could not update the exposure.")),
+  });
   const approve = can("vulnerabilities", "approve");
   const rows = targets.data ?? [];
   return (
@@ -875,13 +976,20 @@ function TargetsTab() {
       </div>
       <Err msg={err} />
       {targets.isLoading ? <Loading /> : rows.length === 0 ? <Empty>No approved targets yet.</Empty> : (
-        <Table head={["Name", "Kind", "Value", "Asset", "Approved", "Enabled", ""]}>
+        <Table head={["Name", "Kind", "Value", "Asset", "Exposure", "Approved", "Enabled", ""]}>
           {rows.map((t) => (
             <tr key={t.id}>
               <Td className="font-medium">{t.name}</Td>
               <Td className="text-txt2">{t.kind.toLowerCase()}</Td>
               <Td className="font-mono text-caption">{t.value}</Td>
               <Td className="text-txt2">{t.asset_name ?? "—"}</Td>
+              <Td>{approve && t.kind !== "IMAGE" ? (
+                <select value={t.exposure ?? ""} aria-label={`Exposure of ${t.name}`} className={cn(inputCls, "w-auto py-1")}
+                  title="Used by the severity rules. Inferred: private addresses internal, any other internet."
+                  onChange={(e) => expo.mutate({ id: t.id, exposure: (e.target.value || null) as Exposure | null })}>
+                  <option value="">Inferred</option>
+                  {EXPOSURES.map((x) => <option key={x} value={x}>{EXPOSURE_LABEL[x]}</option>)}
+                </select>) : <span className="text-txt2">{t.exposure ? EXPOSURE_LABEL[t.exposure] : "Inferred"}</span>}</Td>
               <Td className="text-caption text-txt3">{t.approved_by_name ?? "—"} · {fmtDate(t.approved_at)}</Td>
               <Td>{approve ? <input type="checkbox" checked={t.enabled} aria-label={`Enable ${t.name}`}
                 onChange={(e) => act.mutate({ id: t.id, enabled: e.target.checked })} /> : t.enabled ? "Yes" : "No"}</Td>
@@ -1037,6 +1145,7 @@ export default function Vulnerabilities() {
       {tab === "targets" && <TargetsTab />}
       {tab === "imports" && <ImportsTab />}
       {tab === "sla" && <SlaTab />}
+      {tab === "rules" && <SeverityRulesTab />}
       {openId && <VulnDrawer id={openId} onClose={() => nav(`/vulnerabilities${tab !== "register" ? `?tab=${tab}` : ""}`)} />}
     </>
   );

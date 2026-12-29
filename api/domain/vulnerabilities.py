@@ -21,7 +21,11 @@ Rules it applies:
     and the SLA clock restarts from that sighting;
   • after the items, open findings this scan's scope covers but no longer detects are CLOSED
     with closed_reason NOT_DETECTED_ON_RESCAN (`close_missing=False` defers that to a later
-    `close_not_detected()` for callers that ingest one scan in several batches).
+    `close_not_detected()` for callers that ingest one scan in several batches);
+  • severity in context (#95, api/domain/vuln_severity.py): `item.severity` is the SCANNER's grade
+    and lands in `scanner_severity`; the rules grade it into `severity` (the effective grade) in
+    the same insert/update, and a second pass re-grades every host the batch touched so
+    correlation rules see the whole batch. A MANUAL grade is never overridden here.
 """
 
 from __future__ import annotations
@@ -39,6 +43,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from api.core.database import t
 from api.core.util import add_days, now_iso
+from api.domain import vuln_severity as vsev
 
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 SEVERITY_RANK = {s: i for i, s in enumerate(SEVERITIES)}
@@ -78,6 +83,7 @@ class VulnItem:
     remediation: str | None = None
     raw_excerpt: str | None = None
     integration_host_id: str | None = None
+    rule_tags: list[str] = field(default_factory=list)  # #95: Nuclei info.tags, for the rules
 
 
 @dataclass
@@ -89,13 +95,16 @@ class IngestResult:
     seen_again: int = 0                 # existing rows this scan saw (for the first time)
     reopened: int = 0                   # CLOSED rows that came back
     auto_closed: int = 0                # open rows in scope this scan no longer saw
-    by_severity: dict = field(default_factory=dict)
+    by_severity: dict = field(default_factory=dict)            # effective grade (#95)
+    by_scanner_severity: dict = field(default_factory=dict)    # the scanner's own grade
+    adjusted: int = 0                   # items whose effective grade differs from the scanner's
     vulnerability_ids: list[str] = field(default_factory=list)
 
     def counts(self) -> dict:
         return {"received": self.received, "distinct": self.distinct, "new": self.created,
                 "seen_again": self.seen_again, "reopened": self.reopened,
-                "closed": self.auto_closed, "by_severity": self.by_severity}
+                "closed": self.auto_closed, "adjusted": self.adjusted,
+                "by_severity": self.by_severity, "by_scanner_severity": self.by_scanner_severity}
 
 
 # ── pure helpers ────────────────────────────────────────────────────────────────────────
@@ -162,7 +171,7 @@ def normalise(item: VulnItem) -> VulnItem:
         protocol=(item.protocol or "").strip().lower() or None, url=item.url or None,
         description=item.description, remediation=item.remediation,
         raw_excerpt=(item.raw_excerpt or None) and item.raw_excerpt[:4096],
-        integration_host_id=item.integration_host_id)
+        integration_host_id=item.integration_host_id, rule_tags=vsev.clean_tags(item.rule_tags))
 
 
 def sla_due(start_iso: str, days: int | None) -> str | None:
@@ -328,7 +337,8 @@ def _scan(conn, tenant_id: str, scan_id: str) -> dict:
 # ── ingest ──────────────────────────────────────────────────────────────────────────────
 
 def _dedupe(items: list[VulnItem]) -> dict[str, VulnItem]:
-    """Within one batch: one item per fingerprint, keeping the most severe description."""
+    """Within one batch: one item per fingerprint, keeping the most severe description. The
+    comparison is on the SCANNER's grade (`item.severity`), before any rule runs."""
     out: dict[str, VulnItem] = {}
     for raw in items:
         it = normalise(raw)
@@ -337,9 +347,11 @@ def _dedupe(items: list[VulnItem]) -> dict[str, VulnItem]:
         if prev is None or SEVERITY_RANK[it.severity] < SEVERITY_RANK[prev.severity]:
             if prev is not None:
                 it.cve_ids = sorted(set(it.cve_ids) | set(prev.cve_ids))
+                it.rule_tags = sorted(set(it.rule_tags) | set(prev.rule_tags))
             out[fp] = it
         else:
             prev.cve_ids = sorted(set(prev.cve_ids) | set(it.cve_ids))
+            prev.rule_tags = sorted(set(prev.rule_tags) | set(it.rule_tags))
     return out
 
 
@@ -357,6 +369,7 @@ def ingest(conn, *, tenant_id: str, scan_id: str, items: list[VulnItem],
     v, occ = t("vulnerabilities"), t("vulnerability_occurrences")
     days = sla_days(conn, tenant_id)
     matcher = _Matcher(conn, tenant_id)
+    grader = vsev.Grader(conn, tenant_id)
 
     existing: dict[str, dict] = {}
     fps = list(batch)
@@ -369,23 +382,35 @@ def ingest(conn, *, tenant_id: str, scan_id: str, items: list[VulnItem],
 
     covered = set(scan["covered_hosts"] or [])
     now = now_iso()
+    # Correlation (#95): what each host already has in the register, plus the whole batch.
+    touched = {vsev.corr_key(it.ip_address, it.host) for it in batch.values()} - {""}
+    host_keys = vsev.present_keys(conn, tenant_id, touched)
+    for it in batch.values():
+        k = vsev.corr_key(it.ip_address, it.host)
+        if k:
+            host_keys[k] |= vsev.host_facts(it.rule_id, it.port)
     for fp, it in batch.items():
-        res.by_severity[it.severity] = res.by_severity.get(it.severity, 0) + 1
+        res.by_scanner_severity[it.severity] = res.by_scanner_severity.get(it.severity, 0) + 1
         key = host_key(it.host, it.ip_address)
         covered |= {h.lower() for h in (it.host, it.ip_address) if h}
         asset_id, host_id, owner = matcher.match(it)
         row = existing.get(fp)
+        g = grader.grade(scanner_severity=it.severity, port=it.port, rule_id=it.rule_id,
+                         tags=it.rule_tags or (row or {}).get("rule_tags"), ip=it.ip_address,
+                         host=it.host, asset_id=(row or {}).get("asset_id") or asset_id,
+                         host_keys=host_keys.get(vsev.corr_key(it.ip_address, it.host), set()))
         if row is None:
             vid = str(uuid.uuid4())
             stmt = pg_insert(v).values(
                 id=vid, tenant_id=tenant_id, fingerprint=fp, title=it.title,
                 rule_source=it.rule_source, rule_id=it.rule_id, cve_ids=it.cve_ids,
-                severity=it.severity, cvss_score=_decimal(it.cvss_score),
+                scanner_severity=it.severity, **vsev.grade_values(g, now=now),
+                rule_tags=it.rule_tags, cvss_score=_decimal(it.cvss_score),
                 cvss_vector=it.cvss_vector, description=it.description,
                 remediation=it.remediation, host=it.host, ip_address=it.ip_address,
                 port=it.port, protocol=it.protocol, url=it.url, asset_id=asset_id,
                 integration_host_id=host_id, owner_person_id=owner,
-                sla_due_at=sla_due(seen_at, days[it.severity]), status="OPEN",
+                sla_due_at=sla_due(seen_at, days[g.severity]), status="OPEN",
                 first_seen_at=seen_at, last_seen_at=seen_at, last_scan_id=scan_id,
                 times_seen=1, created_at=now, updated_at=now)
             # A concurrent ingest of the same finding (two scans finishing together) must
@@ -395,27 +420,35 @@ def ingest(conn, *, tenant_id: str, scan_id: str, items: list[VulnItem],
             if inserted:
                 res.created += 1
                 res.vulnerability_ids.append(vid)
-                _occurrence(conn, tenant_id, vid, scan_id, seen_at, it)
+                _occurrence(conn, tenant_id, vid, scan_id, seen_at, it, g)
                 continue
             row = dict(conn.execute(select(v).where(v.c.tenant_id == tenant_id,
                                                     v.c.fingerprint == fp)).mappings().one())
         res.vulnerability_ids.append(row["id"])
         if row["id"] in already:
             continue                                     # this scan already counted it
-        _occurrence(conn, tenant_id, row["id"], scan_id, seen_at, it)
+        manual = row["severity_source"] == "MANUAL"
+        if manual:                                       # a person's grade stands
+            g = vsev.Grade(severity=row["severity"], source="MANUAL", reason=row["severity_reason"])
+        _occurrence(conn, tenant_id, row["id"], scan_id, seen_at, it, g)
         res.seen_again += 1
         values: dict = {"times_seen": v.c.times_seen + 1}
         newest = seen_at >= row["last_seen_at"]
+        effective = row["severity"]
         if newest:
             values.update(last_seen_at=seen_at, last_scan_id=scan_id, title=it.title,
-                          severity=it.severity, cvss_score=_decimal(it.cvss_score),
+                          scanner_severity=it.severity, cvss_score=_decimal(it.cvss_score),
                           cvss_vector=it.cvss_vector or row["cvss_vector"],
                           cve_ids=sorted(set(row["cve_ids"] or []) | set(it.cve_ids)),
+                          rule_tags=it.rule_tags or row["rule_tags"] or [],
                           description=it.description or row["description"],
                           remediation=it.remediation or row["remediation"])
-            if it.severity != row["severity"] and not row["sla_overridden"] \
+            if not manual:
+                values.update(vsev.grade_values(g, now=now))
+                effective = g.severity
+            if effective != row["severity"] and not row["sla_overridden"] \
                     and row["status"] in OPEN_STATUSES:
-                values["sla_due_at"] = sla_due(row["first_seen_at"], days[it.severity])
+                values["sla_due_at"] = sla_due(row["first_seen_at"], days[effective])
         if row["asset_id"] is None and asset_id:
             values["asset_id"] = asset_id
         if row["integration_host_id"] is None and host_id:
@@ -426,12 +459,25 @@ def ingest(conn, *, tenant_id: str, scan_id: str, items: list[VulnItem],
             values.update(status="OPEN", reopened_count=v.c.reopened_count + 1, closed_at=None,
                           closed_reason=None, closed_by_user_id=None)
             if not row["sla_overridden"]:
-                values["sla_due_at"] = sla_due(seen_at, days[it.severity])
+                values["sla_due_at"] = sla_due(seen_at, days[effective])
             res.reopened += 1
         elif row["status"] == "FIXED_PENDING_RETEST" and newest:
             values["status"] = "OPEN"                    # the retest failed: still there
         conn.execute(update(v).where(v.c.id == row["id"], v.c.tenant_id == tenant_id)
                      .values(**values))
+
+    # Second pass: with the whole batch in the register, re-grade every host it touched, then
+    # record the final grade on this scan's sightings of whatever that pass moved.
+    moved = vsev.regrade_hosts(conn, tenant_id, grader, touched, days)
+    if moved:
+        for i in range(0, len(moved), 500):
+            conn.execute(update(occ).where(
+                occ.c.tenant_id == tenant_id, occ.c.scan_id == scan_id,
+                occ.c.vulnerability_id.in_(moved[i:i + 500]),
+                v.c.id == occ.c.vulnerability_id, v.c.tenant_id == occ.c.tenant_id).values(
+                adjusted_severity=v.c.severity, severity_rule_id=v.c.severity_rule_id,
+                severity_reason=v.c.severity_reason))
+    _count_effective(conn, tenant_id, res)
 
     conn.execute(update(t("vuln_scans")).where(t("vuln_scans").c.id == scan_id,
                                                t("vuln_scans").c.tenant_id == tenant_id)
@@ -442,12 +488,29 @@ def ingest(conn, *, tenant_id: str, scan_id: str, items: list[VulnItem],
     return res
 
 
-def _occurrence(conn, tenant_id, vid, scan_id, seen_at, it: VulnItem) -> None:
+def _occurrence(conn, tenant_id, vid, scan_id, seen_at, it: VulnItem, g: "vsev.Grade") -> None:
     occ = t("vulnerability_occurrences")
     conn.execute(pg_insert(occ).values(
         tenant_id=tenant_id, vulnerability_id=vid, scan_id=scan_id, seen_at=seen_at,
         severity=it.severity, cvss_score=_decimal(it.cvss_score),
+        adjusted_severity=g.severity, severity_rule_id=g.rule_id, severity_reason=g.reason,
         raw_excerpt=it.raw_excerpt).on_conflict_do_nothing())
+
+
+def _count_effective(conn, tenant_id: str, res: IngestResult) -> None:
+    """by_severity on the EFFECTIVE grade, once both passes are done (one count per item)."""
+    v = t("vulnerabilities")
+    ids = res.vulnerability_ids
+    grade: dict[str, tuple[str, str]] = {}
+    for i in range(0, len(ids), 500):
+        for r in conn.execute(select(v.c.id, v.c.severity, v.c.scanner_severity).where(
+                v.c.tenant_id == tenant_id, v.c.id.in_(ids[i:i + 500]))):
+            grade[r[0]] = (r[1], r[2])
+    for vid in ids:
+        if vid in grade:
+            eff, scanner = grade[vid]
+            res.by_severity[eff] = res.by_severity.get(eff, 0) + 1
+            res.adjusted += eff != scanner
 
 
 def _store_counts(conn, tenant_id: str, scan_id: str, res: IngestResult) -> None:
@@ -456,12 +519,14 @@ def _store_counts(conn, tenant_id: str, scan_id: str, res: IngestResult) -> None
                         ).scalar() or {}
     merged = res.counts()
     if prev:                                 # several batches of one scan add up
-        for k in ("received", "distinct", "new", "seen_again", "reopened", "closed"):
+        for k in ("received", "distinct", "new", "seen_again", "reopened", "closed", "adjusted"):
             merged[k] = int(prev.get(k, 0)) + merged[k]
-        sev = dict(prev.get("by_severity") or {})
-        for k, n in res.by_severity.items():
-            sev[k] = int(sev.get(k, 0)) + n
-        merged["by_severity"] = sev
+        for key, part in (("by_severity", res.by_severity),
+                          ("by_scanner_severity", res.by_scanner_severity)):
+            acc = dict(prev.get(key) or {})
+            for k, n in part.items():
+                acc[k] = int(acc.get(k, 0)) + n
+            merged[key] = acc
     conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id)
                  .values(counts=merged, updated_at=now_iso()))
 

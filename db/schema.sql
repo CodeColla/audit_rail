@@ -2929,7 +2929,9 @@ CREATE TABLE vuln_scan_targets (
     notes               text,
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
-    -- [1.6.0 #95 columns]
+    -- [1.6.0 #95 columns] where the target sits; NULL = inferred from the IP (RFC 1918 etc. ->
+    -- INTERNAL, anything else -> INTERNET). Set it for NAT'd public services scanned from inside.
+    exposure            text CHECK (exposure IS NULL OR exposure IN ('INTERNET', 'DMZ', 'INTERNAL')),
     UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, kind, value),
     CONSTRAINT vst_asset_fk FOREIGN KEY (asset_id, tenant_id)
@@ -3069,7 +3071,16 @@ CREATE TABLE vulnerabilities (
     notes               text,
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
-    -- [1.6.0 #95 columns]
+    -- [1.6.0 #95 columns] `severity` above is the EFFECTIVE grade (what SLA, dashboards, control
+    -- tests, findings and exports read); scanner_severity is the scanner's own, never changed by a
+    -- rule or a person. severity_rule_id's FK (vuln_sev_rule_fk) is added in the 1.6.0 #95 section.
+    scanner_severity    text NOT NULL CHECK (scanner_severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    severity_source     text NOT NULL DEFAULT 'SCANNER' CHECK (severity_source IN ('SCANNER', 'RULE', 'MANUAL')),
+    severity_rule_id    text,
+    severity_reason     text,
+    severity_adjusted_at iso_ts,
+    rule_tags           text[] NOT NULL DEFAULT '{}',    -- Nuclei info.tags
+    CONSTRAINT vuln_manual_has_reason CHECK (severity_source <> 'MANUAL' OR severity_reason IS NOT NULL),
     UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, fingerprint),
     CONSTRAINT vuln_accepted_has_terms
@@ -3094,7 +3105,11 @@ CREATE TABLE vulnerability_occurrences (
     severity         text NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
     cvss_score       numeric(3,1) CHECK (cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10),
     raw_excerpt      text CHECK (raw_excerpt IS NULL OR length(raw_excerpt) <= 4096),
-    -- [1.6.0 #95 columns]
+    -- [1.6.0 #95 columns] the grade that applied at this scan (scan evidence); `severity` above
+    -- stays the scanner's. NULL on sightings recorded before 1.6.0.
+    adjusted_severity text CHECK (adjusted_severity IS NULL OR adjusted_severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    severity_rule_id text,
+    severity_reason  text,
     PRIMARY KEY (vulnerability_id, scan_id),
     CONSTRAINT vocc_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
         REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
@@ -4722,7 +4737,60 @@ END $$;
 -- ══ 1.6.0 #97 ══ (reserved)
 
 
--- ══ 1.6.0 #95 ══ (reserved)
+-- ══ 1.6.0 #95 ══ CONTEXT-AWARE VAPT SEVERITY — auditor-editable grading rules
+-- Mirrored in db/migrations/95-vapt-context-severity.sql. If you change one, change the other.
+-- The engine (api/domain/vuln_severity.py) grades every finding inside vulnerabilities.ingest():
+-- exposure (vuln_scan_targets.exposure, else inferred from the IP), port, rule id, Nuclei tags,
+-- asset criticality and correlated findings on the same host, against these rules in priority
+-- order (the first SET wins, RAISE/LOWER compose, MANUAL is never overridden). Built-in rules
+-- (builtin_key set) are seeded lazily per organisation; they can be disabled or reprioritised,
+-- not deleted. Editing a rule changes no existing grade until an Admin runs "Re-grade".
+-- conditions: {"ports": [int], "template_ids": [str], "tags_any": [str], "exposure_in": [str],
+-- "asset_criticality_in": [str], "scanner_severity_in": [str], "with_rule_ids_on_same_host": [str]}.
+-- RLS policy from the loop at the end of this file; FORCE and grants are set here (no SECURITY
+-- DEFINER function reads it). The in-place columns are on the `-- [1.6.0 #95 columns]` lines.
+-- =====================================================================================
+
+CREATE TABLE vuln_severity_rules (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    description        text,
+    enabled            boolean NOT NULL DEFAULT true,
+    priority           integer NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 10000),
+    conditions         jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(conditions) = 'object'),
+    action             text NOT NULL
+                       CHECK (action IN ('SET', 'RAISE_TO_AT_LEAST', 'LOWER_TO_AT_MOST')),
+    target_severity    text NOT NULL
+                       CHECK (target_severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    is_builtin         boolean NOT NULL DEFAULT false,
+    builtin_key        text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, builtin_key),
+    CONSTRAINT vsr_builtin_has_key CHECK (is_builtin = (builtin_key IS NOT NULL))
+);
+CREATE INDEX ix_vuln_severity_rules_order ON vuln_severity_rules (tenant_id, priority);
+CREATE TRIGGER trg_vuln_severity_rules_updated BEFORE UPDATE ON vuln_severity_rules
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- vulnerabilities is created long before this table, so its FK to the rule is added here.
+ALTER TABLE vulnerabilities ADD CONSTRAINT vuln_sev_rule_fk
+    FOREIGN KEY (severity_rule_id, tenant_id)
+    REFERENCES vuln_severity_rules (id, tenant_id) ON DELETE SET NULL (severity_rule_id);
+CREATE INDEX ix_vuln_scanner_severity ON vulnerabilities (tenant_id, scanner_severity);
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already has
+-- app_rw in step with what 95 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON vuln_severity_rules TO app_rw;
+    END IF;
+END $$;
+ALTER TABLE vuln_severity_rules FORCE ROW LEVEL SECURITY;
 
 
 -- ══ 1.6.0 #92 ══ (reserved)

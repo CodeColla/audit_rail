@@ -1,18 +1,22 @@
 """Native exports of the vulnerability register (#69): CSV, XLSX, the SLA report PDF and the
 per-scan report PDF. Everything an auditor asks for comes out of AuditRail itself, letterheaded
-with the organisation's branding; no third-party scanner report is ever needed."""
+with the organisation's branding; no third-party scanner report is ever needed.
+
+#95: "Severity" is always the effective grade (in context); each export also shows the scanner's
+own grade and the rule (or the person) that changed it."""
 
 from __future__ import annotations
 
 import csv
 import io
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from api.core.database import t
 from api.domain import vulnerabilities as vm
 
-EXPORT_COLUMNS = ["Severity", "Title", "Status", "CVE", "CVSS", "Host", "IP", "Port", "Protocol",
+EXPORT_COLUMNS = ["Severity", "Scanner severity", "Severity rule", "Severity reason", "Title",
+                  "Status", "CVE", "CVSS", "Host", "IP", "Port", "Protocol",
                   "URL", "Asset", "Owner", "SLA due", "SLA status", "Source", "Rule",
                   "First seen", "Last seen", "Times seen", "Reopened", "Closed reason",
                   "Accepted until", "Remediation"]
@@ -20,9 +24,21 @@ SLA_LABEL = {"overdue": "Overdue", "due_soon": "Due soon", "ok": "Within SLA", "
              "closed": "—"}
 
 
+def graded_by(r: dict) -> str:
+    """Who set the effective grade: the rule's name, "Manual", or "" for the scanner's own."""
+    src = r.get("severity_source")
+    if src == "MANUAL":
+        return "Manual"
+    if src == "RULE":
+        return r.get("severity_rule_name") or "(deleted rule)"
+    return ""
+
+
 def export_row(r: dict) -> dict:
     return {
-        "Severity": r["severity"], "Title": r["title"], "Status": r["status"],
+        "Severity": r["severity"], "Scanner severity": r.get("scanner_severity") or r["severity"],
+        "Severity rule": graded_by(r), "Severity reason": (r.get("severity_reason") or "")[:1000],
+        "Title": r["title"], "Status": r["status"],
         "CVE": " ".join(r.get("cve_ids") or []),
         "CVSS": "" if r.get("cvss_score") is None else f"{float(r['cvss_score']):.1f}",
         "Host": r.get("host") or "", "IP": r.get("ip_address") or "",
@@ -68,7 +84,7 @@ def to_xlsx(rows: list[dict], *, summary: dict) -> bytes:
         e = export_row(r)
         ws.append([_cell(e[c]) for c in EXPORT_COLUMNS])
     ws.freeze_panes = "A2"
-    for col, width in zip("ABCDEFGH", (10, 60, 20, 22, 7, 28, 16, 7)):
+    for col, width in zip("ABCDEFGHIJK", (10, 10, 30, 40, 60, 20, 22, 7, 28, 16, 7)):
         ws.column_dimensions[col].width = width
     s = wb.create_sheet("Summary")
     s.append(["Severity", "Open", "Past SLA"])
@@ -113,13 +129,17 @@ def sla_report_pdf(conn, tenant_id: str, rows: list[dict], policy: dict, today: 
         if not subset:
             body.append("None.")
             continue
-        body += ["| Severity | Title | Host | Owner | SLA due | Status |", "|---|---|---|---|---|---|"]
+        body += ["| Severity | Scanner | Graded by | Title | Host | Owner | SLA due | Status |",
+                 "|---|---|---|---|---|---|---|---|"]
         for r in sorted(subset, key=lambda x: (x.get("sla_due_at") or "", vm.SEVERITY_RANK[x["severity"]])):
             where = r.get("host") or r.get("ip_address") or ""
             if r.get("port"):
                 where += f":{r['port']}"
-            body.append(f"| {r['severity']} | {_md(r['title'])} | {_md(where)} | {_md(r.get('owner_name'))} | "
+            body.append(f"| {r['severity']} | {_md(r.get('scanner_severity') or r['severity'])} | "
+                        f"{_md(graded_by(r) or 'Scanner')} | {_md(r['title'])} | {_md(where)} | "
+                        f"{_md(r.get('owner_name'))} | "
                         f"{_md((r.get('sla_due_at') or '')[:10])} | {_md(r['status'])} |")
+    body += _adjusted_section(open_rows)
     accepted = [r for r in rows if r["status"] == "RISK_ACCEPTED"]
     body += ["", "## Accepted risks", ""]
     if accepted:
@@ -130,6 +150,25 @@ def sla_report_pdf(conn, tenant_id: str, rows: list[dict], policy: dict, today: 
     else:
         body.append("None.")
     return _pdf(conn, tenant_id, "Vulnerability SLA report", body, today)
+
+
+def _adjusted_section(rows: list[dict]) -> list[str]:
+    """The findings whose effective grade is not the scanner's, and why (#95)."""
+    moved = [r for r in rows if (r.get("severity_source") or "SCANNER") != "SCANNER"
+             and (r.get("scanner_severity") or r["severity"]) != r["severity"]]
+    out = ["", "## Severity adjusted in context", ""]
+    if not moved:
+        return out + ["None: every grade in this view is the scanner's own."]
+    out += [f"{len(moved)} finding{'' if len(moved) == 1 else 's'} graded differently from the scanner, "
+            "by an AuditRail severity rule or by hand.", "",
+            "| Severity | Scanner | Graded by | Title | Host | Reason |", "|---|---|---|---|---|---|"]
+    for r in sorted(moved, key=lambda x: (vm.SEVERITY_RANK[x["severity"]], x.get("title") or "")):
+        where = r.get("host") or r.get("ip_address") or ""
+        if r.get("port"):
+            where += f":{r['port']}"
+        out.append(f"| {r['severity']} | {_md(r.get('scanner_severity'))} | {_md(graded_by(r))} | "
+                   f"{_md(r['title'])} | {_md(where)} | {_md((r.get('severity_reason') or '')[:400])} |")
+    return out
 
 
 def _scope_tested(scan: dict) -> list[str]:
@@ -160,12 +199,22 @@ def _scope_tested(scan: dict) -> list[str]:
 
 
 def scan_report_pdf(conn, tenant_id: str, scan: dict) -> bytes:
-    v, occ = t("vulnerabilities"), t("vulnerability_occurrences")
+    v, occ, rl = t("vulnerabilities"), t("vulnerability_occurrences"), t("vuln_severity_rules")
+    # #95: the grade that applied at this scan (occ.adjusted_severity, recorded at ingest) beside
+    # the scanner's (occ.severity). A sighting from before 1.6.0 has no adjusted grade: the
+    # scanner's stood then.
     rows = [dict(r) for r in conn.execute(
         select(v.c.title, v.c.host, v.c.ip_address, v.c.port, v.c.protocol, v.c.status,
-               v.c.cve_ids, v.c.remediation, occ.c.severity, occ.c.cvss_score)
+               v.c.cve_ids, v.c.remediation, occ.c.severity.label("scanner_severity"),
+               func.coalesce(occ.c.adjusted_severity, occ.c.severity).label("severity"),
+               occ.c.severity_reason, occ.c.severity_rule_id, occ.c.cvss_score,
+               rl.c.name.label("severity_rule_name"))
         .join(occ, (occ.c.vulnerability_id == v.c.id) & (occ.c.tenant_id == v.c.tenant_id))
+        .outerjoin(rl, (rl.c.id == occ.c.severity_rule_id) & (rl.c.tenant_id == occ.c.tenant_id))
         .where(occ.c.scan_id == scan["id"], occ.c.tenant_id == tenant_id)).mappings()]
+    for r in rows:
+        if r["severity"] != r["scanner_severity"]:
+            r["severity_source"] = "RULE" if r["severity_rule_id"] else "MANUAL"
     rows.sort(key=lambda r: (vm.SEVERITY_RANK[r["severity"]], r["host"] or r["ip_address"] or "", r["title"]))
     counts = scan.get("counts") or {}
     by_sev = counts.get("by_severity") or {}
@@ -177,8 +226,11 @@ def scan_report_pdf(conn, tenant_id: str, scan: dict) -> bytes:
             "|---|---|---|---|---|",
             f"| {counts.get('distinct', len(rows))} | {counts.get('new', 0)} | {counts.get('seen_again', 0)} | "
             f"{counts.get('reopened', 0)} | {counts.get('closed', 0)} |", "",
-            "| " + " | ".join(vm.SEVERITIES) + " |", "|" + "---|" * len(vm.SEVERITIES),
-            "| " + " | ".join(str(by_sev.get(s, 0)) for s in vm.SEVERITIES) + " |"]
+            "| Grade | " + " | ".join(vm.SEVERITIES) + " |", "|" + "---|" * (len(vm.SEVERITIES) + 1),
+            "| In context | " + " | ".join(str(by_sev.get(s, 0)) for s in vm.SEVERITIES) + " |"]
+    by_scanner = counts.get("by_scanner_severity")
+    if by_scanner is not None:
+        body.append("| Scanner | " + " | ".join(str(by_scanner.get(s, 0)) for s in vm.SEVERITIES) + " |")
     body += _scope_tested(scan)
     if tv:
         body += ["", "## Scanner", ""]
@@ -191,12 +243,17 @@ def scan_report_pdf(conn, tenant_id: str, scan: dict) -> bytes:
     if not rows:
         body.append("No findings.")
     else:
-        body += ["| Severity | CVSS | Title | Host | CVE | Status |", "|---|---|---|---|---|---|"]
+        body += ["Severity is the grade in context (AuditRail's severity rules); Scanner is the "
+                 "scanner's own.", "",
+                 "| Severity | Scanner | CVSS | Title | Host | CVE | Status |",
+                 "|---|---|---|---|---|---|---|"]
         for r in rows:
             where = r["host"] or r["ip_address"] or ""
             if r["port"]:
                 where += f":{r['port']}/{r['protocol'] or ''}"
-            body.append(f"| {r['severity']} | {'' if r['cvss_score'] is None else float(r['cvss_score'])} | "
+            body.append(f"| {r['severity']} | {r['scanner_severity']} | "
+                        f"{'' if r['cvss_score'] is None else float(r['cvss_score'])} | "
                         f"{_md(r['title'])} | {_md(where)} | {_md(' '.join(r['cve_ids'] or []))} | {r['status']} |")
+        body += _adjusted_section(rows)
     return _pdf(conn, tenant_id, f"Vulnerability scan report — {scan['name']}", body,
                 (scan.get("scan_date") or "")[:10])

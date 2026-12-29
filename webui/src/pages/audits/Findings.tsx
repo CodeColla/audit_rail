@@ -24,7 +24,9 @@ type Finding = {
 type FindingDetail = Finding & {
   assessments: { id: string; title: string; raised_at: string }[];
   vulnerabilities: { id: string; title: string; severity: Severity; status: string; host: string | null;
-    ip_address: string | null; port: number | null }[];
+    ip_address: string | null; port: number | null;
+    /** #95: the scanner's own grade beside the effective one, and who changed it. */
+    scanner_severity: Severity; severity_source: "SCANNER" | "RULE" | "MANUAL"; severity_reason: string | null }[];
   risk: { id: string; reference: string | null; title: string } | null;
   control_tests?: { id: string; name: string; last_result: string | null; opened_at: string;
     resolved_at: string | null }[];
@@ -139,7 +141,12 @@ function CapaDrawer({ id, onClose }: { id: string; onClose: () => void }) {
               <Link key={v.id} to={`/vulnerabilities/view/${v.id}`} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0 hover:text-accent">
                 <span className="w-24 text-caption text-txt3">Vulnerability</span><span className="flex-1 truncate">{v.title}</span>
                 <span className="font-mono text-caption text-txt3">{v.host ?? v.ip_address}{v.port != null ? `:${v.port}` : ""}</span>
-                <Pill tone={SEV_TONE[v.severity]}>{SEV_LABEL[v.severity]}</Pill></Link>))}
+                <span className="inline-flex items-center gap-1.5 whitespace-nowrap"
+                  title={v.severity_source === "SCANNER" ? undefined : v.severity_reason ?? undefined}>
+                  <Pill tone={SEV_TONE[v.severity]}>{SEV_LABEL[v.severity]}</Pill>
+                  {v.scanner_severity && v.scanner_severity !== v.severity &&
+                    <span className="text-caption text-txt3">scanner: {SEV_LABEL[v.scanner_severity]}</span>}
+                </span></Link>))}
             {(f.control_tests ?? []).map((t) => (
               <Link key={t.id} to={`/control-tests/${t.id}`} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0 hover:text-accent">
                 <span className="w-24 text-caption text-txt3">Control test</span><span className="flex-1 truncate">{t.name}</span>

@@ -306,6 +306,9 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
       for tbl, col in (("vuln_scans", "scope_digest"), ("vuln_scan_schedules", "scope"))],
     # [1.6.0 #97 columns]
     # [1.6.0 #95 columns]
+    *[(tbl, col, "-- add the columns and table by hand: psql -f db/migrations/95-vapt-context-severity.sql")
+      for tbl, col in (("vulnerabilities", "scanner_severity"), ("vuln_severity_rules", "conditions"),
+                       ("vuln_scan_targets", "exposure"))],
     # [1.6.0 #92 columns]
 ]
 
