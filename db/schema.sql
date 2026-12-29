@@ -927,7 +927,8 @@ CREATE TABLE documents (
     document_type         text NOT NULL DEFAULT 'POLICY'
                               -- [1.6.0 #87 widens]
                               CHECK (document_type IN ('GOVERNANCE', 'POLICY', 'PROCEDURE', 'PLAN',
-                                                       'REGISTER', 'RECORD', 'REPORT', 'TEMPLATE', 'SOA')),
+                                                       'REGISTER', 'RECORD', 'REPORT', 'TEMPLATE', 'SOA',
+                                                       'DIAGRAM')),
     -- P7-S5: was CHECKed to ('PUBLIC','INTERNAL','CONFIDENTIAL','SECRET'), same as
     -- data_items.classification below still is. Deliberately widened to a free-text,
     -- admin-editable vocabulary (lookup_values kind='document_classification',
@@ -982,7 +983,7 @@ CREATE TABLE document_versions (
                               -- sheet_json_to_html), not markup — never sanitised as HTML,
                               -- same as MARKDOWN is deliberately left raw.
                               -- [1.6.0 #87 widens]
-                              CHECK (content_format IN ('MARKDOWN', 'HTML', 'SHEET')),
+                              CHECK (content_format IN ('MARKDOWN', 'HTML', 'SHEET', 'DIAGRAM')),
     content_sha256        text GENERATED ALWAYS AS (sha256_hex(content)) STORED,
     changelog             text,
     status                text NOT NULL DEFAULT 'DRAFT'
@@ -4096,6 +4097,175 @@ END $$;
 
 
 -- ══ 1.6.0 #87 ══ (reserved)
+
+-- =====================================================================================
+-- ══ 1.6.0 #87 ══ NETWORK DIAGRAMS — version snapshots and labels, asset and SoA links
+-- Mirrored in db/migrations/87-network-diagrams.sql. If you change one, change the other.
+-- A diagram is a document (document_type and content_format 'DIAGRAM', widened in place above)
+-- whose version content is the Excalidraw scene JSON, so the approval, publish and freeze
+-- machinery applies to it unchanged. The server cannot draw a scene (it has no JS runtime), so
+-- the browser exports PNG + SVG and they are stored here with the content hash they were drawn
+-- from: submit and publish refuse a snapshot of an older scene, so approvers approve exactly the
+-- picture that is frozen. Labels and snapshots are side tables, so the shared
+-- freeze_published_version() is not replaced; each has its own freeze trigger instead.
+-- FORCE is safe: no SECURITY DEFINER function reads these tables.
+-- RLS policies come from the loop at the end of this file; FORCE and grants are set here.
+-- =====================================================================================
+
+-- PNG is a DOC_IMAGE file, so image_resolver embeds it in the PDF and DOCX. SVG is GENERIC and
+-- only ever served as an attachment: it is markup that can carry script.
+CREATE TABLE document_version_snapshots (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    document_version_id text NOT NULL,
+    format              text NOT NULL CHECK (format IN ('PNG', 'SVG')),
+    file_id             text NOT NULL,
+    sha256              text NOT NULL,
+    width               integer CHECK (width > 0),
+    height              integer CHECK (height > 0),
+    content_sha256      text NOT NULL,
+    created_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (document_version_id, format),
+    CONSTRAINT dvs_version_fk FOREIGN KEY (document_version_id, tenant_id)
+        REFERENCES document_versions (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT dvs_file_fk FOREIGN KEY (file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- "v1.0 — Production LAN 2026": a human name for a version, beside the generated major.minor.
+CREATE TABLE document_version_labels (
+    document_version_id text PRIMARY KEY,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    label               text NOT NULL CHECK (length(btrim(label)) > 0 AND length(label) <= 80),
+    updated_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    CONSTRAINT dvl_version_fk FOREIGN KEY (document_version_id, tenant_id)
+        REFERENCES document_versions (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Any document, not only diagrams, can support an asset or an SoA clause. Both sides CASCADE,
+-- so neither a document delete nor an asset delete is blocked by a link.
+CREATE TABLE asset_documents (
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    asset_id           text NOT NULL,
+    document_id        text NOT NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (asset_id, document_id),
+    CONSTRAINT ad_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ad_document_fk FOREIGN KEY (document_id, tenant_id)
+        REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE soa_clause_documents (
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    soa_id             text NOT NULL,
+    clause_id          text NOT NULL,
+    document_id        text NOT NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (soa_id, clause_id, document_id),
+    CONSTRAINT scd_soa_fk FOREIGN KEY (soa_id, tenant_id)
+        REFERENCES statements_of_applicability (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT scd_clause_fk FOREIGN KEY (clause_id, tenant_id)
+        REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT scd_document_fk FOREIGN KEY (document_id, tenant_id)
+        REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_dvs_file ON document_version_snapshots (file_id);
+CREATE INDEX ix_ad_document ON asset_documents (document_id);
+CREATE INDEX ix_scd_document ON soa_clause_documents (document_id);
+
+-- Once a version is PUBLISHED or SUPERSEDED its snapshot and label are part of the signed
+-- record, like its content. Only who-did-it columns may still change (a deleted user's id goes
+-- to NULL). A cascade from deleting the version itself finds no version row and is allowed.
+CREATE FUNCTION dv_snapshot_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = OLD.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'version % is published and immutable; its snapshot cannot be removed',
+                OLD.document_version_id;
+        END IF;
+        IF ROW(NEW.document_version_id, NEW.format, NEW.file_id, NEW.sha256, NEW.width, NEW.height,
+               NEW.content_sha256)
+           IS DISTINCT FROM ROW(OLD.document_version_id, OLD.format, OLD.file_id, OLD.sha256,
+               OLD.width, OLD.height, OLD.content_sha256) THEN
+            RAISE EXCEPTION 'version % is published and immutable; its snapshot cannot change',
+                OLD.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = NEW.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'INSERT' OR NEW.document_version_id IS DISTINCT FROM OLD.document_version_id THEN
+            RAISE EXCEPTION 'version % is published and immutable; its snapshot cannot change',
+                NEW.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE FUNCTION dv_label_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = OLD.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'version % is published and immutable; its label cannot be removed',
+                OLD.document_version_id;
+        END IF;
+        IF ROW(NEW.document_version_id, NEW.label)
+           IS DISTINCT FROM ROW(OLD.document_version_id, OLD.label) THEN
+            RAISE EXCEPTION 'version % is published and immutable; its label cannot change',
+                OLD.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = NEW.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'INSERT' OR NEW.document_version_id IS DISTINCT FROM OLD.document_version_id THEN
+            RAISE EXCEPTION 'version % is published and immutable; its label cannot change',
+                NEW.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER trg_dvs_freeze BEFORE INSERT OR UPDATE OR DELETE ON document_version_snapshots
+    FOR EACH ROW EXECUTE FUNCTION dv_snapshot_freeze();
+CREATE TRIGGER trg_dvl_freeze BEFORE INSERT OR UPDATE OR DELETE ON document_version_labels
+    FOR EACH ROW EXECUTE FUNCTION dv_label_freeze();
+CREATE TRIGGER trg_dvl_updated BEFORE UPDATE ON document_version_labels
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 87 asserts. The tables have no sequences (text keys).
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON document_version_snapshots,
+              document_version_labels, asset_documents, soa_clause_documents TO app_rw;
+    END IF;
+END $$;
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['document_version_snapshots', 'document_version_labels',
+      'asset_documents', 'soa_clause_documents']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
 
 
 -- ══ 1.6.0 #93 ══ (reserved)

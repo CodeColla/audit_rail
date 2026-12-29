@@ -9,13 +9,19 @@ import { OrgLogo } from "../../components/Avatar";
 import { DocBody } from "../../components/DocBody";
 import { RichTextEditor } from "../../components/RichTextEditor";
 import { SheetEditor } from "../../components/SheetEditor";
+import { DiagramCanvas, DiagramSnapshot } from "../../components/Diagram";
+import { exportSnapshot } from "../../lib/diagram";
 import { useDocTypes, useClassifications } from "./Documents";
 import { Bar, Card, cn, inputCls, Loading, Modal, Pill } from "../../lib/ui";
 
 type Version = {
   id: string; version_label: string; major: number; minor: number; status: string;
-  content: string; content_format: "MARKDOWN" | "HTML" | "SHEET"; changelog: string | null;
+  content: string; content_format: "MARKDOWN" | "HTML" | "SHEET" | "DIAGRAM"; changelog: string | null;
   published_at: string | null; file_id: string | null;
+  /** #87: a human name for the version, and (diagrams) its exported snapshot. */
+  label?: string | null;
+  snapshot?: { width: number | null; height: number | null; created_at: string;
+               has_svg: boolean; current: boolean } | null;
   /** Server-rendered HTML for the editor; present on open_version only. See the Editor. */
   editor_html?: string;
 };
@@ -78,8 +84,13 @@ type Coverage = {
 type IssuedLink = { person_id: string; full_name: string; email: string; token: string; sign_path: string };
 
 /** A version's body, in whichever format it was authored. See components/DocBody. */
-const Body = ({ v }: { v: Version | null }) =>
-  <DocBody content={v?.content ?? ""} format={v?.content_format} />;
+const Body = ({ v, docId }: { v: Version | null; docId: string }) =>
+  <DocBody content={v?.content ?? ""} format={v?.content_format}
+    diagram={{ label: v?.label, fetchPath: v?.snapshot ? snapshotPath(docId, v.id) : null }} />;
+
+/** #87: a version's exported PNG, through the authenticated API client. */
+const snapshotPath = (docId: string, versionId: string, ext = "png") =>
+  `/documents/${docId}/versions/${versionId}/snapshot.${ext}`;
 
 const statusTone = (s: string) =>
   s === "PUBLISHED" ? "ok" : s === "PENDING_APPROVAL" ? "warn" : s === "SUPERSEDED" ? "na" : "info";
@@ -99,10 +110,13 @@ type SaveState = "idle" | "saving" | "saved" | "error";
  * refuses writes to a published version at the database level, so autosave cannot corrupt a
  * signed record even if this component were mounted on one by mistake.
  */
-function Editor({ docId, version, onSaveStateChange }:
-  { docId: string; version: Version; onSaveStateChange: (s: SaveState, err?: string) => void }) {
+function Editor({ docId, version, onSaveStateChange, flushRef }:
+  { docId: string; version: Version; onSaveStateChange: (s: SaveState, err?: string) => void;
+    /** #87: lets "Request sign-off" save the latest canvas before exporting its snapshot. */
+    flushRef?: React.MutableRefObject<(() => Promise<string>) | null> }) {
   const qc = useQueryClient();
   const isSheet = version.content_format === "SHEET";
+  const isDiagram = version.content_format === "DIAGRAM";
   // `editor_html` is the server's HTML rendering of this draft. For a pre-S4 MARKDOWN version
   // it is md_to_html(content) — the editor must never be handed markdown, because TipTap
   // parses any string it is given as HTML and would collapse the document into one paragraph
@@ -116,7 +130,7 @@ function Editor({ docId, version, onSaveStateChange }:
   const save = useMutation({
     mutationFn: (payload: { content: string; changelog: string }) =>
       api.patch(`/documents/${docId}/versions/${version.id}`,
-                { ...payload, content_format: isSheet ? "SHEET" : "HTML" }),
+                { ...payload, content_format: isSheet ? "SHEET" : isDiagram ? "DIAGRAM" : "HTML" }),
     onMutate: () => onSaveStateChange("saving"),
     onSuccess: () => {
       // Refresh the version list and review dates — but never unmount the editor. The whole
@@ -148,13 +162,22 @@ function Editor({ docId, version, onSaveStateChange }:
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty, save.isPending]);
 
+  if (flushRef) flushRef.current = async () => {
+    if (content !== initial || changelog !== (version.changelog ?? "") || save.isPending)
+      await save.mutateAsync(latest.current);
+    return latest.current.content;
+  };
+
   // Blur commits immediately instead of waiting out the debounce — clicking away is the
   // clearest "done with that thought" signal a text surface gets.
   return (
     <div onBlur={() => { if (dirty) save.mutate(latest.current); }}>
+      {isDiagram && <VersionLabel docId={docId} version={version} />}
       {isSheet
         ? <SheetEditor value={content} onChange={setContent} />
-        : <RichTextEditor value={content} onChange={setContent} docId={docId} />}
+        : isDiagram
+          ? <DiagramCanvas value={content} onChange={setContent} />
+          : <RichTextEditor value={content} onChange={setContent} docId={docId} />}
       <input value={changelog} onChange={(e) => setChangelog(e.target.value)}
         aria-label="Changelog" placeholder="Changelog — what changed in this version?"
         className={inputCls + " mt-4"} />
@@ -162,20 +185,51 @@ function Editor({ docId, version, onSaveStateChange }:
   );
 }
 
+/** #87: "Production LAN 2026" beside v1.0. Saved on blur; frozen once the version publishes. */
+function VersionLabel({ docId, version }: { docId: string; version: Version }) {
+  const qc = useQueryClient();
+  const [label, setLabel] = useState(version.label ?? "");
+  const [err, setErr] = useState("");
+  const save = useMutation({
+    mutationFn: (v: string) => api.put(`/documents/${docId}/versions/${version.id}/label`, { label: v }),
+    onSuccess: () => { setErr(""); qc.invalidateQueries({ queryKey: ["document", docId] }); },
+    onError: (e: any) => setErr(errText(e, "Could not save the label.")),
+  });
+  return (
+    <div className="mb-3 flex items-center gap-2">
+      <span className="shrink-0 font-mono text-label font-semibold">v{version.version_label}</span>
+      <span className="text-txt3">—</span>
+      <input value={label} maxLength={80} aria-label="Version label"
+        placeholder="Version label, e.g. Production LAN 2026"
+        onChange={(e) => setLabel(e.target.value)}
+        onBlur={() => { if (label.trim() !== (version.label ?? "")) save.mutate(label); }}
+        onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }}
+        className={inputCls + " max-w-md"} />
+      {err && <span role="alert" className="text-caption text-bad">{err}</span>}
+    </div>
+  );
+}
+
 // ─────────────────────────────────────────────────────── diff modal
+type DiffResult = {
+  diff: string[]; added: number; removed: number;
+  diagram?: boolean; moved?: number; relabelled?: number;
+};
+
 function DiffModal({ docId, versions, onClose }:
   { docId: string; versions: Version[]; onClose: () => void }) {
   const [from, setFrom] = useState(versions[1]?.id ?? versions[0]?.id);
   const [to, setTo] = useState(versions[0]?.id);
   const diff = useQuery({
     queryKey: ["diff", docId, from, to],
-    queryFn: () => get<{ diff: string[]; added: number; removed: number }>(
+    queryFn: () => get<DiffResult>(
       `/documents/${docId}/diff?from_version=${from}&to_version=${to}`),
     enabled: !!from && !!to && from !== to,
   });
   const vlabel = (id: string) => versions.find((v) => v.id === id)?.version_label ?? "?";
+  const byId = (id: string) => versions.find((v) => v.id === id);
   return (
-    <Modal open onClose={onClose} title="Compare versions">
+    <Modal open onClose={onClose} title="Compare versions" size={diff.data?.diagram ? "lg" : undefined}>
       <div className="mb-3 flex items-center gap-2 text-sm">
         <select value={from} onChange={(e) => setFrom(e.target.value)} className={inputCls}>
           {versions.map((v) => <option key={v.id} value={v.id}>v{v.version_label}</option>)}
@@ -192,8 +246,25 @@ function DiffModal({ docId, versions, onClose }:
             <div className="mb-2 flex gap-3 text-label">
               <span className="text-ok">+{diff.data?.added ?? 0} added</span>
               <span className="text-bad">−{diff.data?.removed ?? 0} removed</span>
+              {diff.data?.diagram && <>
+                <span className="text-info">{diff.data.moved ?? 0} moved</span>
+                <span className="text-info">{diff.data.relabelled ?? 0} relabelled</span>
+              </>}
               <span className="text-txt3">v{vlabel(from)} → v{vlabel(to)}</span>
             </div>
+            {diff.data?.diagram && (
+              /* #87: the two pictures side by side — what approvers saw, then and now. */
+              <div data-testid="diagram-compare" className="mb-3 grid grid-cols-2 gap-3">
+                {[from, to].map((vid) => {
+                  const v = byId(vid);
+                  return (
+                    <div key={vid} className="min-w-0">
+                      <div className="mb-1 text-caption font-semibold text-txt2">
+                        v{v?.version_label}{v?.label ? ` — ${v.label}` : ""}</div>
+                      <DiagramSnapshot fetchPath={v?.snapshot ? snapshotPath(docId, vid) : null} />
+                    </div>);
+                })}
+              </div>)}
             <pre className="max-h-[55vh] overflow-auto rounded-md border border-bd bg-canvas p-3 font-mono text-label leading-relaxed">
               {(diff.data?.diff ?? []).map((l, i) => (
                 <div key={i} className={cn(
@@ -201,7 +272,7 @@ function DiffModal({ docId, versions, onClose }:
                   l.startsWith("-") && !l.startsWith("---") && "bg-bad-bg text-bad",
                   l.startsWith("@@") && "text-info")}>{l || " "}</div>
               ))}
-              {diff.data?.diff.length === 0 && <span className="text-txt3">Identical.</span>}
+              {diff.data?.diff.length === 0 && <span className="text-txt3">{diff.data?.diagram ? "No element changed." : "Identical."}</span>}
             </pre>
           </>
         )}
@@ -210,8 +281,10 @@ function DiffModal({ docId, versions, onClose }:
 }
 
 // ─────────────────────────────────────────────────────── submit-for-approval
-function SubmitModal({ docId, versionId, onClose }:
-  { docId: string; versionId: string; onClose: () => void }) {
+function SubmitModal({ docId, versionId, onClose, prepare }:
+  { docId: string; versionId: string; onClose: () => void;
+    /** #87: runs first — a diagram saves and exports its snapshot, which the API insists on. */
+    prepare?: () => Promise<void> }) {
   const qc = useQueryClient();
   const people = useQuery({ queryKey: ["people"], queryFn: () => get<Person[]>("/people") });
   const active = (people.data ?? []).filter((p) => p.effective_state === "ACTIVE");
@@ -219,8 +292,11 @@ function SubmitModal({ docId, versionId, onClose }:
   const [threshold, setThreshold] = useState(1);
   const [err, setErr] = useState("");
   const submit = useMutation({
-    mutationFn: () => api.post(`/documents/${docId}/versions/${versionId}/submit`,
-      { threshold_required: threshold, approver_person_ids: picked }),
+    mutationFn: async () => {
+      if (prepare) await prepare();
+      return api.post(`/documents/${docId}/versions/${versionId}/submit`,
+        { threshold_required: threshold, approver_person_ids: picked });
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["document", docId] }); onClose(); },
     onError: (e: any) => setErr(errText(e, "Could not submit.")),
   });
@@ -252,14 +328,15 @@ function SubmitModal({ docId, versionId, onClose }:
       {err && <div className="mt-3 rounded-md bg-bad-bg px-3 py-2 text-label text-bad">{err}</div>}
       <button disabled={picked.length === 0 || threshold > picked.length || submit.isPending}
         onClick={() => submit.mutate()} className="btn btn-primary mt-3 w-full justify-center disabled:opacity-50">
-        {submit.isPending ? "Submitting…" : `Request ${threshold} of ${picked.length} approval`}
+        {submit.isPending ? (prepare ? "Exporting snapshot and submitting…" : "Submitting…")
+          : `Request ${threshold} of ${picked.length} approval`}
       </button>
     </Modal>
   );
 }
 
 // ─────────────────────────────────────────────────────── approvals tab
-function ApprovalsTab({ doc }: { doc: Detail }) {
+function ApprovalsTab({ doc, prepare }: { doc: Detail; prepare?: () => Promise<void> }) {
   const qc = useQueryClient();
   const can = useCan();
   const [submitting, setSubmitting] = useState(false);
@@ -290,7 +367,8 @@ function ApprovalsTab({ doc }: { doc: Detail }) {
             <button onClick={() => setSubmitting(true)} className="btn btn-primary mt-3">Request approval</button>
           )}
         </Card>
-        {submitting && <SubmitModal docId={doc.id} versionId={open.id} onClose={() => setSubmitting(false)} />}
+        {submitting && <SubmitModal docId={doc.id} versionId={open.id} prepare={prepare}
+          onClose={() => setSubmitting(false)} />}
       </>
     );
 
@@ -660,7 +738,12 @@ type LinkedAuditPoint = {
   assessment_id: string; assessment_title: string; bank_name: string;
   question_id: string; number: string; text: string;
 };
-type DocLinks = { controls: LinkedControl[]; audit_points: LinkedAuditPoint[] };
+type DocLinks = {
+  controls: LinkedControl[]; audit_points: LinkedAuditPoint[];
+  // #87: linked from the asset's own page and the SoA; shown here, read-only.
+  assets?: { id: string; name: string }[];
+  soa_clauses?: { framework_id: string; framework_code: string; clause_id: string; ref: string; title: string }[];
+};
 type LiteControl = { id: string; code: string; statement: string };
 
 /**
@@ -834,8 +917,8 @@ function LinkedAuditPointsCard({ docId, points, canEdit }:
  */
 type RailTab = "details" | "approvals" | "versions" | "attest";
 
-function ComplianceRail({ doc, onClose, onDiff }:
-  { doc: Detail; onClose: () => void; onDiff: () => void }) {
+function ComplianceRail({ doc, onClose, onDiff, prepare }:
+  { doc: Detail; onClose: () => void; onDiff: () => void; prepare?: () => Promise<void> }) {
   const qc = useQueryClient();
   const can = useCan();
   const [tab, setTab] = useState<RailTab>("details");
@@ -899,9 +982,20 @@ function ComplianceRail({ doc, onClose, onDiff }:
             )}
             <LinkedControlsCard docId={doc.id} controls={links.data?.controls ?? []} canEdit={canEditDetails} />
             <LinkedAuditPointsCard docId={doc.id} points={links.data?.audit_points ?? []} canEdit={canEditDetails} />
+            {(links.data?.assets?.length || links.data?.soa_clauses?.length) ? (
+              <div className="mt-4">
+                <div className="eyebrow mb-1.5">Assets & SoA clauses</div>
+                {(links.data?.assets ?? []).map((a) => (
+                  <Link key={a.id} to={`/assets/view/${a.id}`}
+                    className="block truncate py-1 text-label hover:text-accent">{a.name}</Link>))}
+                {(links.data?.soa_clauses ?? []).map((c) => (
+                  <Link key={c.framework_id + c.clause_id} to={`/frameworks/${c.framework_id}/soa`}
+                    className="block truncate py-1 text-label hover:text-accent">
+                    <span className="font-mono">{c.framework_code} {c.ref}</span> {c.title}</Link>))}
+              </div>) : null}
           </div>
         )}
-        {tab === "approvals" && <ApprovalsTab doc={doc} />}
+        {tab === "approvals" && <ApprovalsTab doc={doc} prepare={prepare} />}
         {tab === "attest" && <AttestationTab doc={doc} />}
         {tab === "versions" && (
           <>
@@ -914,6 +1008,7 @@ function ComplianceRail({ doc, onClose, onDiff }:
                   <span className="font-mono text-label font-semibold">v{v.version_label}</span>
                   <Pill tone={statusTone(v.status)}>{v.status.charAt(0) + v.status.slice(1).toLowerCase()}</Pill>
                 </div>
+                {v.label && <div className="mt-0.5 truncate pl-4 text-label font-medium">{v.label}</div>}
                 <div className="mt-1 pl-4 text-caption text-txt3">
                   {v.published_at?.slice(0, 10) ?? "not published"}
                   {v.changelog ? ` · ${v.changelog}` : ""}
@@ -956,6 +1051,8 @@ export default function DocumentDetail() {
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [saveErr, setSaveErr] = useState<string>();
   const [err, setErr] = useState("");
+  const [canvasOpen, setCanvasOpen] = useState(false);
+  const flushRef = useRef<(() => Promise<string>) | null>(null);
 
   const { data: doc, isLoading } = useQuery({
     queryKey: ["document", id], queryFn: () => get<Detail>(`/documents/${id}`) });
@@ -1012,6 +1109,19 @@ export default function DocumentDetail() {
   const canEdit = can("documents", "edit") && doc.status !== "ARCHIVED";
   const editable = !!draft && canEdit;
   const isSheet = (shown?.content_format ?? "HTML") === "SHEET";
+  const isDiagram = shown?.content_format === "DIAGRAM";
+
+  // #87: approvers sign off on a picture, and the API only accepts one drawn from the exact
+  // scene being submitted — so save the canvas, draw the snapshot, upload it, then submit.
+  const prepareDiagram = draft?.content_format === "DIAGRAM" ? async () => {
+    const content = flushRef.current ? await flushRef.current() : draft.content;
+    const { png, svg } = await exportSnapshot(content);
+    const form = new FormData();
+    form.append("png", png, "diagram.png");
+    form.append("svg", svg, "diagram.svg");
+    await api.put(`/documents/${doc.id}/versions/${draft.id}/snapshot`, form);
+    qc.invalidateQueries({ queryKey: ["document", id] });
+  } : undefined;
 
   return (
     // 57px = SHELL_HEADER_H (lib/ui.tsx) — the Shell app header's rendered height. Tailwind
@@ -1065,7 +1175,10 @@ export default function DocumentDetail() {
                      // Spreadsheets only — there is no sensible workbook projection of a prose
                      // policy and the API 400s if you ask for one. The .xlsx is a WORKING copy
                      // carrying live formulas; the PDF stays the controlled artefact.
-                     ...(isSheet ? [["XLSX", "render.xlsx", "xlsx"]] : [])] as const).map(
+                     ...(isSheet ? [["XLSX", "render.xlsx", "xlsx"]] : []),
+                     // #87: the picture itself, once one has been exported for this version.
+                     ...(isDiagram && shown.snapshot ? [["PNG", "snapshot.png", "png"]] : []),
+                     ...(isDiagram && shown.snapshot?.has_svg ? [["SVG", "snapshot.svg", "svg"]] : [])] as const).map(
                     ([label, route, ext]) => (
                       <button key={label} onClick={() => {
                         setExporting(false);
@@ -1139,22 +1252,36 @@ export default function DocumentDetail() {
           )}
 
           {editable
-            ? <div className={cn(!isSheet && PAPER)}>
-                <Editor key={draft.id} docId={doc.id} version={draft}
+            ? <div className={cn(!isSheet && !isDiagram && PAPER)}>
+                <Editor key={draft.id} docId={doc.id} version={draft} flushRef={flushRef}
                   onSaveStateChange={(s, e) => { setSaveState(s); setSaveErr(e); }} />
               </div>
+            : isDiagram && shown
+              /* #87: the approved picture first; the canvas only on request, view-only. */
+              ? <div className="mx-auto max-w-[1100px] rounded-sm bg-paper p-6 shadow-sm">
+                  <div className="mb-3 flex items-center gap-3">
+                    <span className="font-mono text-label font-semibold">v{shown.version_label}</span>
+                    {shown.label && <span className="text-label font-semibold">{shown.label}</span>}
+                    <button onClick={() => setCanvasOpen((o) => !o)} className="btn ml-auto py-1">
+                      {canvasOpen ? "Show snapshot" : "Open read-only canvas"}</button>
+                  </div>
+                  {canvasOpen
+                    ? <DiagramCanvas key={shown.id} value={shown.content} readOnly />
+                    : <DiagramSnapshot fetchPath={shown.snapshot ? snapshotPath(doc.id, shown.id) : null} />}
+                </div>
             : <div className={cn(!isSheet && PAPER)}>
-                <Body v={shown} />
+                <Body v={shown} docId={doc.id} />
               </div>}
         </div>
 
         {railOpen && <ComplianceRail doc={doc} onClose={() => setRailOpen(false)}
-          onDiff={() => setDiffing(true)} />}
+          onDiff={() => setDiffing(true)} prepare={prepareDiagram} />}
       </div>
 
       {diffing && <DiffModal docId={doc.id} versions={doc.versions} onClose={() => setDiffing(false)} />}
       {submitting && draft && (
-        <SubmitModal docId={doc.id} versionId={draft.id} onClose={() => setSubmitting(false)} />)}
+        <SubmitModal docId={doc.id} versionId={draft.id} prepare={prepareDiagram}
+          onClose={() => setSubmitting(false)} />)}
     </div>
   );
 }

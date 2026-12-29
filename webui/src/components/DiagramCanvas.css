@@ -1,0 +1,7 @@
+/* #87: the library sidebar's only sources are excalidraw.com (Browse libraries, Publish), so the
+   sidebar and its trigger are hidden; "Network shapes" stands in for it. Scoped to our canvas. */
+.audit-rail-diagram .default-sidebar-trigger,
+.audit-rail-diagram .library-menu-browse-button,
+.audit-rail-diagram .publish-library-note {
+  display: none !important;
+}

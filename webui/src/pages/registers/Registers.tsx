@@ -9,6 +9,7 @@ import { AttachmentLink } from "../../components/AttachmentLink";
 import { DataTable, Column } from "../../components/DataTable";
 import { BulkImportModal } from "../../components/BulkImportModal";
 import { LinkedCertificatesCard } from "../../components/LinkedCertificatesCard";
+import { LinkedDocumentsCard } from "../../components/LinkedDocumentsCard";
 import { Certificate } from "../../lib/certificates";
 import { Card, cn, Drawer, inputCls, Loading, Modal, Pill, Table, Td } from "../../lib/ui";
 import { RiskGovernance } from "./risk/RiskGovernance";
@@ -881,6 +882,7 @@ function AssetDrawer({ id, onClose }: { id: string; onClose: () => void }) {
       </Card>
       <LinkedCertificatesCard assetId={id} />
       {/* [1.6.0 #87 documents card] */}
+      <LinkedDocumentsCard assetId={id} />
       {a.owner_name && <div className="text-label text-txt2">Owner · <b>{a.owner_name}</b></div>}
       <button onClick={() => del.mutate()} className="mt-2 text-label text-txt3 hover:text-bad">Delete this asset</button>
     </Drawer>
