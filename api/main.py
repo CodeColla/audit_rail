@@ -275,6 +275,15 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("vendor_questionnaire_findings", "finding_id"),
                        ("vendor_assessment_tasks", "kind"),
                        ("vendor_reassessment_marks", "threshold_days"))],
+    # [1.6.0 #96 columns]
+    # [1.6.0 #91 columns]
+    # [1.6.0 #86 columns]
+    # [1.6.0 #85 columns]
+    # [1.6.0 #87 columns]
+    # [1.6.0 #93 columns]
+    # [1.6.0 #97 columns]
+    # [1.6.0 #95 columns]
+    # [1.6.0 #92 columns]
 ]
 
 
@@ -529,6 +538,12 @@ from api.routers import vendor_assessments  # noqa: E402
 app.include_router(vendor_assessments.router, prefix="/api")
 app.include_router(vendor_assessments.agg_router, prefix="/api")
 
+# [1.6.0 #91 router]
+
+# [1.6.0 #86 router]
+
+# [1.6.0 #85 router]
+
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the
 # SPA's Vite proxy reaches it; the user-facing link is the SPA page /sign/{token}.
@@ -547,6 +562,8 @@ app.include_router(agent_public.public_router, prefix="/api")
 # the agent installer: tenant id in the URL, sha256(token) looked up under RLS.
 from api.routers import vendor_public  # noqa: E402
 app.include_router(vendor_public.public_router, prefix="/api")
+
+# [1.6.0 #96 relay] PUBLIC, unauthenticated: Fleet agent paths only (api/domain/agent_paths.py).
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

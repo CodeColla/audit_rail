@@ -145,6 +145,7 @@ class Settings(BaseSettings):
     agent_bound_tenant_id: str = ""
     # A package build (MSI under Wine especially) can take minutes.
     agent_build_timeout_seconds: float = 900.0
+    # [1.6.0 #96 relay toggle]
     # ── [1.4.0 #69] Vulnerability management and the bundled VAPT runner ───────────────────
     # The runner's internal URL (compose profile `vapt`, never published). Empty = the bundled
     # scanner is not offered; report imports still work. e.g. http://audit-rail-vapt:8000

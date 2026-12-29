@@ -44,6 +44,7 @@ export const AUDITS_TABS: SectionTab[] = [
   { to: "/audits", label: "Audits", module: "audits" },
   { to: "/answer-library", label: "Answer library", module: "answer_library" },
 ];
+// [1.6.0 #85 ACCESS_TABS]
 
 export function firstPermitted(tabs: SectionTab[], can: Can): string | null {
   return tabs.find((t) => can(t.module, "view"))?.to ?? null;
@@ -72,7 +73,8 @@ export const NAV: NavGroup[] = [
     { to: (can) => (can("data", "view") ? "/data" : "/data/processing"), label: "Data inventory",
       icon: Database, modules: ["data", "privacy"], activePrefixes: ["/data"] },
     { to: "/incidents", label: "Incidents", icon: Siren, modules: ["incidents"] },
-    { to: "/tasks", label: "Tasks & Calendar", icon: CalendarClock, modules: ["tasks"] },
+    { to: "/tasks", label: "Tasks & Calendar", icon: CalendarClock, modules: ["tasks"] }, // [1.6.0 #91 label]
+    // [1.6.0 #86 item]
   ]},
   { id: "security", section: "Security & Infrastructure", collapsible: true, items: [
     { to: "/assets", label: "Assets", icon: Boxes, modules: ["assets"] },
@@ -84,7 +86,7 @@ export const NAV: NavGroup[] = [
     { to: "/people", label: "People", icon: Users, modules: ["people"] },
     // #31: also shown without training.view to anyone linked to a person, for My training.
     { to: "/training", label: "Training", icon: GraduationCap, modules: ["training"] },
-    { to: "/access-reviews", label: "Access reviews", icon: UserCheck, modules: ["access_reviews"] },
+    { to: "/access-reviews", label: "Access reviews", icon: UserCheck, modules: ["access_reviews"] }, // [1.6.0 #85 any-of]
   ]},
 ];
 

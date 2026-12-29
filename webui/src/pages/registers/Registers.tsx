@@ -880,6 +880,7 @@ function AssetDrawer({ id, onClose }: { id: string; onClose: () => void }) {
           </div>)}
       </Card>
       <LinkedCertificatesCard assetId={id} />
+      {/* [1.6.0 #87 documents card] */}
       {a.owner_name && <div className="text-label text-txt2">Owner · <b>{a.owner_name}</b></div>}
       <button onClick={() => del.mutate()} className="mt-2 text-label text-txt3 hover:text-bad">Delete this asset</button>
     </Drawer>

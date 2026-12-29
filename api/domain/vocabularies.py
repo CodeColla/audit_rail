@@ -135,6 +135,8 @@ KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
         "GDPR — Binding corporate rules", "GDPR — Art. 49 derogation",
         "DPDP — Permitted country (s.16)", "Not applicable",
     )),
+    # [1.6.0 #85 kinds]
+    # [1.6.0 #91 kinds]
 }
 
 #: Register enums, mirroring the CHECK constraints in db/schema.sql. They live here rather
@@ -161,6 +163,7 @@ INCIDENT_STATUSES = ("OPEN", "INVESTIGATING", "RESOLVED", "CLOSED")
 DOCUMENT_TYPES: tuple[str, ...] = (
     "GOVERNANCE", "POLICY", "PROCEDURE", "PLAN",
     "REGISTER", "RECORD", "REPORT", "TEMPLATE", "SOA",
+    # [1.6.0 #87 type]
 )
 
 

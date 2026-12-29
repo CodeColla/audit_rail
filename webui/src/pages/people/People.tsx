@@ -456,6 +456,7 @@ function PersonDrawer({ id, onClose, onEdit }:
         ))}
       </Card>
       <LoginCard person={data} />
+      {/* [1.6.0 #85 access card] */}
       <Card>
         <div className="eyebrow mb-2">Direct reports ({data.reports.length})</div>
         {data.reports.length === 0

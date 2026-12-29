@@ -88,12 +88,13 @@ MODULES: dict[str, tuple[str, ...]] = {
     # [1.4.0 #37] Automated control tests. The catalogue is code, so there is no ADD or DELETE.
     # EDIT = settings, control links and "Run now"; APPROVE = grant or revoke an exception,
     # which silences a failing control's alerts and findings: an admin act (EDITOR_EXCLUDED).
-    "control_tests": (VIEW, EDIT, APPROVE),
+    "control_tests": (VIEW, EDIT, APPROVE),                         # [1.6.0 #92 actions]
     # [1.5.0 #34]
     # Privacy registers (RoPA, DPIA, rights requests). Its own module, not `data`: rights requests
     # hold requester PII that inventory holders should not get by default. APPROVE = sign off
     # (approve / reject) a DPIA and set the rights-request deadline policy: an admin act.
     "privacy":       CRUD + (APPROVE,),
+    # [1.6.0 #85]
 }
 
 #: Human labels for the role editor.
@@ -113,6 +114,7 @@ MODULE_LABELS = {
     "control_tests": "Control tests",                               # [1.4.0 #37]
     # [1.5.0 #34]
     "privacy": "Data privacy (RoPA, DPIA, rights requests)",
+    # [1.6.0 #85]
 }
 
 
@@ -130,6 +132,7 @@ EDITOR_EXCLUDED = {
     ("control_tests", APPROVE),                                     # [1.4.0 #37]
     # [1.5.0 #34]
     ("privacy", APPROVE),
+    # [1.6.0 #92]
 }
 
 

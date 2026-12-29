@@ -128,10 +128,12 @@ export default function App() {
         <Route path="/training" element={<Training />} />
         <Route path="/access-reviews" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviews /></RequireCan>} />
         <Route path="/access-reviews/:id" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviewCampaign /></RequireCan>} />
+        {/* [1.6.0 #85 routes] */}
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />
         <Route path="/frameworks/:id/soa" element={<RequireCan module="soa" what="the Statement of Applicability"><Soa /></RequireCan>} />
+        {/* [1.6.0 #86 routes] */}
         {/* P4-S3: the five registers are top-level modules with deep-linkable rows.
             /registers redirects to /risks so old links still work. */}
         <Route path="/registers" element={<Registers />} />

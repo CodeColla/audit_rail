@@ -925,6 +925,7 @@ CREATE TABLE documents (
     title                 text NOT NULL,
     description           text,
     document_type         text NOT NULL DEFAULT 'POLICY'
+                              -- [1.6.0 #87 widens]
                               CHECK (document_type IN ('GOVERNANCE', 'POLICY', 'PROCEDURE', 'PLAN',
                                                        'REGISTER', 'RECORD', 'REPORT', 'TEMPLATE', 'SOA')),
     -- P7-S5: was CHECKed to ('PUBLIC','INTERNAL','CONFIDENTIAL','SECRET'), same as
@@ -980,6 +981,7 @@ CREATE TABLE document_versions (
                               -- P5-S2: SHEET holds a JSON grid (see api/render.py
                               -- sheet_json_to_html), not markup — never sanitised as HTML,
                               -- same as MARKDOWN is deliberately left raw.
+                              -- [1.6.0 #87 widens]
                               CHECK (content_format IN ('MARKDOWN', 'HTML', 'SHEET')),
     content_sha256        text GENERATED ALWAYS AS (sha256_hex(content)) STORED,
     changelog             text,
@@ -2815,6 +2817,7 @@ CREATE TABLE integration_hosts (
     asset_id      text,
     created_at    iso_ts NOT NULL DEFAULT now_iso(),
     updated_at    iso_ts NOT NULL DEFAULT now_iso(),
+    -- [1.6.0 #97 columns]
     UNIQUE (id, tenant_id),
     UNIQUE (connector_id, external_id),
     FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE,
@@ -2925,6 +2928,7 @@ CREATE TABLE vuln_scan_targets (
     notes               text,
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    -- [1.6.0 #95 columns]
     UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, kind, value),
     CONSTRAINT vst_asset_fk FOREIGN KEY (asset_id, tenant_id)
@@ -2936,6 +2940,7 @@ CREATE TABLE vuln_scan_schedules (
     tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
     name               text NOT NULL CHECK (length(btrim(name)) > 0),
     profile            text NOT NULL CHECK (profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
+    -- [1.6.0 #93 profile + scope]
     frequency          text NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
     next_run_at        iso_ts NOT NULL,
     last_run_at        iso_ts,
@@ -2970,6 +2975,7 @@ CREATE TABLE vuln_scans (
                            'IMPORT_SARIF', 'IMPORT_CSV', 'IMPORT_JSON',
                            'NESSUS_API', 'OPENVAS_API', 'FLEET')),
     profile            text CHECK (profile IS NULL OR profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
+    -- [1.6.0 #93 profile + scope]
     connector_id       text,
     schedule_id        text,
     status             text NOT NULL DEFAULT 'QUEUED'
@@ -3054,6 +3060,7 @@ CREATE TABLE vulnerabilities (
     notes               text,
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    -- [1.6.0 #95 columns]
     UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, fingerprint),
     CONSTRAINT vuln_accepted_has_terms
@@ -3078,6 +3085,7 @@ CREATE TABLE vulnerability_occurrences (
     severity         text NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
     cvss_score       numeric(3,1) CHECK (cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10),
     raw_excerpt      text CHECK (raw_excerpt IS NULL OR length(raw_excerpt) <= 4096),
+    -- [1.6.0 #95 columns]
     PRIMARY KEY (vulnerability_id, scan_id),
     CONSTRAINT vocc_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
         REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
@@ -3239,6 +3247,7 @@ CREATE TABLE agent_enrollments (
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
     revoked_at          iso_ts,
+    -- [1.6.0 #96 columns]
     UNIQUE (id, tenant_id),
     CONSTRAINT agent_enrollments_ready_has_package
         CHECK (status <> 'READY' OR (package_file_id IS NOT NULL AND package_sha256 IS NOT NULL)),
@@ -4072,6 +4081,33 @@ DO $$ DECLARE r text; BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
   END LOOP;
 END $$;
+
+
+-- ══ 1.6.0 #96 ══ (reserved)
+
+
+-- ══ 1.6.0 #91 ══ (reserved)
+
+
+-- ══ 1.6.0 #86 ══ (reserved)
+
+
+-- ══ 1.6.0 #85 ══ (reserved)
+
+
+-- ══ 1.6.0 #87 ══ (reserved)
+
+
+-- ══ 1.6.0 #93 ══ (reserved)
+
+
+-- ══ 1.6.0 #97 ══ (reserved)
+
+
+-- ══ 1.6.0 #95 ══ (reserved)
+
+
+-- ══ 1.6.0 #92 ══ (reserved)
 
 
 -- =====================================================================================

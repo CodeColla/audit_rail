@@ -21,6 +21,7 @@ type Tab = "register" | "scans" | "targets" | "imports" | "sla";
 const TABS: { key: Tab; label: string }[] = [
   { key: "register", label: "Register" }, { key: "scans", label: "Scans" },
   { key: "targets", label: "Targets" }, { key: "imports", label: "Imports" }, { key: "sla", label: "SLA" },
+  // [1.6.0 #95 tab]
 ];
 const MANUAL: VulnStatus[] = ["OPEN", "IN_PROGRESS", "FIXED_PENDING_RETEST", "CLOSED"];
 
@@ -598,6 +599,7 @@ function StartScanModal({ onClose }: { onClose: () => void }) {
                 <span><span className="font-medium">{PROFILE_LABEL[p.key] ?? p.key}</span>
                   <span className="block text-caption text-txt3">{p.description}</span></span>
               </label>))}
+            {/* [1.6.0 #93 custom card] */}
           </div>
         </fieldset>
         <fieldset className="text-sm">

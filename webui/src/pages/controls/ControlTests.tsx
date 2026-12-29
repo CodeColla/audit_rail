@@ -174,6 +174,8 @@ export default function ControlTests() {
     <>
       <PageHead eyebrow="Compliance" title="Control tests"
         lead="Automated checks that prove your controls still work, run against the data your integrations collect. When a passing test starts failing, that is drift: the owner is alerted in AuditRail and a finding is opened."
+        /* [1.6.0 #97 run all] */
+        /* [1.6.0 #92 new custom check] */
         action={<ReportMenu />} />
 
       <div className="mb-5 grid grid-cols-3 gap-3 md:grid-cols-6" data-testid="control-test-summary">
