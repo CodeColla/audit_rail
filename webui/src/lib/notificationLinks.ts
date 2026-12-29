@@ -45,6 +45,8 @@ const ROUTES: Record<string, (id: string) => string> = {
   vendor_questionnaire: (id) => `/third-parties/questionnaires/${id}`,
   // [1.6.0 #85]
   // [1.6.0 #86]
+  scope_profile: () => "/scope",
+  soa_proposal: (id) => `/scope/proposals/${id}`,
   // [1.6.0 #91]
 };
 

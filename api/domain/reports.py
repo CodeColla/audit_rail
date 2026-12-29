@@ -94,8 +94,9 @@ def soa_html(framework: dict, soa: dict, generated_on: str) -> str:
         _table(["Clauses", "Applicable", "Not applicable", "Implemented"],
                [[str(s["total"]), str(s["applicable"]), str(s["not_applicable"]),
                  str(s["implementation"].get("IMPLEMENTED", 0))]]),
-        "<h2>Statement</h2>",
     ]
+    parts += _scope_section(soa.get("scope_profile"))
+    parts.append("<h2>Statement</h2>")
     rows = []
     for c in soa["clauses"]:
         reasons = ", ".join(REASON_LABEL[k] for k in REASON_LABEL if c["reasons"].get(k)) or "—"
@@ -109,3 +110,41 @@ def soa_html(framework: dict, soa: dict, generated_on: str) -> str:
     parts.append(_table(["Ref", "Clause", "Applicable", "Justification", "Implementation",
                          "Reason for inclusion"], rows))
     return "".join(parts)
+
+
+PREMISE_KIND_LABEL = {"OFFICE": "Office", "PLANT": "Plant", "DATA_CENTRE": "Data centre",
+                      "WAREHOUSE": "Warehouse", "BRANCH": "Branch", "REMOTE_HUB": "Remote hub",
+                      "OTHER": "Other"}
+
+
+def _place(p: dict) -> str:
+    return escape(", ".join(x for x in (p.get("city"), p.get("country")) if x) or "—")
+
+
+def _scope_section(scope: dict | None) -> list[str]:
+    """#86: the organisation's ISMS scope, before the clause table. Nothing when no scope profile
+    has been saved, so an SoA exported before 1.6.0 reads the same."""
+    if not scope:
+        return []
+    state = ("confirmed on " + escape(scope["confirmed_at"][:10])
+             if scope["status"] == "CONFIRMED" and scope.get("confirmed_at") else "draft, not yet confirmed")
+    parts = ["<h2>ISMS scope</h2>",
+             f"<p>Scope profile revision {int(scope['revision_no'])} of "
+             f"{escape(scope['revised_at'][:10])} ({state}).</p>"]
+    if scope.get("scope_statement"):
+        parts.append(f"<p><strong>Scope statement.</strong> {escape(scope['scope_statement'])}</p>")
+    inside = scope.get("premises_in_scope") or []
+    if inside:
+        parts.append("<h3>Premises in scope</h3>")
+        parts.append(_table(["Site", "Type", "Location", "IT operations"],
+                            [[escape(p["name"]), PREMISE_KIND_LABEL.get(p["kind"], escape(p["kind"])),
+                              _place(p), "Yes" if p.get("it_operations") else "No"] for p in inside]))
+    outside = scope.get("premises_excluded") or []
+    if outside:
+        parts.append("<h3>Excluded premises</h3>")
+        parts.append(_table(["Site", "Type", "Location", "Reason for exclusion"],
+                            [[escape(p["name"]), PREMISE_KIND_LABEL.get(p["kind"], escape(p["kind"])),
+                              _place(p), escape(p.get("exclusion_reason") or "—")] for p in outside]))
+    if scope.get("exclusions_note"):
+        parts.append(f"<p><strong>Exclusions.</strong> {escape(scope['exclusions_note'])}</p>")
+    return parts

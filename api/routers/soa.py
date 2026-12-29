@@ -36,6 +36,7 @@ from api.core.permissions import require
 from api.core.util import StrictModel, now_iso, today_iso
 from api.domain import policy_templates, reports
 from api.domain import readiness as readiness_domain
+from api.domain import scope_rules  # [1.6.0 #86]
 from api.rendering import branding, docx_export, render
 from api.rendering.filenames import attachment
 
@@ -153,6 +154,8 @@ def _build(conn, tenant_id: str, framework: dict, soa: dict) -> dict:
         "summary": {"total": len(clauses), "applicable": applicable,
                     "not_applicable": len(clauses) - applicable, "implementation": impl_count},
         "clauses": clauses,
+        # [1.6.0 #86] the ISMS scope profile: the page banner and the export's scope section
+        "scope_profile": scope_rules.soa_scope(conn, tenant_id, soa["id"]),
     }
 
 

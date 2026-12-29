@@ -278,6 +278,12 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     # [1.6.0 #96 columns]
     # [1.6.0 #91 columns]
     # [1.6.0 #86 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/86-isms-scope-profile.sql")
+      for tbl, col in (("scope_profiles", "facts"), ("scope_premises", "in_isms_scope"),
+                       ("scope_profile_revisions", "revision_no"),
+                       ("scope_applicability_rules", "condition"),
+                       ("soa_proposals", "profile_revision_id"),
+                       ("soa_proposal_items", "decision"), ("scope_presets", "rule_overrides"))],
     # [1.6.0 #85 columns]
     # [1.6.0 #87 columns]
     # [1.6.0 #93 columns]
@@ -541,6 +547,8 @@ app.include_router(vendor_assessments.agg_router, prefix="/api")
 # [1.6.0 #91 router]
 
 # [1.6.0 #86 router]
+from api.routers import scope  # noqa: E402
+app.include_router(scope.router, prefix="/api")
 
 # [1.6.0 #85 router]
 
