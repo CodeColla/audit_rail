@@ -124,6 +124,15 @@ Replace the `curl` steps of the `fetch` stage with `COPY` of those files (keep t
 `sha256sum -c` checks) and build as usual. Pin versions with build args, e.g.
 `docker build --build-arg NUCLEI_TEMPLATES_VERSION=10.1.1 …`.
 
+## Troubleshooting
+
+* **Scan FAILED at 50 % with "internal error while collecting the results"**: the tools
+  finished, but saving their output did not. The scan's `vulnerability.scan_failed` activity
+  entry names the exception class. Before 1.6.0 the usual cause was a NUL byte in a binary
+  banner (#94); NUL is now stripped. A scan whose output passed the runner's 50 MB per-tool cap
+  completes, drops only the cut last line, shows `truncated` in its counts, and closes no
+  missing findings.
+
 ## Turning it off
 
 `./_docker/scripts/service_ctl.sh down 6`, then clear `VAPT_RUNNER_URL`. Existing scan results,

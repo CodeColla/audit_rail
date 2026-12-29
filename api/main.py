@@ -276,8 +276,19 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("vendor_assessment_tasks", "kind"),
                        ("vendor_reassessment_marks", "threshold_days"))],
     # [1.6.0 #96 columns]
+    *[(tbl, col, "-- add the columns by hand: psql -f db/migrations/96-agent-relay-transport.sql")
+      for tbl, col in (("agent_enrollments", "transport"), ("agent_enrollments", "fleet_url"),
+                       ("agent_enrollments", "ca_mode"), ("agent_enrollments", "ca_sha256"))],
     # [1.6.0 #91 columns]
+    ("calendar_events", "all_day",
+     "-- create the table by hand: psql -f db/migrations/91-cyber-calendar-events.sql"),
     # [1.6.0 #86 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/86-isms-scope-profile.sql")
+      for tbl, col in (("scope_profiles", "facts"), ("scope_premises", "in_isms_scope"),
+                       ("scope_profile_revisions", "revision_no"),
+                       ("scope_applicability_rules", "condition"),
+                       ("soa_proposals", "profile_revision_id"),
+                       ("soa_proposal_items", "decision"), ("scope_presets", "rule_overrides"))],
     # [1.6.0 #85 columns]
     *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/85-access-register.sql")
       for tbl, col in (("applications", "privileged_roles"),
@@ -544,8 +555,13 @@ app.include_router(vendor_assessments.router, prefix="/api")
 app.include_router(vendor_assessments.agg_router, prefix="/api")
 
 # [1.6.0 #91 router]
+# Cyber Calendar: the merged feed, custom events and the ICS export.
+from api.routers import cyber_calendar  # noqa: E402
+app.include_router(cyber_calendar.router, prefix="/api")
 
 # [1.6.0 #86 router]
+from api.routers import scope  # noqa: E402
+app.include_router(scope.router, prefix="/api")
 
 # [1.6.0 #85 router]
 # Its own prefix, not under /access-reviews (whose /{campaign_id} would capture static words).
@@ -572,6 +588,8 @@ from api.routers import vendor_public  # noqa: E402
 app.include_router(vendor_public.public_router, prefix="/api")
 
 # [1.6.0 #96 relay] PUBLIC, unauthenticated: Fleet agent paths only (api/domain/agent_paths.py).
+from api.routers import agent_relay  # noqa: E402
+app.include_router(agent_relay.router, prefix="/api")
 
 
 # Test-only hooks for the browser suite — states a browser cannot reach (e.g. a password

@@ -6,9 +6,11 @@
 export const ADDITIONS: Record<string, string[]> = {
   /* [1.6.0 #85] */
   // The Access register tab beside Access reviews (ACCESS_TABS): every role holding both modules.
-  "Super Admin": ["/access-register"],
-  "Admin": ["/access-register"],
-  "Editor": ["/access-register"],
-  "Viewer": ["/access-register"],
+  // [1.6.0 #86] adds "/scope" to the same roles, so each role lists both pages.
+  "Super Admin": ["/access-register", "/scope"],
+  "Admin": ["/access-register", "/scope"],
+  "Editor": ["/access-register", "/scope"],
+  "Viewer": ["/access-register", "/scope"],
   /* [1.6.0 #86] */
+  "only: soa.view": ["/scope"],
 };

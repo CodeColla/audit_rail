@@ -39,6 +39,7 @@ const TITLES: Record<string, string> = {
   // [1.6.0 #85]
   "/access-register": "Access register",
   // [1.6.0 #86]
+  "/scope": "Scope & SoA profile", "/onboarding": "Set up your ISMS scope",
 };
 
 /** Longest matching prefix, so `/risks/view/:id` still reads "Risks" instead of blank. */
