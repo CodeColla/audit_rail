@@ -40,6 +40,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #86]
     "86-isms-scope-profile.sql",
     # [1.6.0 #85]
+    "85-access-register.sql",
     # [1.6.0 #87]
     # [1.6.0 #93]
     # [1.6.0 #97]
@@ -61,6 +62,13 @@ INTENDED_CHANGES: dict[str, set[str]] = {}
 # Tables a 1.6.0 migration may add rows to (a vocabulary seed for existing organisations, e.g.
 # #91's calendar_event_category). Every 1.5.0 row must still be there, unchanged.
 ROWS_MAY_BE_ADDED = {"lookup_values"}
+
+# (table, SQL predicate) for rows a 1.6.0 migration deliberately ADDS to an existing table (a
+# backfill). Only those rows are left out of the comparison; every 1.5.0 row is still compared.
+INTENDED_ADDITIONS: list[tuple[str, str]] = [
+    ("role_permissions", "module = 'access_register'"),             # [1.6.0 #85]
+    ("lookup_values", "kind = 'application_category'"),             # [1.6.0 #85]
+]
 
 NOW = "2026-12-01T00:00:00Z"
 
@@ -208,7 +216,9 @@ def _columns(c, table: str) -> list[str]:
 def _rows(c, table: str, columns: list[str]) -> list[tuple]:
     keep = [col for col in columns if col not in INTENDED_CHANGES.get(table, set())]
     cols = ", ".join(f'"{col}"::text' for col in keep)
-    return sorted(tuple(r) for r in c.execute(sqltext(f'SELECT {cols} FROM "{table}"')).all())
+    added = [pred for tbl, pred in INTENDED_ADDITIONS if tbl == table]
+    where = f" WHERE NOT ({' OR '.join(f'({p})' for p in added)})" if added else ""
+    return sorted(tuple(r) for r in c.execute(sqltext(f'SELECT {cols} FROM "{table}"{where}')).all())
 
 
 def test_the_1_5_0_fixture_is_the_released_schema():

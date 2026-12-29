@@ -95,6 +95,9 @@ MODULES: dict[str, tuple[str, ...]] = {
     # (approve / reject) a DPIA and set the rights-request deadline policy: an admin act.
     "privacy":       CRUD + (APPROVE,),
     # [1.6.0 #85]
+    # The standing employee access register (applications and who has access to each). Mirrors
+    # access_reviews. Building a campaign from it is an access_reviews act on top (add + edit).
+    "access_register": CRUD,
 }
 
 #: Human labels for the role editor.
@@ -115,6 +118,7 @@ MODULE_LABELS = {
     # [1.5.0 #34]
     "privacy": "Data privacy (RoPA, DPIA, rights requests)",
     # [1.6.0 #85]
+    "access_register": "Access register",
 }
 
 

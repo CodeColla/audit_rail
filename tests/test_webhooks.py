@@ -43,6 +43,7 @@ def test_event_catalogue_is_the_issue_scope():
         "control_test.failed", "control_test.drifted",                   # #37
         "rights_request.overdue", "dpia.approved",                       # #34
         "vendor_questionnaire.submitted", "vendor_assessment.reviewed",  # #35
+        "access_grant.revoked",                                          # [1.6.0 #85]
     }
 
 

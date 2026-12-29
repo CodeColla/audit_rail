@@ -4375,6 +4375,161 @@ END $$;
 
 -- ══ 1.6.0 #85 ══ (reserved)
 
+-- ══ 1.6.0 #85 ══ EMPLOYEE ACCESS REGISTER — applications, access grants, history, review links
+-- Mirrored in db/migrations/85-access-register.sql. If you change one, change the other.
+-- A standing record of who has access to which application, kept between access reviews. A
+-- campaign can be built from it (an access_review_sources row with connector_ref
+-- 'register:<application id>' and no file), and a REVOKE decided on such an entry moves the
+-- grant to PENDING_REVOKE, then REVOKED once actioned (Decision 8, 29 Dec 2026). The existing
+-- access_review_* tables are not altered: the entry -> grant link is the side table
+-- application_access_review_links. No SECURITY DEFINER function reads these tables, so FORCE is safe.
+-- RLS policies come from the loop at the end of this file; FORCE and grants are set here.
+-- =====================================================================================
+
+CREATE TABLE applications (
+    id                        text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                 text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name                      text NOT NULL CHECK (length(btrim(name)) > 0),
+    description               text,
+    category                  text,                 -- lookup kind application_category (free text)
+    asset_id                  text,
+    third_party_id            text,
+    business_owner_person_id  text,
+    technical_owner_person_id text,
+    criticality               text NOT NULL DEFAULT 'MEDIUM'
+                              CHECK (criticality IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    auth_method               text CHECK (auth_method IN ('SSO', 'LDAP_AD', 'LOCAL', 'OTHER')),
+    -- Role names that count as privileged on this system: a grant holding one is shown as such
+    -- even when its privilege_level was left STANDARD.
+    privileged_roles          text[] NOT NULL DEFAULT '{}',
+    status                    text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETIRED')),
+    review_frequency_months   integer CHECK (review_frequency_months BETWEEN 1 AND 60),
+    -- A review held outside AuditRail. Campaigns built from the register count on their own.
+    last_reviewed_at          iso_ts,
+    created_by_user_id        text REFERENCES users(id) ON DELETE SET NULL,
+    created_at                iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at                iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT app_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE SET NULL (asset_id),
+    CONSTRAINT app_tp_fk FOREIGN KEY (third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE SET NULL (third_party_id),
+    CONSTRAINT app_business_owner_fk FOREIGN KEY (business_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (business_owner_person_id),
+    CONSTRAINT app_technical_owner_fk FOREIGN KEY (technical_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (technical_owner_person_id)
+);
+
+-- One account on one application. person_id NULL = orphaned, or a service / shared account.
+-- RESTRICT from applications: an application with any access history is retired, not deleted.
+CREATE TABLE application_access_grants (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    application_id     text NOT NULL,
+    person_id          text,
+    account_name       text NOT NULL CHECK (length(btrim(account_name)) > 0),
+    email              text,
+    role               text,
+    privilege_level    text NOT NULL DEFAULT 'STANDARD'
+                       CHECK (privilege_level IN ('STANDARD', 'PRIVILEGED', 'ADMIN')),
+    access_type        text NOT NULL DEFAULT 'USER'
+                       CHECK (access_type IN ('USER', 'SERVICE_ACCOUNT', 'SHARED', 'TEMPORARY')),
+    mfa_status         text NOT NULL DEFAULT 'UNKNOWN' CHECK (mfa_status IN ('ENABLED', 'DISABLED', 'UNKNOWN')),
+    last_login         iso_ts,
+    granted_at         iso_ts,
+    expires_at         iso_ts,
+    revoked_at         iso_ts,
+    status             text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PENDING_REVOKE', 'REVOKED')),
+    source             text NOT NULL DEFAULT 'MANUAL' CHECK (source IN ('MANUAL', 'IMPORT', 'ACCESS_REVIEW')),
+    notes              text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT aag_revoked_has_date CHECK (status <> 'REVOKED' OR revoked_at IS NOT NULL),
+    CONSTRAINT aag_application_fk FOREIGN KEY (application_id, tenant_id)
+        REFERENCES applications (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT aag_person_fk FOREIGN KEY (person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (person_id)
+);
+
+-- Append-only (deny_update below); DELETE stays allowed so a grant's deletion cascades. kind
+-- EXPIRY_NOTIFIED is the daily job's dedupe mark (field_changes holds the expiry it rang for).
+-- The entry FK is NO ACTION, not SET NULL: SET NULL is an UPDATE, which deny_update refuses, and
+-- an entry that carries an event (decided, so its campaign started) can never be deleted anyway.
+CREATE TABLE application_access_events (
+    id                     text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id              text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    grant_id               text NOT NULL,
+    kind                   text NOT NULL
+                           CHECK (kind IN ('CREATED', 'UPDATED', 'STATUS', 'EXPIRY_NOTIFIED')),
+    from_status            text,
+    to_status              text,
+    field_changes          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    actor_user_id          text REFERENCES users(id) ON DELETE SET NULL,
+    access_review_entry_id text,
+    reason                 text,
+    -- Insertion order: created_at is second-resolution (the access_review_decisions rule).
+    seq                    bigserial NOT NULL,
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT aae_grant_fk FOREIGN KEY (grant_id, tenant_id)
+        REFERENCES application_access_grants (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT aae_entry_fk FOREIGN KEY (access_review_entry_id, tenant_id)
+        REFERENCES access_review_entries (id, tenant_id)
+);
+
+-- Which register grant an access-review entry was built from. Entries without a row here came
+-- from a CSV / xlsx upload and behave exactly as before.
+CREATE TABLE application_access_review_links (
+    entry_id   text PRIMARY KEY,
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    grant_id   text NOT NULL,
+    created_at iso_ts NOT NULL DEFAULT now_iso(),
+    CONSTRAINT aarl_entry_fk FOREIGN KEY (entry_id, tenant_id)
+        REFERENCES access_review_entries (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT aarl_grant_fk FOREIGN KEY (grant_id, tenant_id)
+        REFERENCES application_access_grants (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_applications_name ON applications (tenant_id, lower(name));
+CREATE UNIQUE INDEX uq_aag_live_account ON application_access_grants (application_id, lower(account_name))
+    WHERE status <> 'REVOKED';
+CREATE INDEX ix_aag_person ON application_access_grants (tenant_id, person_id);
+CREATE INDEX ix_aag_expiring ON application_access_grants (tenant_id, expires_at)
+    WHERE status = 'ACTIVE' AND expires_at IS NOT NULL;
+CREATE INDEX ix_aae_grant ON application_access_events (grant_id, created_at, seq);
+CREATE INDEX ix_aae_entry ON application_access_events (access_review_entry_id);
+CREATE INDEX ix_aarl_grant ON application_access_review_links (grant_id);
+
+CREATE TRIGGER trg_applications_updated BEFORE UPDATE ON applications
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_aag_updated BEFORE UPDATE ON application_access_grants
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: events cascade from their grant (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_aae_immutable BEFORE UPDATE ON application_access_events
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- 25 grants on every table and sequence too; this keeps a schema.sql-only build on a cluster
+-- that already has app_rw in step with what 85 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON applications, application_access_grants,
+              application_access_events, application_access_review_links TO app_rw;
+        GRANT USAGE, SELECT ON SEQUENCE application_access_events_seq_seq TO app_rw;
+    END IF;
+END $$;
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['applications', 'application_access_grants',
+      'application_access_events', 'application_access_review_links']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
 
 -- ══ 1.6.0 #87 ══ (reserved)
 

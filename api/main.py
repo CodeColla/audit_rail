@@ -290,6 +290,11 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("soa_proposals", "profile_revision_id"),
                        ("soa_proposal_items", "decision"), ("scope_presets", "rule_overrides"))],
     # [1.6.0 #85 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/85-access-register.sql")
+      for tbl, col in (("applications", "privileged_roles"),
+                       ("application_access_grants", "privilege_level"),
+                       ("application_access_events", "access_review_entry_id"),
+                       ("application_access_review_links", "grant_id"))],
     # [1.6.0 #87 columns]
     # [1.6.0 #93 columns]
     # [1.6.0 #97 columns]
@@ -559,6 +564,9 @@ from api.routers import scope  # noqa: E402
 app.include_router(scope.router, prefix="/api")
 
 # [1.6.0 #85 router]
+# Its own prefix, not under /access-reviews (whose /{campaign_id} would capture static words).
+from api.routers import access_register  # noqa: E402
+app.include_router(access_register.router, prefix="/api")
 
 # PUBLIC, unauthenticated: the attestation magic link. Safe by construction — every
 # row is derived from the token (see api/routers/signing.py). Mounted under /api so the

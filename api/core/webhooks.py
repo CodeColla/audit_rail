@@ -63,6 +63,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "vendor_questionnaire.submitted",
     "vendor_assessment.reviewed",
     # [1.6.0 #85]
+    # ids only: never account names or emails.
+    "access_grant.revoked",
     # [1.6.0 #86]
     "scope_profile.updated",
     "soa_proposal.applied",

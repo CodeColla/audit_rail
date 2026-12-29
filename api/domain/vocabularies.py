@@ -136,6 +136,12 @@ KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
         "DPDP — Permitted country (s.16)", "Not applicable",
     )),
     # [1.6.0 #85 kinds]
+    # Access register applications. Existing organisations get the list from
+    # db/migrations/85-access-register.sql; keep the two in step.
+    "application_category": ("Application category", (
+        "Business app", "SaaS", "Infrastructure", "Database", "Identity provider",
+        "Network/security device", "Other",
+    )),
     # [1.6.0 #91 kinds]
     # Cyber Calendar "other" events. Existing organisations get the same list from
     # db/migrations/91-cyber-calendar-events.sql; keep the two in step.
