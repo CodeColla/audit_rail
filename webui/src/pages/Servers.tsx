@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ChevronDown, Download, Info, Plus, Server } from "lucide-react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { blobErrText, downloadFile, get } from "../lib/api";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api, blobErrText, downloadFile, errText, get } from "../lib/api";
 import { useCan } from "../lib/auth";
 import { DataTable, Column } from "../components/DataTable";
 import { cn, inputCls, Loading, PageHead, Pill } from "../lib/ui";
 import {
-  ago, osText, STATUS_LABEL, STATUS_TONE, type ServerRow, type ServerSummary,
+  ago, assetCandidate, KIND_LABEL, osText, STATUS_LABEL, STATUS_TONE, type AssetCandidate, type ServerRow,
+  type ServerSummary,
 } from "../lib/servers";
 import { ServerDrawer } from "./servers/ServerDrawer";
 import { AddServerWizard } from "./servers/AddServerWizard";
@@ -91,6 +92,42 @@ function BundledBanner({ s }: { s: ServerSummary["bundled"] }) {
   );
 }
 
+/** The table's asset column (#97): the linked asset, or one click to create one from the server.
+ * When the register already holds an asset with this hostname, offer to link that one instead. */
+function AssetCell({ r }: { r: ServerRow }) {
+  const can = useCan();
+  const qc = useQueryClient();
+  const [candidate, setCandidate] = useState<AssetCandidate | null>(null);
+  const [err, setErr] = useState("");
+  const done = () => { setCandidate(null); setErr(""); qc.invalidateQueries({ queryKey: ["servers"] }); qc.invalidateQueries({ queryKey: ["assets"] }); };
+  const create = useMutation({
+    mutationFn: () => api.post(`/servers/${r.id}/asset`),
+    onSuccess: done,
+    onError: (e) => { const c = assetCandidate(e); if (c) setCandidate(c); else setErr(errText(e, "Could not create the asset.")); },
+  });
+  const link = useMutation({
+    mutationFn: (asset_id: string) => api.patch(`/servers/${r.id}`, { asset_id }),
+    onSuccess: done, onError: (e) => setErr(errText(e, "Could not link the asset.")),
+  });
+  if (r.asset_name) return <span className="text-txt2">{r.asset_name}</span>;
+  if (!can("servers", "edit") || !can("assets", "add") || r.status === "REMOVED") return <span className="text-txt3">—</span>;
+  const stop = (e: React.MouseEvent) => e.stopPropagation();
+  if (candidate) return (
+    <span className="text-caption text-txt2" onClick={stop} data-testid="asset-candidate">
+      <span className="font-medium">{candidate.candidate_asset_name}</span> exists ·{" "}
+      <button className="text-accent hover:underline" disabled={link.isPending}
+        onClick={() => link.mutate(candidate.candidate_asset_id)}>Link existing</button>{" "}
+      <button className="text-txt3 hover:text-ink" onClick={() => setCandidate(null)}>Cancel</button>
+    </span>);
+  return (
+    <span onClick={stop}>
+      <button className="text-label text-accent hover:underline" disabled={create.isPending}
+        onClick={() => create.mutate()} title="Create an asset in the register from this server and link it"
+        data-testid="create-asset">{create.isPending ? "Creating…" : "Create & link"}</button>
+      {err && <span className="ml-2 text-caption text-bad">{err}</span>}
+    </span>);
+}
+
 function StatCard({ label, value, tone, hint, onClick, active }: {
   label: string; value: number | null | undefined; tone?: "bad" | "warn" | "ok"; hint?: string;
   onClick?: () => void; active?: boolean;
@@ -120,6 +157,7 @@ export default function Servers() {
   const [source, setSource] = useState("");
   const [os, setOs] = useState("");
   const [failing, setFailing] = useState("");
+  const [kind, setKind] = useState("");
   const [q, setQ] = useState("");
   const [adding, setAdding] = useState(false);
 
@@ -129,9 +167,10 @@ export default function Servers() {
     if (source) p.set("source", source);
     if (os) p.set("os", os);
     if (failing) p.set("failing_check", failing);
+    if (kind) p.set("host_kind", kind);
     if (q) p.set("q", q);
     return p.toString();
-  }, [status, source, os, failing, q]);
+  }, [status, source, os, failing, kind, q]);
   const summary = useQuery({ queryKey: ["servers", "summary"], queryFn: () => get<ServerSummary>("/servers/summary") });
   const list = useQuery({
     queryKey: ["servers", "list", qs], queryFn: () => get<ServerRow[]>(`/servers${qs ? `?${qs}` : ""}`),
@@ -148,6 +187,12 @@ export default function Servers() {
           <div className="font-medium">{r.hostname ?? r.external_id}</div>
           <div className="truncate font-mono text-caption text-txt3">{r.ip_addresses.join(", ") || "—"}</div>
         </div>) },
+    { key: "kind", label: "Type", sortValue: (r) => r.effective_kind,
+      render: (r) => (
+        <span className="whitespace-nowrap text-txt2" title={r.host_kind_override
+          ? `Set by hand (detected: ${KIND_LABEL[r.host_kind] ?? r.host_kind})` : "Detected from the OS"}>
+          {KIND_LABEL[r.effective_kind] ?? r.effective_kind}{r.host_kind_override && <span className="text-txt3"> *</span>}
+        </span>) },
     { key: "os", label: "OS", sortValue: (r) => osText(r).toLowerCase(),
       render: (r) => <span className="text-txt2">{osText(r)}</span> },
     { key: "status", label: "Status", sortValue: (r) => r.status,
@@ -161,9 +206,9 @@ export default function Servers() {
     { key: "source", label: "Source", sortValue: (r) => r.connector_name,
       render: (r) => <span className="text-txt2">{r.connector_mode === "BUNDLED" ? "AuditRail agent" : r.connector_name}</span> },
     { key: "asset", label: "Asset", sortValue: (r) => r.asset_name ?? "",
-      render: (r) => <span className="text-txt2">{r.asset_name ?? "—"}</span> },
+      render: (r) => <AssetCell r={r} /> },
   ];
-  const filtered = !!(status || source || os || failing || q);
+  const filtered = !!(status || source || os || failing || kind || q);
   const rows = list.data ?? [];
   const select = (value: string, set: (v: string) => void, label: string, opts: { v: string; l: string }[]) => (
     <select value={value} onChange={(e) => set(e.target.value)} aria-label={label}
@@ -196,6 +241,12 @@ export default function Servers() {
         <StatCard label="Critical CVEs" value={s?.critical_cves ?? null} tone="bad"
           hint={s?.cve_data_as_of ? `CVE data as of ${s.cve_data_as_of}` : "CVE data: none loaded yet"} />
       </div>
+      {bundledReady && (
+        <p className="-mt-3 mb-5 text-caption text-txt3" data-testid="sync-note">
+          AuditRail syncs with the bundled agent every 15 minutes, which refreshes online status and the latest
+          results. The checks themselves do not run that often: the agent evaluates hardening and patch policies about
+          once an hour and collects inventories (users, ports, file hashes) once a day.
+        </p>)}
 
       <div className="mb-4 flex gap-1 border-b border-bd">
         {([["servers", "Servers"], ["packages", "Enrolment packages"]] as const).map(([k, label]) => (
@@ -207,6 +258,17 @@ export default function Servers() {
       {tab === "packages" ? <EnrollmentsTab bundledReady={bundledReady} onAdd={() => setAdding(true)} /> : (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2">
+            <div role="group" aria-label="Type" className="flex gap-1" data-testid="kind-chips">
+              {([["", "All"], ["SERVER", "Servers"], ["WORKSTATION", "Workstations"]] as const).map(([v, label]) => {
+                const n = v ? s?.by_kind?.[v] : s?.enrolled;
+                return (
+                  <button key={v || "all"} onClick={() => setKind(v)} aria-pressed={kind === v}
+                    className={cn("rounded-full border px-3 py-1 text-label",
+                      kind === v ? "border-accent bg-accent/10 text-ink" : "border-bd text-txt2 hover:border-accent")}>
+                    {label}{n != null && <span className="ml-1 tnum text-txt3">{n}</span>}
+                  </button>);
+              })}
+            </div>
             {select(status, setStatus, "Status", [
               { v: "ONLINE", l: "Online" }, { v: "OFFLINE", l: "Offline" }, { v: "NEVER_SEEN", l: "Never seen" },
               { v: "REMOVED", l: "Removed" }])}
@@ -218,7 +280,7 @@ export default function Servers() {
             {(s?.failing_check_keys.length ?? 0) > 0 && select(failing, setFailing, "Failing check",
               (s?.failing_check_keys ?? []).map((f) => ({ v: f.check_key, l: `${f.check_name} (${f.hosts})` })))}
             {filtered && (
-              <button onClick={() => { setStatus(""); setSource(""); setOs(""); setFailing(""); }}
+              <button onClick={() => { setStatus(""); setSource(""); setOs(""); setFailing(""); setKind(""); }}
                 className="text-label text-txt3 hover:text-accent">Clear filters</button>)}
           </div>
           {list.isLoading ? <Loading /> : rows.length === 0 && !filtered ? (

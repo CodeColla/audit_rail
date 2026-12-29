@@ -19,6 +19,7 @@ import csv
 import datetime as dt
 import functools
 import io
+import ipaddress
 import uuid
 from typing import Any, Literal
 
@@ -34,10 +35,13 @@ from api.core.database import engine, get_conn, metadata, t
 from api.core.logging import logger
 from api.core.permissions import require
 from api.core.util import StrictModel, now_iso, today_iso
+from api.domain import host_kinds
 from api.domain import servers as srv
 from api.integrations import engine as sync_engine
 from api.integrations.base import ConnectorError
 from api.rendering.filenames import attachment
+# [1.6.0 #97] the register's own PHYSICAL / VIRTUAL shape rule, for assets created from a server
+from api.routers.registers import _validate_asset
 
 router = APIRouter(prefix="/servers", tags=["servers"])
 
@@ -103,8 +107,10 @@ def _host_rows(conn, tenant_id: str, *, source=None, status=None, os=None, host_
     ih, c, a, hc = t("integration_hosts"), t("connectors"), t("assets"), t("host_check_results")
     failing = (select(hc.c.host_id, func.count().label("n")).where(
         hc.c.tenant_id == tenant_id, hc.c.result == "FAIL").group_by(hc.c.host_id).subquery())
+    kind = host_kinds.effective_col(ih)
     stmt = (select(ih.c.id, ih.c.external_id, ih.c.hostname, ih.c.ip_addresses, ih.c.host_kind,
-                   ih.c.os_name, ih.c.os_version, ih.c.platform, ih.c.agent_name,
+                   ih.c.host_kind_override, kind.label("effective_kind"), ih.c.os_name,
+                   ih.c.os_version, ih.c.platform, ih.c.agent_name,
                    ih.c.agent_version, ih.c.status, ih.c.first_seen_at, ih.c.last_seen_at,
                    ih.c.asset_id, ih.c.source_type, ih.c.connector_id,
                    c.c.name.label("connector_name"), c.c.mode.label("connector_mode"),
@@ -126,7 +132,7 @@ def _host_rows(conn, tenant_id: str, *, source=None, status=None, os=None, host_
                               func.lower(func.coalesce(ih.c.platform, "")).like(like),
                               func.lower(func.coalesce(ih.c.os_version, "")).like(like)))
     if host_kind:
-        stmt = stmt.where(ih.c.host_kind == host_kind.upper())
+        stmt = stmt.where(kind == host_kind.upper())
     if q:
         like = f"%{q.lower()}%"
         stmt = stmt.where(or_(func.lower(func.coalesce(ih.c.hostname, "")).like(like),
@@ -171,6 +177,7 @@ def _fleet_meta(conn, tenant_id: str) -> dict:
 @_safe("server summary")
 def summary(user: Principal = Depends(require("servers", "view")), conn=Depends(get_conn)):
     out = srv.summary_counts(conn, user.tenant_id)
+    out["by_kind"] = srv.kind_counts(conn, user.tenant_id)
     out["critical_cves"] = _critical_cves(conn, user.tenant_id)
     out.update(_fleet_meta(conn, user.tenant_id))
     out["bundled"] = _bundled_state(conn, user.tenant_id)
@@ -233,7 +240,7 @@ def inventory_csv(user: Principal = Depends(require("servers", "view")), conn=De
               "source", "connection", "agent", "agent_version", "status", "first_seen_at",
               "last_seen_at", "failing_checks", "linked_asset"]
     body = [[r["hostname"], r["ip_addresses"], r["os_name"], r["os_version"], r["platform"],
-             r["host_kind"], r["source_type"], r["connector_name"], r["agent_name"],
+             r["effective_kind"], r["source_type"], r["connector_name"], r["agent_name"],
              r["agent_version"], r["status"], r["first_seen_at"], r["last_seen_at"],
              r["failing_checks"], r["asset_name"]] for r in rows]
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
@@ -280,10 +287,12 @@ def report_pdf(user: Principal = Depends(require("servers", "view")), conn=Depen
     if not hosts:
         parts.append("No servers have reported yet.")
     else:
-        parts += ["| Server | IP | OS | Source | Agent | Status | Last seen | Failing |",
-                  "|---|---|---|---|---|---|---|---|"]
+        parts += ["| Server | Type | IP | OS | Source | Agent | Status | Last seen | Failing |",
+                  "|---|---|---|---|---|---|---|---|---|"]
         for h in hosts:
-            parts.append(f"| {_md(h['hostname'])} | {_md(', '.join(h['ip_addresses'] or []))} | "
+            parts.append(f"| {_md(h['hostname'])} | "
+                         f"{_md(host_kinds.LABELS.get(h['effective_kind'], h['effective_kind']))} | "
+                         f"{_md(', '.join(h['ip_addresses'] or []))} | "
                          f"{_md(h['os_version'] or h['os_name'])} | {_md(h['source_type'])} | "
                          f"{_md(h['agent_version'])} | {_md(h['status'])} | "
                          f"{_md((h['last_seen_at'] or '')[:16].replace('T', ' '))} | "
@@ -727,8 +736,13 @@ def server_detail(host_id: str, user: Principal = Depends(require("servers", "vi
             "reports": reports}
 
 
+HostKind = Literal["SERVER", "WORKSTATION", "NETWORK_DEVICE", "CONTAINER_HOST", "OTHER"]
+
+
 class ServerPatch(StrictModel):
     asset_id: str | None = None
+    # [1.6.0 #97] a person's Server / Workstation tag; null goes back to the detected kind
+    host_kind_override: HostKind | None = None
 
 
 @router.patch("/{host_id}")
@@ -745,6 +759,8 @@ def update_server(host_id: str, body: ServerPatch,
                     a.c.id == body.asset_id, a.c.tenant_id == user.tenant_id)).first():
                 raise HTTPException(400, "asset not found in this organisation")
             vals["asset_id"] = body.asset_id or None
+        if "host_kind_override" in sent:
+            vals["host_kind_override"] = body.host_kind_override
         if vals:
             conn.execute(update(ih).where(ih.c.id == host_id, ih.c.tenant_id == user.tenant_id)
                          .values(**vals))
@@ -754,6 +770,85 @@ def update_server(host_id: str, body: ServerPatch,
     with engine.connect() as conn:
         return next(r for r in _host_rows(conn, user.tenant_id, include_removed=True)
                     if r["id"] == host_id)
+
+
+def _first_ipv4(ips: list[str] | None) -> str | None:
+    for raw in ips or []:
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if ip.version == 4 and not ip.is_loopback and not ip.is_unspecified:
+            return str(ip)
+    return None
+
+
+def _hardware_serial(conn, tenant_id: str, host: dict) -> str | None:
+    co = t("connector_objects")
+    payload = conn.execute(select(co.c.payload).where(
+        co.c.tenant_id == tenant_id, co.c.connector_id == host["connector_id"],
+        co.c.object_type == "fleet.host", co.c.external_id == host["external_id"])).scalar()
+    serial = payload.get("hardware_serial") if isinstance(payload, dict) else None
+    return (str(serial).strip() or None) if serial else None
+
+
+def asset_values_for(conn, tenant_id: str, host: dict) -> dict:
+    """The assets row a host becomes (#97). VIRTUAL, because a register asset with a hostname
+    and an IP is VIRTUAL by the registers' shape rule; the hardware serial (PHYSICAL-only there)
+    goes into the description instead."""
+    kind = host_kinds.effective(host)
+    os_text = host.get("os_version") or host.get("os_name") or host.get("platform")
+    serial = _hardware_serial(conn, tenant_id, host)
+    lines = [f"OS: {os_text}" if os_text else None,
+             f"Hardware serial: {serial}" if serial else None,
+             "Created from Servers."]
+    return {"name": (host.get("hostname") or host["external_id"])[:200], "asset_type": "VIRTUAL",
+            "subtype": host_kinds.ASSET_SUBTYPE.get(kind), "hostname": host.get("hostname"),
+            "ip_address": _first_ipv4(host.get("ip_addresses")),
+            "description": "\n".join(x for x in lines if x)}
+
+
+@router.post("/{host_id}/asset", status_code=201)
+@_safe("create asset from server")
+def create_asset_for_server(host_id: str, user: Principal = Depends(require("servers", "edit")),
+                            _assets: Principal = Depends(require("assets", "add"))):
+    """Create an asset in the register from this server and link the two, in one transaction.
+    409 when the server is already linked; 409 with `candidate_asset_id` when an asset with the
+    same hostname (or name) exists, so the caller can link that one instead of a duplicate."""
+    ih, a = t("integration_hosts"), t("assets")
+    with engine.begin() as conn:
+        host = conn.execute(select(ih).where(ih.c.id == host_id, ih.c.tenant_id == user.tenant_id)
+                            .with_for_update()).mappings().first()
+        if host is None:
+            raise HTTPException(404, "server not found")
+        host = dict(host)
+        if host["asset_id"]:
+            raise HTTPException(409, "this server is already linked to an asset — unlink it first")
+        vals = asset_values_for(conn, user.tenant_id, host)
+        names = {n.lower() for n in (vals["name"], vals["hostname"]) if n}
+        candidate = conn.execute(select(a.c.id, a.c.name).where(
+            a.c.tenant_id == user.tenant_id,
+            or_(func.lower(a.c.hostname).in_(names), func.lower(a.c.name).in_(names)))
+            .order_by(a.c.hostname.is_(None), a.c.created_at, a.c.id).limit(1)).mappings().first()
+        if candidate:
+            raise HTTPException(409, {
+                "message": f"an asset named {candidate['name']} already has this hostname — link "
+                           "it instead of creating a duplicate",
+                "candidate_asset_id": candidate["id"], "candidate_asset_name": candidate["name"]})
+        _validate_asset(vals)
+        aid, now = str(uuid.uuid4()), now_iso()
+        conn.execute(insert(a).values(id=aid, tenant_id=user.tenant_id, created_at=now,
+                                      updated_at=now, **vals))
+        conn.execute(update(ih).where(ih.c.id == host_id, ih.c.tenant_id == user.tenant_id)
+                     .values(asset_id=aid))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id, action="asset.created",
+                 entity_type="asset", entity_id=aid,
+                 detail={"name": vals["name"], "from_server": host_id})
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id, action="server.updated",
+                 entity_type="server", entity_id=host_id,
+                 detail={"asset_id": aid, "asset_created": True})
+    return {"asset_id": aid, "asset": {"id": aid, "name": vals["name"], "hostname": vals["hostname"],
+                                       "ip_address": vals["ip_address"], "subtype": vals["subtype"]}}
 
 
 @router.delete("/{host_id}")

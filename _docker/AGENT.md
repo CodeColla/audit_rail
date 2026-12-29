@@ -13,7 +13,7 @@ nginx already sends every `/api/*` request to `audit-rail-api`, and every agent 
 flowchart LR
   A["Fleet agent (orbit + osqueryd)"] -- "HTTPS :443, site's normal cert" --> NX["Customer nginx (unchanged)"]
   NX -- "/api/* (existing route)" --> API["audit-rail-api"]
-  API -- "agent relay: /api/osquery/*, /api/v1/osquery/*, /api/fleet/orbit/*" --> F["audit-rail-fleet :8080 (internal)"]
+  API -- "agent relay: /api/osquery/*, /api/v1/osquery/*, /api/fleet/orbit/*, HEAD device ping" --> F["audit-rail-fleet :8080 (internal)"]
   API -- "Fleet REST sync" --> F
 ```
 
@@ -175,8 +175,20 @@ installing it, and every URL in it points at your AuditRail server.
 | macOS | `sudo installer -pkg auditrail-agent-pkg-<ver>.pkg -target /` |
 
 The server appears in Security → Servers within a few minutes. Policies are evaluated about once
-an hour; inventories (users, ports, file hashes, ...) are collected daily, and AuditRail takes
-its end-of-day snapshot on the connection's sync schedule (daily by default, minimum one hour).
+an hour; inventories (users, ports, file hashes, ...) are collected daily. AuditRail syncs with
+the bundled Fleet **every 15 minutes** (since 1.6.0, #97; it was daily), which refreshes online
+status and the latest policy and report results. It does not make the checks themselves run
+every 15 minutes: Fleet still evaluates policies about hourly and report queries daily. An
+external Fleet syncs daily by default and can be set to as often as every 15 minutes. Evidence
+snapshots are only written when the data changed, so the shorter interval does not multiply them.
+
+Servers are tagged **Server** or **Workstation** from what Fleet reports: macOS is a workstation,
+Windows is a server only when its OS name says "Server", and Linux is a server unless a laptop or
+desktop chassis is known. Correct a host in its drawer (**Type**); the tag survives every sync,
+and "(auto: …)" puts it back. **Create & link asset** in the drawer, or in the table's Asset
+column, files the host in the asset register (virtual asset, hostname, first IPv4, OS and
+hardware serial in the description) and links it; when an asset with that hostname already
+exists, AuditRail offers to link that one instead.
 
 Good to know:
 

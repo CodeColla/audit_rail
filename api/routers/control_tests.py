@@ -6,7 +6,7 @@ route. Static paths (`/drift`, `/report.pdf`, `/runs.csv`) are declared before `
 they are never taken for an id.
 
   view     list, detail, run history, drift feed, PDF report, runs CSV
-  edit     settings, control links, Run now
+  edit     settings, control links, Run now, Run all (#97)
   approve  grant or revoke an exception (≤ 90 days) — silences alerts and findings, so Admin only
 """
 
@@ -18,7 +18,7 @@ import functools
 import io
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import Field
 from sqlalchemy import and_, delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -165,6 +165,32 @@ def list_tests(control_id: str | None = Query(None), source_type: str | None = Q
         ct_engine.ensure_catalog(conn, user.tenant_id)
         return _rows(conn, user.tenant_id, control_id=control_id, source_type=source_type,
                      result=result, enabled=enabled, drifted_since=since)
+
+
+@router.post("/run-all", status_code=202)
+@_safe("run all control tests")
+def run_all(background: BackgroundTasks,
+            user: Principal = Depends(require("control_tests", "edit"))):
+    """Queue every enabled test to run now, one after another, as MANUAL runs: findings, alerts
+    and drift behave exactly as on schedule. 409 while this organisation's previous Run all is
+    still going. The runs happen after the response (BackgroundTasks); the list shows them."""
+    lock = ct_engine.try_lock_run_all(user.tenant_id)
+    if lock is None:
+        raise HTTPException(409, "Run all is already in progress for this organisation — wait "
+                                 "for it to finish")
+    try:
+        with engine.begin() as conn:
+            ct_engine.ensure_catalog(conn, user.tenant_id)
+            ids = ct_engine.enabled_test_ids(conn, user.tenant_id)
+        if ids:
+            background.add_task(ct_engine.run_all, user.tenant_id, ids, lock=lock,
+                                actor_user_id=user.user_id)
+    except Exception:
+        ct_engine.unlock_run_all(lock, user.tenant_id)
+        raise
+    if not ids:
+        ct_engine.unlock_run_all(lock, user.tenant_id)
+    return {"queued": len(ids)}
 
 
 @router.get("/drift")

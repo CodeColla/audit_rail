@@ -31,6 +31,7 @@ import uuid
 from typing import Any
 
 from api.domain import fleet_packs as packs
+from api.domain import host_kinds
 from api.integrations.base import BaseConnector, ConnectorError, SyncContext, TestResult
 from api.integrations.registry import ConnectorType, EvidenceKey, Field
 
@@ -104,7 +105,9 @@ TYPE = ConnectorType(
     ),
     object_types=("fleet.host", "fleet.host_report", "fleet.host_cves", "fleet.meta"),
     emits_hosts=True,
-    min_interval_minutes=60,
+    # 15 minutes refreshes online status and the latest results; Fleet itself still evaluates
+    # policies about hourly and report queries daily (fleet_packs.QUERY_INTERVAL_SECONDS).
+    min_interval_minutes=15,
     default_interval_minutes=1440,
     setup_steps=(
         "Bundled: start the agent profile (docker compose --profile agent up -d), then use "
@@ -320,7 +323,9 @@ class Connector(BaseConnector):
             hid = str(h["id"])
             name = h.get("display_name") or h.get("computer_name") or h.get("hostname") or hid
             ips = [ip for ip in (h.get("primary_ip"),) if ip]
-            ctx.upsert_host(hid, hostname=name, ip_addresses=ips, host_kind="SERVER",
+            kind = host_kinds.detect(h.get("platform"), h.get("os_version"),
+                                     h.get("chassis_type") or h.get("chassis"))
+            ctx.upsert_host(hid, hostname=name, ip_addresses=ips, host_kind=kind,
                             os_name=(h.get("os_version") or "").rsplit(" ", 1)[0] or h.get("platform"),
                             os_version=h.get("os_version"), platform=h.get("platform"),
                             agent_name="orbit" if h.get("orbit_version") else "osquery",

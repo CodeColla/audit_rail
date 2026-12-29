@@ -46,6 +46,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #93]
     "93-vapt-custom-scope.sql",
     # [1.6.0 #97]
+    "97-servers-polish.sql",
     # [1.6.0 #95]
     # [1.6.0 #92]
 ]
@@ -59,7 +60,9 @@ TRACKED = ("tenants", "users", "tenant_members", "roles", "role_permissions", "l
            "vuln_scans", "vulnerabilities", "vulnerability_occurrences")
 
 # {table: {column, ...}} that a 1.6.0 migration deliberately rewrites in existing rows.
-INTENDED_CHANGES: dict[str, set[str]] = {}
+INTENDED_CHANGES: dict[str, set[str]] = {
+    "connectors": {"sync_interval_minutes"},                       # [1.6.0 #97]
+}
 
 # Tables a 1.6.0 migration may add rows to (a vocabulary seed for existing organisations, e.g.
 # #91's calendar_event_category). Every 1.5.0 row must still be there, unchanged.

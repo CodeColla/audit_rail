@@ -2,7 +2,8 @@
 
   NONE   no ACTIVE (or backing-off ERROR) connection of the source type → the run is SKIP
   ERROR  a connection's last finished sync FAILED, it never completed a sync, or its last
-         success is older than twice its sync interval → the run is ERROR, never PASS/FAIL:
+         success is older than twice its sync interval (and never less than an hour, #97)
+         → the run is ERROR, never PASS/FAIL:
          judging a control on data the tool could not refresh would be a comfortable lie
   OK     evaluate, over these connections only
 
@@ -33,6 +34,10 @@ USABLE = ("ACTIVE", "ERROR")
 #: Connector types whose data lands in the vulnerability register.
 VM_FEEDERS = ("vapt", "nessus", "openvas", "fleet")
 IMPORT_SOURCE = {"nessus": "IMPORT_NESSUS", "openvas": "IMPORT_OPENVAS"}
+#: The shortest staleness window (#97). With the bundled Fleet on a 15-minute sync, 2 × interval
+#: alone would be 30 minutes, and one late pass of the sync poller (every
+#: `integrations_sync_poll_seconds`, 300 s) would flip every Fleet-based test to ERROR.
+STALE_FLOOR_MINUTES = 60
 
 
 @dataclass
@@ -66,6 +71,11 @@ def _last_sync_status(conn, tenant_id: str, connector_id: str) -> str | None:
         .order_by(cs.c.started_at.desc()).limit(1)).scalar()
 
 
+def stale_after(interval_minutes: int) -> int:
+    """Minutes after the last successful sync at which a connection's data is out of date."""
+    return max(2 * int(interval_minutes or 0), STALE_FLOOR_MINUTES)
+
+
 def _health(conn, tenant_id: str, rows: list[dict], now: str) -> SourceState:
     problems = []
     for r in rows:
@@ -74,7 +84,7 @@ def _health(conn, tenant_id: str, rows: list[dict], now: str) -> SourceState:
             problems.append(f"the last sync of {r['name']} failed")
         elif not r["last_success_at"]:
             problems.append(f"{r['name']} has not completed a sync yet")
-        elif _minutes_between(r["last_success_at"], now) > 2 * r["sync_interval_minutes"]:
+        elif _minutes_between(r["last_success_at"], now) > stale_after(r["sync_interval_minutes"]):
             problems.append(f"the data from {r['name']} is out of date (last synced "
                             f"{r['last_success_at'][:16].replace('T', ' ')} UTC)")
     ids = [r["id"] for r in rows]

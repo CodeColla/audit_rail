@@ -305,6 +305,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     *[(tbl, col, "-- add the columns by hand: psql -f db/migrations/93-vapt-custom-scope.sql")
       for tbl, col in (("vuln_scans", "scope_digest"), ("vuln_scan_schedules", "scope"))],
     # [1.6.0 #97 columns]
+    ("integration_hosts", "host_kind_override",
+     "-- add the column by hand: psql -f db/migrations/97-servers-polish.sql"),
     # [1.6.0 #95 columns]
     # [1.6.0 #92 columns]
 ]

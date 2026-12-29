@@ -212,3 +212,33 @@ def fake_vapt_runner(user: Principal = Depends(get_current_user)):
         vapt_runner.TRANSPORT = transport
     vapt_scope.clear_cache()
     return {"ok": True}
+
+
+# ── #97: hosts for Security → Servers ───────────────────────────────────────────────────
+# The e2e stack has no Fleet. This files three hosts under an external "fleet" connection of
+# the caller's organisation, exactly as a sync would (detected kinds included), so the
+# Server / Workstation chips, the type override and "Create & link asset" can be driven.
+
+_E2E_HOSTS = [("e2e-web-01", "ubuntu", "Ubuntu 22.04.4 LTS", "10.20.0.11"),
+              ("e2e-win-srv", "windows", "Microsoft Windows Server 2022", "10.20.0.12"),
+              ("e2e-mac-01", "darwin", "macOS 14.6", "10.20.0.13")]
+
+
+@router.post("/seed-hosts")
+def seed_hosts(user: Principal = Depends(get_current_user)):
+    from api.domain import host_kinds
+    cid = str(uuid.uuid4())
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO connectors (id, tenant_id, connector_type, name, status) "
+                          "VALUES (:i, :t, 'fleet', :n, 'ACTIVE')"),
+                     {"i": cid, "t": user.tenant_id, "n": f"E2E Fleet {cid[:6]}"})
+        for n, (name, platform, os_version, ip) in enumerate(_E2E_HOSTS, 1):
+            conn.execute(text(
+                "INSERT INTO integration_hosts (tenant_id, connector_id, source_type, external_id, "
+                "host_kind, hostname, ip_addresses, os_name, os_version, platform, agent_name, "
+                "agent_version, status, first_seen_at, last_seen_at) VALUES (:t, :c, 'fleet', :e, "
+                ":k, :h, ARRAY[:ip], :osn, :osv, :p, 'orbit', '1.65.0', 'ONLINE', now_iso(), now_iso())"),
+                {"t": user.tenant_id, "c": cid, "e": str(n), "k": host_kinds.detect(platform, os_version),
+                 "h": name, "ip": ip, "osn": os_version.rsplit(" ", 1)[0], "osv": os_version,
+                 "p": platform})
+    return {"connector_id": cid, "hosts": [h[0] for h in _E2E_HOSTS]}

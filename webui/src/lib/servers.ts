@@ -8,9 +8,13 @@ export type PackageOs = "DEB" | "RPM" | "MSI" | "PKG";
 export type CheckResult = "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE";
 export type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | "INFO";
 
+/** What a host is (#97). `host_kind` is the connector's guess, rewritten every sync;
+ * `host_kind_override` is a person's tag; `effective_kind` = override ?? guess, used everywhere. */
+export type HostKind = "SERVER" | "WORKSTATION" | "NETWORK_DEVICE" | "CONTAINER_HOST" | "OTHER";
+
 export type ServerRow = {
   id: string; external_id: string; hostname: string | null; ip_addresses: string[];
-  host_kind: string; os_name: string | null; os_version: string | null; platform: string | null;
+  host_kind: HostKind; host_kind_override: HostKind | null; effective_kind: HostKind; os_name: string | null; os_version: string | null; platform: string | null;
   agent_name: string | null; agent_version: string | null; status: HostStatus;
   first_seen_at: string | null; last_seen_at: string | null; asset_id: string | null;
   asset_name: string | null; source_type: string; connector_id: string;
@@ -36,6 +40,7 @@ export type BundledState = {
 
 export type ServerSummary = {
   enrolled: number; online_24h: number; failing_checks: number; failing_hosts: number;
+  by_kind: Record<HostKind, number>;
   critical_cves: number | null; cve_data_as_of: string | null; bundled: BundledState;
   failing_check_keys: { check_key: string; check_name: string; hosts: number }[];
   sources: string[];
@@ -85,6 +90,22 @@ export const OS_OPTIONS: { os: PackageOs; label: string; hint: string }[] = [
   { os: "MSI", label: "Windows Server", hint: ".msi · unsigned" },
   { os: "PKG", label: "macOS", hint: ".pkg · unsigned" },
 ];
+
+export const KIND_LABEL: Record<HostKind, string> = {
+  SERVER: "Server", WORKSTATION: "Workstation", NETWORK_DEVICE: "Network device",
+  CONTAINER_HOST: "Container host", OTHER: "Other",
+};
+export const HOST_KINDS = Object.keys(KIND_LABEL) as HostKind[];
+
+/** A 409 from POST /servers/{id}/asset when the register already has an asset with this
+ * hostname: offer to link that one instead of creating a duplicate. */
+export type AssetCandidate = { message: string; candidate_asset_id: string; candidate_asset_name: string };
+
+export function assetCandidate(e: unknown): AssetCandidate | null {
+  const d = (e as { response?: { status?: number; data?: { detail?: unknown } } })?.response;
+  const detail = d?.status === 409 ? d.data?.detail : null;
+  return detail && typeof detail === "object" && "candidate_asset_id" in detail ? (detail as AssetCandidate) : null;
+}
 
 export const STATUS_LABEL: Record<HostStatus, string> = {
   ONLINE: "Online", OFFLINE: "Offline", NEVER_SEEN: "Never seen", REMOVED: "Removed",

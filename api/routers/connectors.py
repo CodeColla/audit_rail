@@ -26,6 +26,7 @@ from api.core.auth import Principal
 from api.core.database import engine, get_conn, t
 from api.core.permissions import require
 from api.core.util import StrictModel, evidence_status, now_iso, today_iso
+from api.domain import host_kinds
 from api.integrations import crypto, engine as sync_engine, registry
 from api.integrations.base import ConnectorError
 from api.integrations.http import check_target, tls_verify
@@ -652,6 +653,7 @@ def list_hosts(connector_id: str, user: Principal = Depends(require("connectors"
     ih, hc = t("integration_hosts"), t("host_check_results")
     hosts = [dict(r) for r in conn.execute(
         select(ih.c.id, ih.c.external_id, ih.c.hostname, ih.c.ip_addresses, ih.c.host_kind,
+               ih.c.host_kind_override, host_kinds.effective_col(ih).label("effective_kind"),
                ih.c.os_name, ih.c.os_version, ih.c.platform, ih.c.agent_name,
                ih.c.agent_version, ih.c.status, ih.c.first_seen_at, ih.c.last_seen_at,
                ih.c.asset_id)

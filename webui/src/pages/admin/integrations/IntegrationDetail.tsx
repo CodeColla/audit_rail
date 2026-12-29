@@ -264,7 +264,9 @@ function Hosts({ c }: { c: Connector }) {
       {rows.map((h) => (
         <tr key={h.id}>
           <Td className="font-medium">{h.hostname ?? h.external_id}</Td>
-          <Td className="text-txt2">{titleCase(h.host_kind.replace(/_/g, " "))}</Td>
+          <Td className="text-txt2">
+            <span title={h.host_kind_override ? `Set by hand in Servers (detected: ${titleCase(h.host_kind.replace(/_/g, " "))})` : undefined}>
+              {titleCase(h.effective_kind.replace(/_/g, " "))}{h.host_kind_override && <span className="text-txt3"> *</span>}</span></Td>
           <Td><span className="font-mono text-caption">{h.ip_addresses.join(", ") || "—"}</span></Td>
           <Td className="text-txt2">{[h.os_name, h.os_version].filter(Boolean).join(" ") || "—"}</Td>
           <Td className="text-txt2">{[h.agent_name, h.agent_version].filter(Boolean).join(" ") || "—"}</Td>
