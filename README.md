@@ -56,57 +56,83 @@ sends a different questionnaire asking the same things in different words.
 Multi-tenant throughout: every row is scoped to an organisation, and signing up creates one
 seeded with its own roles, vocabularies, domains, controls and frameworks.
 
-## Solution architecture (1.4.0)
+## Solution architecture (1.6.0)
 
-AuditRail 1.4.0 is one compliance workspace that also collects its own proof. Every screen,
-report and alert lives inside AuditRail: integrations are read-only collectors behind the API,
-the bundled scanners and Fleet run headless, and nothing ships a second UI. Outbound email
-stays off in production; alerts are the in-app bell and signed webhooks.
+AuditRail is one compliance workspace that also collects its own proof. Every screen, report and
+alert lives inside AuditRail: integrations are read-only collectors behind the API, the bundled
+scanner and Fleet run headless, and nothing ships a second UI. The only pages outside the login
+are token links: e-signatures, the Trust Center, a vendor's questionnaire and the agent installer.
+Outbound email stays off in production; alerts are the in-app bell and signed webhooks.
 
 ```mermaid
 flowchart LR
-    subgraph SRC["Your estate (read-only)"]
+    subgraph EXT["Outside the appliance"]
         GH["GitHub org<br/>2FA, branch protection"]
-        WZ["Wazuh<br/>agents, SCA, alerts"]
-        ZB["Zabbix<br/>hosts, problems"]
+        WZ["Wazuh / Zabbix<br/>agents, SCA, problems"]
         NS["Nessus / OpenVAS<br/>scan results"]
-        HOSTS["Servers and laptops"]
+        HOSTS["Servers and workstations<br/>auditrail-agent (orbit + osquery)"]
+        VEND["Vendors<br/>questionnaire by token link"]
+        USERS["Your team and auditors<br/>browser"]
     end
+
+    NX["Customer nginx :443<br/>(unchanged)"]
 
     subgraph APPLIANCE["AuditRail on-prem appliance (air-gapped capable) — AuditRail is the only UI"]
         direction LR
         subgraph BUNDLED["Bundled, headless, opt-in compose profiles"]
-            VAPT["vapt profile<br/>Nuclei · naabu · Trivy runner"]
-            FLEET["agent profile<br/>headless Fleet + osquery<br/>auditrail-agent gateway + TUF mirror"]
+            VAPT["vapt profile<br/>Nuclei · naabu · Trivy runner<br/>presets + custom template scope"]
+            FLEET["agent profile<br/>headless Fleet + osquery<br/>package builder + TUF mirror"]
+            GW["8443 agent gateway<br/>(optional, LAN-only installs)"]
         end
 
         subgraph API["AuditRail API (FastAPI)"]
-            CONN["Integrations engine<br/>BYO connectors<br/>encrypted creds, leases, syncs"]
+            RELAY["Agent relay<br/>osquery / orbit paths + HEAD device ping<br/>one allow-list with the gateway"]
+            PUB["Public token routes<br/>vendor portal · signing · Trust Center<br/>agent installer"]
+            CONN["Integrations engine<br/>BYO connectors · bundled Fleet sync every 15 min<br/>encrypted creds, leases, syncs"]
             VM["Vulnerability register<br/>dedupe, SLA, risk acceptance"]
-            CT["Control tests<br/>catalogue · scheduler (15 min)<br/>drift · exceptions"]
-            GRC["Core GRC<br/>controls · frameworks · evidence vault<br/>audits · findings / CAPA · risks · tasks"]
-            ALERT["Alerts<br/>in-app bell · webhooks<br/>(email outbox off in prod)"]
+            SRV["Servers<br/>Server / Workstation · posture<br/>create & link asset"]
+            CT["Control tests<br/>18 catalogue tests · scheduler · Run all<br/>drift · exceptions"]
+            GRC["Core GRC<br/>controls · frameworks · scope & SoA profile<br/>evidence vault · documents & network diagrams<br/>audits · findings / CAPA · risks · Cyber calendar"]
+            REG["Registers<br/>assets · vendors · access register<br/>privacy: RoPA · DPIA · rights requests"]
+            ALERT["Alerts<br/>in-app bell · signed webhooks<br/>(email outbox off in prod)"]
         end
 
-        UI["AuditRail web UI<br/>Control tests · Readiness · Dashboard<br/>native PDF / CSV reports"]
+        UI["AuditRail web UI<br/>dashboards · readiness · native PDF / CSV / DOCX reports"]
         DB[("PostgreSQL 16<br/>row-level security per tenant")]
     end
 
-    GH & WZ & ZB & NS -- "API pull (connect, collect)" --> CONN
-    HOSTS -- "osquery / offline agent bundles" --> FLEET
-    FLEET -- "hosts, policy checks, CVEs" --> CONN
-    VAPT -- "scan jobs" --> VM
-    CONN -- "scanner findings" --> VM
-    CONN -- "evidence snapshots, objects, hosts" --> GRC
-    CONN --> CT
-    VM --> CT
-    CT -- "test results, drift" --> GRC
+    USERS -- "HTTPS :443" --> NX
+    HOSTS -- "HTTPS :443 (default)" --> NX
+    VEND -- "token link" --> NX
+    NX -- "/" --> UI
+    NX -- "/api/*" --> API
+    HOSTS -.->|"HTTPS :8443 (optional)"| GW
+    RELAY -- "agent traffic" --> FLEET
+    GW -- "same allow-list" --> FLEET
+    GH & WZ & NS -- "API pull" --> CONN
+    FLEET -- "hosts, policy checks, reports, CVEs" --> CONN
+    CONN --> SRV
+    VAPT -- "scan jobs, findings" --> VM
+    CONN -- "scanner findings, host CVEs" --> VM
+    CONN -- "evidence snapshots, objects" --> GRC
+    SRV -- "linked assets" --> REG
+    CONN & VM --> CT
+    CT -- "results, drift, findings" --> GRC
     CT --> ALERT
-    GRC & VM & CT & ALERT --> DB
+    PUB --> REG
+    GRC & REG & VM & CT & SRV & ALERT --> DB
     UI <--> API
 ```
 
-**The 1.4.0 data flow** — one loop, every step auditable in the activity log:
+Agents report through the site's own 443 by default: the customer's nginx already sends `/api/*`
+to the API, whose agent relay passes Fleet's agent paths through and nothing else. The dedicated
+8443 gateway is optional and lets through exactly the same requests. The bundled Fleet syncs
+every 15 minutes, which refreshes online status and the latest results; Fleet itself evaluates
+policies about hourly and report queries daily. Two 1.6.0 items are still to come and are not
+drawn: context-aware VAPT severity rules (#95) and custom Fleet / osquery checks as control tests
+(#92).
+
+**The data flow (since 1.4.0)** — one loop, every step auditable in the activity log:
 
 | Step | Where | What happens |
 |---|---|---|
@@ -114,7 +140,7 @@ flowchart LR
 | 2. Collect | Integrations engine | Scheduled syncs pull settings, inventory, host posture and scan results; scanner findings land in the vulnerability register with SLA dates. |
 | 3. Store evidence | Evidence vault | Each sync freezes a hashed, read-only evidence snapshot with its source and validity window. |
 | 4. Map | Controls / Frameworks | Evidence and tests attach to controls; controls map to framework clauses (ISO 27001, SOC 2, RBI-ITO). |
-| 5. Test | Control tests | 18 catalogue tests run on their own interval against the collected data. No source → **Skipped**; failed or stale sync → **Error**, never a false Pass. |
+| 5. Test | Control tests | 18 catalogue tests run on their own interval against the collected data (or all at once with **Run all**). No source → **Skipped**; failed or stale sync → **Error**, never a false Pass. |
 | 6. Drift | Control tests | A Pass that becomes a Fail (or, opted in, an Error) is drift: a bell to the control owner, `control_test.failed` / `control_test.drifted` webhooks. An Admin exception (≤ 90 days) silences it, recorded on every run. |
 | 7. Finding | Findings | A failing test opens one finding (owner, due date, linked control); readiness marks the clause **No current proof — automated test failing**. |
 | 8. Corrective action | Findings → CAPA | Root cause and fix are recorded; when the test passes again the link resolves and the finding is closed after the effectiveness check. |

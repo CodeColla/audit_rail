@@ -2819,6 +2819,10 @@ CREATE TABLE integration_hosts (
     created_at    iso_ts NOT NULL DEFAULT now_iso(),
     updated_at    iso_ts NOT NULL DEFAULT now_iso(),
     -- [1.6.0 #97 columns]
+    -- [1.6.0 #97] a person's Server / Workstation tag; every sync rewrites host_kind, never this.
+    host_kind_override text
+                  CHECK (host_kind_override IS NULL OR host_kind_override IN
+                         ('SERVER', 'WORKSTATION', 'NETWORK_DEVICE', 'CONTAINER_HOST', 'OTHER')),
     UNIQUE (id, tenant_id),
     UNIQUE (connector_id, external_id),
     FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE,
@@ -4719,7 +4723,14 @@ END $$;
 -- tables keep the ENABLE + FORCE row-level security and tenant_isolation policy from #69.
 
 
--- ══ 1.6.0 #97 ══ (reserved)
+-- ══ 1.6.0 #97 ══ SERVERS & CONTROL TESTS POLISH — manual host kind, 15-minute bundled Fleet sync
+-- Mirrored in db/migrations/97-servers-polish.sql. If you change one, change the other.
+-- No new table: integration_hosts gains host_kind_override in place, on the line tagged
+-- `-- [1.6.0 #97]`, and keeps the ENABLE + FORCE row-level security and tenant_isolation policy
+-- from #36. The effective kind is coalesce(host_kind_override, host_kind).
+-- The migration's other half is data, not schema: an existing bundled Fleet connector still on
+-- the 1440-minute default moves to 15. A fresh install gets 15 from api/domain/servers.py, so
+-- the connectors.sync_interval_minutes DEFAULT (1440, for every other connector) is unchanged.
 
 
 -- ══ 1.6.0 #95 ══ (reserved)

@@ -14,6 +14,7 @@ from sqlalchemy import and_, select
 from api.control_tests.base import EvalContext
 from api.control_tests.sources import USABLE
 from api.core.database import t
+from api.domain import host_kinds
 
 
 def objects(ctx: EvalContext, object_type: str, external_id: str | None = None) -> list[dict]:
@@ -111,7 +112,8 @@ def _name_key(name: str | None) -> str | None:
 
 def server_inventory(conn, tenant_id: str) -> list[dict]:
     """Every SERVER any usable connection reports, merged across tools by short host name or a
-    shared IP address: the denominator for "is every server covered by tool X".
+    shared IP address: the denominator for "is every server covered by tool X". SERVER is the
+    effective kind (#97): a person's Server / Workstation tag wins over the connector's guess.
 
     Returns `[{key, label, host_ids, connector_types, ips, members: [host rows]}]`.
     """
@@ -120,7 +122,8 @@ def server_inventory(conn, tenant_id: str) -> list[dict]:
         select(ih.c.id, ih.c.hostname, ih.c.ip_addresses, ih.c.status, ih.c.connector_id,
                ih.c.source_type, ih.c.external_id)
         .select_from(ih.join(c, and_(c.c.id == ih.c.connector_id, c.c.tenant_id == ih.c.tenant_id)))
-        .where(ih.c.tenant_id == tenant_id, ih.c.host_kind == "SERVER", ih.c.status != "REMOVED",
+        .where(ih.c.tenant_id == tenant_id, host_kinds.effective_col(ih) == "SERVER",
+               ih.c.status != "REMOVED",
                c.c.status.in_(USABLE))
         .order_by(ih.c.hostname, ih.c.id)).mappings()]
     groups: list[dict] = []

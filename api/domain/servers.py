@@ -39,6 +39,7 @@ from api.core.config import settings
 from api.core.database import engine, t, tenant_scope
 from api.core.logging import logger
 from api.core.util import now_iso
+from api.domain import host_kinds
 from api.integrations import crypto
 from api.integrations import engine as sync_engine
 from api.integrations.base import ConnectorError
@@ -46,6 +47,9 @@ from api.integrations.http import IntegrationHttp
 
 FLEET_TYPE = "fleet"
 BUNDLED_NAME = "Bundled Fleet"
+#: The bundled Fleet's sync interval (#97). db/migrations/97-servers-polish.sql moves existing
+#: bundled connectors still on the old 1440 to this; an external Fleet keeps the type's default.
+BUNDLED_SYNC_MINUTES = 15
 OS_LABEL = {"DEB": "Ubuntu / Debian (.deb)", "RPM": "RHEL / Rocky / Alma (.rpm)",
             "MSI": "Windows (.msi)", "PKG": "macOS (.pkg)"}
 OS_EXT = {"DEB": "deb", "RPM": "rpm", "MSI": "msi", "PKG": "pkg"}
@@ -359,7 +363,7 @@ def enable_bundled(tenant_id: str, user_id: str | None, lan_host: str,
                 mode="BUNDLED", base_url=settings.fleet_internal_url.rstrip("/"),
                 config={"apply_packs": True, "server_url": server_url,
                         "lan_host": ", ".join(hosts)},
-                status="DRAFT", auto_sync=True, sync_interval_minutes=1440,
+                status="DRAFT", auto_sync=True, sync_interval_minutes=BUNDLED_SYNC_MINUTES,
                 created_by_user_id=user_id))
             row = dict(conn.execute(select(c).where(c.c.id == cid)).mappings().one())
     cid = row["id"]
@@ -781,3 +785,12 @@ def summary_counts(conn, tenant_id: str) -> dict:
         live, hc.c.result == "FAIL")).scalar()
     return {"enrolled": enrolled, "online_24h": online, "failing_checks": failing_checks,
             "failing_hosts": failing_hosts}
+
+
+def kind_counts(conn, tenant_id: str) -> dict:
+    """Live hosts per effective kind (#97): the Servers / Workstations chips."""
+    ih = t("integration_hosts")
+    kind = host_kinds.effective_col(ih)
+    counts = dict(conn.execute(select(kind, func.count()).where(
+        ih.c.tenant_id == tenant_id, ih.c.status != "REMOVED").group_by(kind)).all())
+    return {k: counts.get(k, 0) for k in host_kinds.KINDS}

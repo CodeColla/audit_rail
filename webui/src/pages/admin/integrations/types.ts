@@ -72,7 +72,9 @@ export type ConnObject = {
 
 export type Host = {
   id: string; external_id: string; hostname: string | null; ip_addresses: string[];
-  host_kind: string; os_name: string | null; os_version: string | null; platform: string | null;
+  /** `host_kind` is the connector's guess; `effective_kind` adds a person's tag from Servers (#97). */
+  host_kind: string; host_kind_override: string | null; effective_kind: string;
+  os_name: string | null; os_version: string | null; platform: string | null;
   agent_name: string | null; agent_version: string | null; status: string;
   first_seen_at: string | null; last_seen_at: string | null; asset_id: string | null;
   checks: Record<string, number>;

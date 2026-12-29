@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ChevronDown, Download, FlaskConical } from "lucide-react";
+import { ChevronDown, Download, FlaskConical, Play } from "lucide-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, blobErrText, downloadFile, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { DataTable, Column } from "../../components/DataTable";
-import { cn, inputCls, Loading, PageHead, Pill } from "../../lib/ui";
+import { cn, inputCls, Loading, Modal, PageHead, Pill } from "../../lib/ui";
 import {
   ControlTest, RESULT_LABEL, RESULT_TONE, SOURCES, TestResult, fmtWhen, intervalLabel, resultKey,
 } from "../../lib/controlTests";
@@ -69,6 +69,45 @@ function ReportMenu() {
     </div>);
 }
 
+/** After "Run all" the list refetches every POLL_MS for POLL_FOR_MS while the runs land. */
+const POLL_MS = 5_000;
+const POLL_FOR_MS = 120_000;
+
+function RunAllButton({ enabledCount, onQueued }: { enabledCount: number; onQueued: () => void }) {
+  const [confirm, setConfirm] = useState(false);
+  const [err, setErr] = useState("");
+  const [queued, setQueued] = useState<number | null>(null);
+  const run = useMutation({
+    mutationFn: () => api.post<{ queued: number }>("/control-tests/run-all").then((r) => r.data),
+    onSuccess: (d) => { setQueued(d.queued); setConfirm(false); setErr(""); onQueued(); },
+    onError: (e) => setErr(errText(e, "Could not start the tests.")),
+  });
+  return (
+    <>
+      <button className="btn" onClick={() => { setErr(""); setConfirm(true); }} disabled={!enabledCount || run.isPending}
+        title={enabledCount ? undefined : "No enabled test to run"} data-testid="run-all">
+        <Play size={15} strokeWidth={2} /> Run all
+      </button>
+      {queued !== null && !confirm && (
+        <span className="self-center text-caption text-txt3" role="status" data-testid="run-all-queued">
+          {queued} test{queued === 1 ? "" : "s"} queued</span>)}
+      <Modal open={confirm} onClose={() => setConfirm(false)} title="Run all enabled tests now?">
+        <div className="space-y-3 p-5 text-sm text-txt2">
+          <p>Runs {enabledCount} test{enabledCount === 1 ? "" : "s"} now, one after another; findings and alerts behave as
+            on schedule.</p>
+          <p className="text-label text-txt3">Each test uses the data its integration last synced; running it does not
+            make the tool collect anything new. Results appear in the list over the next minute or two.</p>
+          {err && <div className="rounded-md bg-bad-bg px-3 py-2 text-label text-bad">{err}</div>}
+          <div className="flex justify-end gap-2 pt-1">
+            <button className="btn" onClick={() => setConfirm(false)}>Cancel</button>
+            <button className="btn btn-primary" onClick={() => run.mutate()} disabled={run.isPending} data-testid="run-all-confirm">
+              {run.isPending ? "Starting…" : `Run ${enabledCount} test${enabledCount === 1 ? "" : "s"}`}</button>
+          </div>
+        </div>
+      </Modal>
+    </>);
+}
+
 export default function ControlTests() {
   const can = useCan();
   const qc = useQueryClient();
@@ -81,6 +120,13 @@ export default function ControlTests() {
   const excepted = params.get("excepted") ?? "";
   const [q, setQ] = useState("");
   const [err, setErr] = useState("");
+  const [pollUntil, setPollUntil] = useState(0);
+  useEffect(() => {
+    if (!pollUntil) return;
+    const t = window.setTimeout(() => setPollUntil(0), Math.max(0, pollUntil - Date.now()));
+    return () => window.clearTimeout(t);
+  }, [pollUntil]);
+  const refetchInterval = pollUntil ? POLL_MS : false;
 
   const setFilter = (next: Record<string, string>) => {
     const p = new URLSearchParams(params);
@@ -98,10 +144,11 @@ export default function ControlTests() {
   }, [result, source, enabled, drifted]);
 
   // The unfiltered list feeds the summary strip; a filtered one feeds the table.
-  const all = useQuery({ queryKey: ["control-tests", "list", ""], queryFn: () => get<ControlTest[]>("/control-tests") });
+  const all = useQuery({ queryKey: ["control-tests", "list", ""], queryFn: () => get<ControlTest[]>("/control-tests"),
+    refetchInterval });
   const list = useQuery({ queryKey: ["control-tests", "list", qs],
     queryFn: () => get<ControlTest[]>(`/control-tests${qs ? `?${qs}` : ""}`), placeholderData: keepPreviousData,
-    enabled: !!qs });
+    enabled: !!qs, refetchInterval });
   const base = (qs ? list.data : all.data) ?? [];
   const rows = base.filter((t) => (!excepted || t.exception) &&
     (!q || `${t.name} ${t.test_key} ${t.source_label} ${t.controls.map((c) => c.code).join(" ")}`.toLowerCase().includes(q.toLowerCase())));
@@ -176,7 +223,13 @@ export default function ControlTests() {
         lead="Automated checks that prove your controls still work, run against the data your integrations collect. When a passing test starts failing, that is drift: the owner is alerted in AuditRail and a finding is opened."
         /* [1.6.0 #97 run all] */
         /* [1.6.0 #92 new custom check] */
-        action={<ReportMenu />} />
+        action={
+          <div className="flex gap-2">
+            {can("control_tests", "edit") && (
+              <RunAllButton enabledCount={(all.data ?? []).filter((t) => t.enabled).length}
+                onQueued={() => { setPollUntil(Date.now() + POLL_FOR_MS); qc.invalidateQueries({ queryKey: ["control-tests"] }); }} />)}
+            <ReportMenu />
+          </div>} />
 
       <div className="mb-5 grid grid-cols-3 gap-3 md:grid-cols-6" data-testid="control-test-summary">
         {STRIP.map((s) => {
