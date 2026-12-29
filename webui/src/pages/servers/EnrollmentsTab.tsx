@@ -80,7 +80,7 @@ export function EnrollmentsTab({ bundledReady, onAdd }: { bundledReady: boolean;
             <tr key={e.id}>
               <Td>
                 <div className="font-medium">{e.label}</div>
-                <div className="text-caption text-txt3">{e.os_label}{e.lan_host ? ` · ${e.lan_host}` : ""}</div>
+                <div className="text-caption text-txt3">{e.os_label} · {e.transport === "MAIN_SITE" ? "main site (443)" : `agent port${e.lan_host ? ` · ${e.lan_host}` : ""}`}</div>
               </Td>
               <Td>
                 <Pill tone={STATUS_TONE[e.status]}>{e.status.toLowerCase()}</Pill>

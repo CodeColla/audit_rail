@@ -5,7 +5,8 @@
     POST /v1/pair                 accepted ONCE: returns the token every other call needs
     GET  /v1/ca.pem               the internal CA agents trust
     POST /v1/server-cert          {hostnames, ips} → a new gateway certificate from that CA
-    POST /v1/packages             {type, fleet_url, enroll_secret, label} → build, return meta
+    POST /v1/packages             {type, fleet_url, enroll_secret, label, ca_mode, ca_pem}
+                                  → build, return meta
     GET  /v1/packages/{id}        the built package
 
 State lives in volumes: /pki (the CA, its key and the pairing token's hash — back it up; losing
@@ -15,6 +16,12 @@ kept a day) and /tuf (the local update repository tuf_mirror.py signs).
 
 Every package is built with `--disable-updates` against the local repository on 127.0.0.1, so
 neither the build nor an installed agent ever calls a public server.
+
+What a package trusts (`ca_mode`, #96):
+    INTERNAL  this builder's CA (--fleet-certificate /pki/ca.pem): the 8443 gateway's certificate.
+    SYSTEM    no --fleet-certificate: the agent uses the CA bundle shipped inside the package (not
+              the operating system's store), which trusts the site's public certificate on 443.
+    CUSTOM    `ca_pem`, a company CA the site's certificate comes from, baked in instead.
 """
 
 from __future__ import annotations
@@ -60,6 +67,9 @@ _URL_RE = re.compile(r"^https://[A-Za-z0-9.\-]+(?::\d{1,5})?$|^https://\[[0-9A-F
 _SECRET_RE = re.compile(r"^[A-Za-z0-9_\-]{16,128}$")
 _ID_RE = re.compile(r"^[0-9a-f]{32}$")
 MAX_BODY = 64 * 1024
+CA_MODES = ("INTERNAL", "SYSTEM", "CUSTOM")
+MAX_CA_PEM = 32 * 1024
+_PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END CERTIFICATE-----")
 
 BUILD_LOCK = threading.Lock()   # one build at a time: an MSI build alone takes ~1 GB
 PKI_LOCK = threading.Lock()
@@ -192,30 +202,70 @@ def _prune() -> None:
             pass
 
 
+def ca_bundle(pem: str) -> bytes:
+    """A posted CUSTOM CA: one or more PEM certificates and nothing else, each a CA
+    (basicConstraints CA:TRUE). Returned re-encoded, so only what was parsed gets baked in."""
+    if not isinstance(pem, str) or not pem.strip():
+        raise Fail(400, "ca_pem is required for ca_mode CUSTOM")
+    if len(pem.encode("utf-8")) > MAX_CA_PEM:
+        raise Fail(400, "ca_pem is larger than 32 KB")
+    blocks = _PEM_CERT_RE.findall(pem)
+    if not blocks or _PEM_CERT_RE.sub("", pem).strip():
+        # Anything besides certificates (a private key above all) must never reach a package.
+        raise Fail(400, "ca_pem must contain only PEM certificates")
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    out = b""
+    for block in blocks:
+        try:
+            cert = x509.load_pem_x509_certificate(block.encode("ascii"))
+            ca = cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+        except (ValueError, x509.ExtensionNotFound):
+            raise Fail(400, "ca_pem holds a certificate that is not a CA (needs CA:TRUE)") from None
+        if not ca:
+            raise Fail(400, "ca_pem holds a certificate that is not a CA (needs CA:TRUE)")
+        out += cert.public_bytes(serialization.Encoding.PEM)
+    return out
+
+
+def package_cmd(ptype: str, fleet_url: str, secret: str, certificate: Path | None,
+                out_name: str) -> list[str]:
+    cmd = [FLEETCTL, "package", "--type", ptype, "--fleet-url", fleet_url,
+           "--enroll-secret", secret]
+    if certificate is not None:
+        cmd += ["--fleet-certificate", str(certificate)]
+    return cmd + ["--disable-updates", "--update-url", f"http://127.0.0.1:{TUF_PORT}",
+                  "--update-roots", REPO.roots(), "--native-tooling", "--disable-open-folder",
+                  "--outfile", out_name]
+
+
 def build(body: dict) -> dict:
     ptype = str(body.get("type") or "").lower()
     fleet_url = str(body.get("fleet_url") or "")
     secret = str(body.get("enroll_secret") or "")
+    ca_mode = str(body.get("ca_mode") or "INTERNAL").upper()
     if ptype not in TYPES:
         raise Fail(400, "type must be one of deb, rpm, msi, pkg")
     if not _URL_RE.match(fleet_url):
-        raise Fail(400, "fleet_url must be https://<lan-host>[:port]")
+        raise Fail(400, "fleet_url must be https://<host>[:port], with no path")
     if not _SECRET_RE.match(secret):
         raise Fail(400, "enroll_secret is malformed")
+    if ca_mode not in CA_MODES:
+        raise Fail(400, "ca_mode must be one of INTERNAL, SYSTEM, CUSTOM")
+    custom = ca_bundle(body.get("ca_pem")) if ca_mode == "CUSTOM" else None
     orbit_platform, osq_platform = TYPES[ptype]
     BUILDS.mkdir(parents=True, exist_ok=True)
     pid = secrets.token_hex(16)
     work = BUILDS / f"work-{pid}"
     work.mkdir()
     out_name = f"auditrail-agent.{ptype}"
+    certificate = {"INTERNAL": PKI / "ca.pem", "SYSTEM": None}.get(ca_mode, work / "custom-ca.pem")
+    if custom is not None:
+        certificate.write_bytes(custom)
     with BUILD_LOCK:
         _prune()
         REPO.ensure()
-        cmd = [FLEETCTL, "package", "--type", ptype, "--fleet-url", fleet_url,
-               "--enroll-secret", secret, "--fleet-certificate", str(PKI / "ca.pem"),
-               "--disable-updates", "--update-url", f"http://127.0.0.1:{TUF_PORT}",
-               "--update-roots", REPO.roots(), "--native-tooling", "--disable-open-folder",
-               "--outfile", out_name]
+        cmd = package_cmd(ptype, fleet_url, secret, certificate, out_name)
         env = {**os.environ, "HOME": str(work), "USER": os.environ.get("USER", "builder"),
                "FLEETCTL_NATIVE_TOOLING": "1"}
         started = time.monotonic()
@@ -243,7 +293,7 @@ def build(body: dict) -> dict:
     meta = {"id": pid, "type": ptype, "sha256": data_sha, "size": dest.stat().st_size,
             "orbit_version": versions.get("orbit", {}).get(orbit_platform),
             "osquery_version": versions.get("osqueryd", {}).get(osq_platform),
-            "label": str(body.get("label") or "")[:120],
+            "label": str(body.get("label") or "")[:120], "ca_mode": ca_mode,
             "seconds": round(time.monotonic() - started, 1)}
     (BUILDS / f"{pid}.json").write_text(json.dumps(meta))
     log(f"built {dest.name} ({meta['size'] // 1024} KiB in {meta['seconds']}s)")

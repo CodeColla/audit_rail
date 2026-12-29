@@ -550,10 +550,11 @@ def test_enrollment_goes_building_to_ready(bundled, app_client):
     assert row["download_token_hash"] == hashlib.sha256(link["token"].encode()).hexdigest()
     assert link["token"] not in json.dumps(dict(row), default=str)
     assert _q("SELECT purpose FROM files WHERE id=:i", i=row["package_file_id"])[0]["purpose"] == "AGENT_PACKAGE"
-    # the build call baked in the bundled Fleet's server URL and enrol secret
+    # the build call baked in the site's own URL (1.6.0 #96: through the main site by default,
+    # trusting the agent's bundled CA store) and the enrol secret
     build = next(r for r in bundled["stack"].requests if r.url.path == "/v1/packages")
     body = json.loads(build.content)
-    assert body["fleet_url"] == "https://auditrail.corp.lan:8443"
+    assert (body["fleet_url"], body["ca_mode"]) == (PUBLIC, "SYSTEM")
     assert body["enroll_secret"] == bundled["stack"].enroll_secrets[-1] and body["type"] == "deb"
     # the authenticated download, for SCP / USB
     d = app_client.get(f"/api/servers/enrollments/{created['id']}/package", headers=bundled["h"])
@@ -741,32 +742,66 @@ AGENT_COMPOSE = REPO / "_docker" / "compose" / "audit-rail-agent.compose.yml"
 
 
 def _gateway_locations():
+    """[(modifier, path or regex, body)] for every location. A body may hold one nested
+    `if (...) { ... }`, so braces are matched by depth rather than by `[^}]*`."""
     text = re.sub(r"#[^\n]*", "", GATEWAY.read_text())
-    blocks = re.findall(r"location\s+(\^~\s+)?(\S+)\s*\{([^}]*)\}", text)
-    return text, [(bool(mod), path, body) for mod, path, body in blocks]
+    locs = []
+    for m in re.finditer(r'location\s+(\^~|~\*?|=)?\s*("[^"]+"|\S+)\s*\{', text):
+        depth, i = 1, m.end()
+        while depth:
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+        locs.append((m[1] or "", m[2].strip('"'), text[m.end():i - 1]))
+    return text, locs
 
 
-def _gateway_decision(path: str) -> str:
-    """nginx's rules as this config uses them: the traversal guard first, then the longest
-    `^~` prefix, else `location /`."""
+def _gateway_body_decision(body: str, method: str) -> str:
+    gate = re.search(r"if\s*\(\$request_method\s*!=\s*(\w+)\)\s*\{\s*return 403;\s*\}", body)
+    if gate and method.upper() != gate[1]:
+        return "403"
+    return "proxy" if "proxy_pass" in body else ("403" if "return 403" in body else "?")
+
+
+def _gateway_decision(path: str, method: str = "GET") -> str:
+    """nginx's rules as this config uses them: the traversal guard on the raw request URI
+    first; then the longest `^~` prefix; else the regex locations in order (on the decoded
+    path, as nginx matches them); else `location /`."""
+    from urllib.parse import unquote
     text, locs = _gateway_locations()
     guard = re.search(r'if \(\$request_uri ~\* "([^"]+)"\)\s*\{\s*return 403;', text)
     if re.search(guard[1].replace("\\\\", "\\"), path, re.I):
         return "403"
-    prefixes = sorted((p for m, p, _ in locs if m and path.startswith(p)), key=len, reverse=True)
-    body = next(b for m, p, b in locs if p == (prefixes[0] if prefixes else "/"))
-    return "proxy" if "proxy_pass" in body else ("403" if "return 403" in body else "?")
+    uri = unquote(path.split("?", 1)[0])
+    prefixes = sorted((p for m, p, _ in locs if m == "^~" and uri.startswith(p)), key=len, reverse=True)
+    if prefixes:
+        return _gateway_body_decision(next(b for m, p, b in locs if p == prefixes[0]), method)
+    for m, p, b in locs:
+        if m.startswith("~") and re.search(p, uri, re.I if m == "~*" else 0):
+            return _gateway_body_decision(b, method)
+    return _gateway_body_decision(next(b for m, p, b in locs if p == "/" and not m), method)
 
 
 def test_gateway_allow_lists_only_the_agent_paths():
     text, locs = _gateway_locations()
-    assert {p for m, p, _ in locs if m} == {"/api/osquery/", "/api/v1/osquery/", "/api/fleet/orbit/"}
+    assert {p for m, p, _ in locs if m == "^~"} == {"/api/osquery/", "/api/v1/osquery/", "/api/fleet/orbit/"}
+    # [1.6.0 #97 device ping] the one regex location, HEAD only (#96 Decision 2: both transports)
+    assert [p for m, p, _ in locs if m.startswith("~")] == [
+        r"^/api/latest/fleet/device/[A-Za-z0-9-]{1,64}/ping$"]
     assert [b.strip() for m, p, b in locs if p == "/"] == ["return 403;"]
     assert all("proxy_pass" in b for m, p, b in locs if m)
     assert "listen 8443 ssl" in text and "/pki/gateway.crt" in text
     for path in ("/api/osquery/distributed/read", "/api/v1/osquery/enroll", "/api/v1/osquery/log",
                  "/api/fleet/orbit/enroll", "/api/fleet/orbit/config", "/api/fleet/orbit/ping"):
         assert _gateway_decision(path) == "proxy", path
+    assert _gateway_decision("/api/latest/fleet/device/abc-123/ping", "HEAD") == "proxy"
+    for method in ("GET", "POST", "PUT", "DELETE"):
+        assert _gateway_decision("/api/latest/fleet/device/abc-123/ping", method) == "403", method
+    for path in ("/api/latest/fleet/device/abc/desktop", "/api/latest/fleet/device/abc",
+                 "/api/latest/fleet/device/a_b/ping", "/api/latest/fleet/device/abc/ping/x",
+                 "/api/latest/fleet/device/" + "a" * 65 + "/ping", "/api/v1/fleet/device/abc/ping",
+                 "/api/latest/fleet/config", "/api/latest/fleet/hosts"):
+        for method in ("HEAD", "GET"):
+            assert _gateway_decision(path, method) == "403", (method, path)
     for path in ("/", "/login", "/api/v1/fleet/me", "/api/v1/fleet/hosts", "/api/latest/fleet/config",
                  "/api/v1/setup", "/assets/app.js", "/device/abc", "/desktop",
                  "/api/latest/fleet/device/abc/ping", "/api/fleet/device/abc/desktop",
@@ -1023,6 +1058,8 @@ def test_reports(bundled, app_client):
 
 MIG = REPO / "db" / "migrations" / "56-fleet-agent.sql"
 MIG_35 = REPO / "db" / "migrations" / "35-vendor-assessments.sql"
+# [1.6.0 #96] adds agent_enrollments columns, so db/schema.sql has them too.
+MIG_96 = REPO / "db" / "migrations" / "96-agent-relay-transport.sql"
 
 
 def _apply(conn):
@@ -1086,6 +1123,9 @@ def test_migration_runs_twice_and_matches_schema_sql(app_client):
             # #35 widens files.purpose again; replay it so the end state is the 1.5.0 upgrade path.
             from _db import split_sql
             for stmt in split_sql(MIG_35.read_text()):
+                c.execute(sqltext(stmt))
+            # 1.6.0 alters agent_enrollments again (#96), in the 1.6.0 order.
+            for stmt in split_sql(MIG_96.read_text()):
                 c.execute(sqltext(stmt))
             assert _shape(c) == expected, "the migrations and db/schema.sql disagree"
             for priv in ("SELECT", "INSERT", "UPDATE", "DELETE"):
