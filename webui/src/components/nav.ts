@@ -3,6 +3,7 @@ import {
   Boxes, Flame, Database, Truck, Siren, GraduationCap, UserCheck, BadgeCheck, Server, ShieldAlert,
   ListChecks, FlaskConical, type LucideIcon,
 } from "lucide-react";
+import { Crosshair } from "lucide-react"; // 1.6.0 #86: own line, so the shared import above stays untouched
 
 /**
  * The sidebar (#80), as data, so the Shell, the section tab bars and the specs share one definition.
@@ -75,6 +76,7 @@ export const NAV: NavGroup[] = [
     { to: "/incidents", label: "Incidents", icon: Siren, modules: ["incidents"] },
     { to: "/tasks", label: "Tasks & Calendar", icon: CalendarClock, modules: ["tasks"] }, // [1.6.0 #91 label]
     // [1.6.0 #86 item]
+    { to: "/scope", label: "Scope & SoA profile", icon: Crosshair, modules: ["soa"] },
   ]},
   { id: "security", section: "Security & Infrastructure", collapsible: true, items: [
     { to: "/assets", label: "Assets", icon: Boxes, modules: ["assets"] },

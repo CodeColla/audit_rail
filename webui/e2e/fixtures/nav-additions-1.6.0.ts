@@ -6,4 +6,6 @@
 export const ADDITIONS: Record<string, string[]> = {
   /* [1.6.0 #85] */
   /* [1.6.0 #86] */
+  "Super Admin": ["/scope"], "Admin": ["/scope"], "Editor": ["/scope"], "Viewer": ["/scope"],
+  "only: soa.view": ["/scope"],
 };

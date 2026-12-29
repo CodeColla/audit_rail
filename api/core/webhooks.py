@@ -64,6 +64,8 @@ EVENT_TYPES: tuple[str, ...] = (
     "vendor_assessment.reviewed",
     # [1.6.0 #85]
     # [1.6.0 #86]
+    "scope_profile.updated",
+    "soa_proposal.applied",
 )
 
 #: Sent by the "test ping" action only. Not subscribable, and it never counts toward auto-disable.

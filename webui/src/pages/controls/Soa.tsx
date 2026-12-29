@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, Download } from "lucide-react";
 import { api, blobErrText, downloadFile, downloadPost, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { Card, cn, inputCls, Loading, PageHead, Pill, TH } from "../../lib/ui";
+import type { SoaScope } from "../../lib/scope";
 
 /**
  * Statement of Applicability for one framework (#29, mockup 04). Every framework has its own —
@@ -33,6 +34,7 @@ type SoaData = {
   };
   summary: { total: number; applicable: number; not_applicable: number; implementation: Record<Impl, number> };
   clauses: Row[];
+  scope_profile: SoaScope | null;   // #86
 };
 
 const IMPL: { v: Impl; label: string }[] = [
@@ -188,6 +190,43 @@ function ExportButton({ fid, store }: { fid: string; store: boolean }) {
   );
 }
 
+/** #86: what the scope profile says, and the way to turn it into a proposal for this SoA. */
+function ScopeBanner({ fid, scope, editable }: { fid: string; scope: SoaScope | null; editable: boolean }) {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const [err, setErr] = useState("");
+  const propose = useMutation({
+    mutationFn: () => api.post(`/scope/proposals?framework_id=${fid}`).then((r) => r.data as { id: string }),
+    onSuccess: (p) => { qc.invalidateQueries({ queryKey: ["scope"] }); nav(`/scope/proposals/${p.id}`); },
+    onError: (e: any) => setErr(errText(e, "Could not create the proposal.")),
+  });
+  const when = scope?.status === "CONFIRMED" && scope.confirmed_at
+    ? `confirmed on ${scope.confirmed_at.slice(0, 10)}` : "draft, not yet confirmed";
+  return (
+    <div data-testid="soa-scope-banner" className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-bd bg-paper px-3 py-2 text-label">
+      {scope ? (
+        <span className="text-txt2">
+          <span className="font-medium text-ink">Scope profile</span> (revision {scope.revision_no}): {when} ·{" "}
+          {scope.premises_in_scope.length} premise{scope.premises_in_scope.length === 1 ? "" : "s"} in scope
+          {scope.premises_excluded.length > 0 && `, ${scope.premises_excluded.length} excluded`}
+        </span>
+      ) : (
+        <span className="text-txt2">No ISMS scope profile yet: answer a few questions and AuditRail proposes applicability for every clause.</span>
+      )}
+      <span className="ml-auto flex items-center gap-2">
+        {scope?.open_proposal_id ? (
+          <Link to={`/scope/proposals/${scope.open_proposal_id}`} className="btn">Review open proposal</Link>
+        ) : scope && editable ? (
+          <button className="btn" disabled={propose.isPending} onClick={() => propose.mutate()}>
+            {propose.isPending ? "Proposing…" : "Propose from scope"}</button>
+        ) : null}
+        <Link to="/scope" className="text-accent hover:underline">{scope ? "Open scope profile" : "Set up scope"}</Link>
+      </span>
+      {err && <div role="alert" className="w-full text-caption text-bad">{err}</div>}
+    </div>
+  );
+}
+
 export default function Soa() {
   const { id = "" } = useParams();
   const can = useCan();
@@ -221,6 +260,8 @@ export default function Soa() {
           View only. Changing the SoA needs the Statement of Applicability edit permission.
         </p>
       )}
+
+      <ScopeBanner fid={id} scope={data.scope_profile ?? null} editable={editable} />
 
       <div className="mb-4 grid grid-cols-1 gap-3 lg:grid-cols-[1fr_20rem]">
         <Card className="flex flex-wrap items-center gap-6">

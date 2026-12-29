@@ -38,6 +38,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #91]
     "91-cyber-calendar-events.sql",
     # [1.6.0 #86]
+    "86-isms-scope-profile.sql",
     # [1.6.0 #85]
     # [1.6.0 #87]
     # [1.6.0 #93]
