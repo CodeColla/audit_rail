@@ -25,7 +25,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from sqlalchemy import insert, select, text, update
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from api.core import activity, webhooks
@@ -104,6 +104,20 @@ def _document_state(conn, tenant_id: str, document_id: str | None) -> dict | Non
             "published_version": published}
 
 
+def _clause_documents(conn, tenant_id: str, soa_id: str) -> dict[str, list[dict]]:
+    """#87: `clause id -> [{id, title, document_type}]`, the documents supporting each clause."""
+    scd, d = t("soa_clause_documents"), t("documents")
+    out: dict[str, list[dict]] = {}
+    for r in conn.execute(
+            select(scd.c.clause_id, d.c.id, d.c.title, d.c.document_type)
+            .join(d, d.c.id == scd.c.document_id)
+            .where(scd.c.soa_id == soa_id, scd.c.tenant_id == tenant_id)
+            .order_by(d.c.title)).mappings():
+        out.setdefault(r["clause_id"], []).append(
+            {"id": r["id"], "title": r["title"], "document_type": r["document_type"]})
+    return out
+
+
 def _build(conn, tenant_id: str, framework: dict, soa: dict) -> dict:
     ready = readiness_domain.compute(conn, tenant_id, framework["id"])
     aps = t("applicability_statements")
@@ -111,6 +125,7 @@ def _build(conn, tenant_id: str, framework: dict, soa: dict) -> dict:
         select(aps).where(aps.c.soa_id == soa["id"], aps.c.tenant_id == tenant_id)).mappings()}
     reasons = {r["clause_id"]: dict(r) for r in conn.execute(
         _REASONS_SQL, {"soa": soa["id"], "tenant": tenant_id}).mappings()}
+    supporting = _clause_documents(conn, tenant_id, soa["id"])   # [1.6.0 #87]
 
     clauses, impl_count = [], {k: 0 for k in IMPLEMENTATION}
     applicable = 0
@@ -133,6 +148,7 @@ def _build(conn, tenant_id: str, framework: dict, soa: dict) -> dict:
             "controls": [x["code"] for x in c["controls"]],
             "reasons": {k: bool(r.get(k)) for k in reports.REASON_LABEL},
             "updated_at": st.get("updated_at"),
+            "documents": supporting.get(c["id"], []),
         })
     doc = _document_state(conn, tenant_id, soa["document_id"])
     if doc is None:
@@ -245,6 +261,59 @@ def update_clause(framework_id: str, clause_id: str, body: ClauseIn,
                  entity_id=clause_id,
                  detail={"framework_id": framework_id, **{k: row[k] for k in row if k in sent}})
     return {"ok": True, **row}
+
+
+# ─────────────────────────────────────────────────────────────── supporting documents (#87)
+
+def _soa_clause(conn, user: Principal, framework_id: str, clause_id: str, document_id: str) -> dict:
+    """The framework's SoA, after checking the clause belongs to the framework and the
+    document to the organisation."""
+    fc, d = t("framework_clauses"), t("documents")
+    f = _framework(conn, user.tenant_id, framework_id)
+    if conn.execute(select(fc.c.id).where(
+            fc.c.id == clause_id, fc.c.framework_id == framework_id,
+            fc.c.tenant_id == user.tenant_id)).first() is None:
+        raise HTTPException(404, "clause not found in this framework")
+    if conn.execute(select(d.c.id).where(
+            d.c.id == document_id, d.c.tenant_id == user.tenant_id)).first() is None:
+        raise HTTPException(404, "document not found")
+    return _soa(conn, user.tenant_id, f)
+
+
+class ClauseDocumentIn(StrictModel):
+    document_id: str
+
+
+@router.post("/{framework_id}/soa/clauses/{clause_id}/documents", status_code=201)
+def link_clause_document(framework_id: str, clause_id: str, body: ClauseDocumentIn,
+                         user: Principal = Depends(require("soa", "edit"))):
+    scd = t("soa_clause_documents")
+    with engine.begin() as conn:
+        soa = _soa_clause(conn, user, framework_id, clause_id, body.document_id)
+        conn.execute(pg_insert(scd).values(
+            tenant_id=user.tenant_id, soa_id=soa["id"], clause_id=clause_id,
+            document_id=body.document_id, created_by_user_id=user.user_id,
+            created_at=now_iso()).on_conflict_do_nothing())
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="soa.clause_document_linked", entity_type="framework_clause",
+                 entity_id=clause_id,
+                 detail={"framework_id": framework_id, "document_id": body.document_id})
+    return {"ok": True}
+
+
+@router.delete("/{framework_id}/soa/clauses/{clause_id}/documents/{document_id}")
+def unlink_clause_document(framework_id: str, clause_id: str, document_id: str,
+                           user: Principal = Depends(require("soa", "edit"))):
+    scd = t("soa_clause_documents")
+    with engine.begin() as conn:
+        soa = _soa_clause(conn, user, framework_id, clause_id, document_id)
+        conn.execute(delete(scd).where(
+            scd.c.soa_id == soa["id"], scd.c.clause_id == clause_id,
+            scd.c.document_id == document_id, scd.c.tenant_id == user.tenant_id))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="soa.clause_document_unlinked", entity_type="framework_clause",
+                 entity_id=clause_id, detail={"framework_id": framework_id, "document_id": document_id})
+    return {"ok": True}
 
 
 # ─────────────────────────────────────────────────────────────── download and export

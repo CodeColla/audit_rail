@@ -109,6 +109,12 @@ def soa_html(framework: dict, soa: dict, generated_on: str) -> str:
                      reasons if c["applicable"] else "—"])
     parts.append(_table(["Ref", "Clause", "Applicable", "Justification", "Implementation",
                          "Reason for inclusion"], rows))
+    supported = [c for c in soa["clauses"] if c.get("documents")]   # [1.6.0 #87]
+    if supported:
+        parts.append("<h2>Supporting documents</h2>")
+        parts.append(_table(["Ref", "Documents"], [
+            [escape(c["ref"]), escape("; ".join(d["title"] for d in c["documents"]))]
+            for c in supported]))
     return "".join(parts)
 
 

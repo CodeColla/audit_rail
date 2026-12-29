@@ -296,6 +296,11 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("application_access_events", "access_review_entry_id"),
                        ("application_access_review_links", "grant_id"))],
     # [1.6.0 #87 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/87-network-diagrams.sql")
+      for tbl, col in (("document_version_snapshots", "content_sha256"),
+                       ("document_version_labels", "label"),
+                       ("asset_documents", "asset_id"),
+                       ("soa_clause_documents", "clause_id"))],
     # [1.6.0 #93 columns]
     # [1.6.0 #97 columns]
     # [1.6.0 #95 columns]

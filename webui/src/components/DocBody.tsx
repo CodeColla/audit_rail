@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { cn } from "../lib/ui";
 import { formatCell } from "../lib/sheetFormat";
 import { fetchBlob } from "../lib/api";
+import { DiagramSnapshot } from "./Diagram";
 
 /** 0 -> A, 25 -> Z, 26 -> AA — mirrors `api/render.py`'s `_col_letter`. */
 function colLetter(index: number): string {
@@ -209,13 +210,21 @@ function useDeferredImages(ref: React.RefObject<HTMLDivElement | null>, content:
   }, [ref, content]);
 }
 
-export function DocBody({ content, format, className }: {
+export function DocBody({ content, format, className, diagram }: {
   content: string;
-  format?: "MARKDOWN" | "HTML" | "SHEET" | null;
+  format?: "MARKDOWN" | "HTML" | "SHEET" | "DIAGRAM" | null;
   className?: string;
+  /** #87: a DIAGRAM version shows its exported PNG — the scene JSON is not for reading. */
+  diagram?: { fetchPath?: string | null; src?: string | null; label?: string | null };
 }) {
   const htmlRef = useRef<HTMLDivElement>(null);
   useDeferredImages(htmlRef, format === "HTML" ? content : "");
+
+  if (format === "DIAGRAM") {
+    return <div className={cn("doc-md", className)}>
+      <DiagramSnapshot fetchPath={diagram?.fetchPath} src={diagram?.src} label={diagram?.label} />
+    </div>;
+  }
 
   // `doc-md` on ALL branches — it is the stylesheet hook and the e2e selector
   if (format === "HTML") {

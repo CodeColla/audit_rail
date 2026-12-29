@@ -539,6 +539,37 @@ th, td { border: 1px solid #D5D9DE; padding: 4pt 6pt; text-align: left; font-siz
 DEFAULT_ORG = "KIAM INTL PVT LTD"
 
 
+#: The box a diagram snapshot is scaled into on an A4 page, in xhtml2pdf image units. An
+#: unsized image is laid out at its pixel size and a wide diagram would run off the page.
+DIAGRAM_BOX_W, DIAGRAM_BOX_H = 640, 860
+
+
+def diagram_body_html(diagram: dict | None) -> str:
+    """#87. The body of a DIAGRAM version: its label, the exported PNG and the changelog.
+
+    The scene JSON itself is never rendered here: the server has no way to draw it. `diagram`
+    carries `png_file_id`, `width`, `height`, `label` and `changelog`; the image goes in as the
+    same `/api/documents/images/<id>` src the editor uses, so `_embed_images` (PDF) and the DOCX
+    walker resolve it through the tenant-scoped resolver like any other document image."""
+    d = diagram or {}
+    parts = []
+    if d.get("label"):
+        parts.append(f"<p><strong>{_html.escape(d['label'])}</strong></p>")
+    if d.get("png_file_id"):
+        w, h = d.get("width"), d.get("height")
+        size = ""
+        if w and h:
+            scale = min(DIAGRAM_BOX_W / w, DIAGRAM_BOX_H / h, 1.0)
+            size = f' width="{max(1, round(w * scale))}" height="{max(1, round(h * scale))}"'
+        parts.append(f'<p><img src="/api/documents/images/{d["png_file_id"]}"{size} '
+                     f'alt="Diagram" /></p>')
+    else:
+        parts.append("<p><em>No snapshot of this diagram has been exported yet.</em></p>")
+    if d.get("changelog"):
+        parts.append(f"<h2>Changes in this version</h2><p>{_html.escape(d['changelog'])}</p>")
+    return "".join(parts)
+
+
 def doc_meta(*, title: str, classification: str, version_label: str,
              org: str = DEFAULT_ORG, status: str = "DRAFT") -> dict:
     """The letterhead facts, shared by the PDF and the DOCX so the two agree."""
@@ -683,11 +714,14 @@ def build_html(*, title: str, body_md: str, classification: str, version_label: 
                org: str = DEFAULT_ORG, status: str = "DRAFT",
                content_format: str = "MARKDOWN",
                logo_data_uri: str | None = None, image_resolver=None,
-               logo_w: int | None = None, logo_h: int | None = None) -> str:
+               logo_w: int | None = None, logo_h: int | None = None,
+               diagram: dict | None = None) -> str:
     # P4-S4: authored content is HTML now, but everything written earlier is markdown and
     # stays that way. Feeding HTML through md_to_html is NOT identity — python-markdown
     # reflows it — so the branch is required, not merely an optimisation.
-    if content_format == "SHEET":
+    if content_format == "DIAGRAM":
+        body = diagram_body_html(diagram)
+    elif content_format == "SHEET":
         body = sheet_json_to_html(body_md)
     elif content_format == "HTML":
         body = body_md or ""
@@ -764,7 +798,7 @@ def render_pdf(*, title: str, body_md: str, classification: str, version_label: 
                status: str = "DRAFT", content_format: str = "MARKDOWN",
                org: str = DEFAULT_ORG, logo_data_uri: str | None = None,
                image_resolver=None, logo_w: int | None = None,
-               logo_h: int | None = None) -> tuple[bytes, str]:
+               logo_h: int | None = None, diagram: dict | None = None) -> tuple[bytes, str]:
     """Return (pdf_bytes, engine_name).
 
     `org`/`logo_data_uri` come from `api.branding.letterhead()`. Until P6-S5 this function had
@@ -774,7 +808,8 @@ def render_pdf(*, title: str, body_md: str, classification: str, version_label: 
     html = build_html(title=title, body_md=body_md, classification=classification,
                       version_label=version_label, status=status,
                       content_format=content_format, org=org, logo_data_uri=logo_data_uri,
-                      image_resolver=image_resolver, logo_w=logo_w, logo_h=logo_h)
+                      image_resolver=image_resolver, logo_w=logo_w, logo_h=logo_h,
+                      diagram=diagram)
     for name, fn in (("weasyprint", _weasyprint), ("xhtml2pdf", _xhtml2pdf)):
         data = fn(html)
         if data and data[:4] == b"%PDF":

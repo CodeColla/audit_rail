@@ -17,7 +17,10 @@ type Doc = {
   linked_controls: number; linked_audits: number;
 };
 type Person = { id: string; full_name: string };
-type PreviewVersion = { id: string; content: string; content_format: "MARKDOWN" | "HTML" | "SHEET" };
+type PreviewVersion = {
+  id: string; content: string; content_format: "MARKDOWN" | "HTML" | "SHEET" | "DIAGRAM";
+  label?: string | null; snapshot?: { current: boolean } | null;
+};
 type PreviewDetail = {
   versions: PreviewVersion[]; open_version: PreviewVersion | null;
   current_published_version_id: string | null;
@@ -78,14 +81,16 @@ function NewDocModal({ onClose }: { onClose: () => void }) {
     owner_person_id: "", review_cadence_months: "12" });
   // Separate from `f` since it maps to `content_format`, not a field the form otherwise has —
   // spreading it into the POST body directly (see `create` below) would send the wrong key.
-  const [kind, setKind] = useState<"DOCUMENT" | "SHEET">("DOCUMENT");
+  const [kind, setKind] = useState<"DOCUMENT" | "SHEET" | "DIAGRAM">("DOCUMENT");
   const [err, setErr] = useState("");
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
 
   const create = useMutation({
     mutationFn: () => api.post("/documents", {
       ...f, review_cadence_months: f.review_cadence_months ? +f.review_cadence_months : null,
-      content_format: kind === "SHEET" ? "SHEET" : "MARKDOWN" }),
+      // #87: a diagram is its own type as well as its own format; the API insists on both.
+      ...(kind === "DIAGRAM" ? { document_type: "DIAGRAM" } : {}),
+      content_format: kind === "DOCUMENT" ? "MARKDOWN" : kind }),
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["documents"] }); nav(`/documents/${r.data.id}`); },
     onError: (e: any) => setErr(errText(e, "Could not create.")),
   });
@@ -100,7 +105,7 @@ function NewDocModal({ onClose }: { onClose: () => void }) {
         </label>
         <div className="text-sm font-medium">Format
           <div className="mt-1 flex gap-2">
-            {([["DOCUMENT", "Document"], ["SHEET", "Spreadsheet"]] as const).map(([k, label]) => (
+            {([["DOCUMENT", "Document"], ["SHEET", "Spreadsheet"], ["DIAGRAM", "Diagram"]] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => setKind(k)}
                 className={cn("rounded-full border px-3 py-1.5 text-label font-medium",
                   kind === k ? "border-accent bg-[rgba(249,115,22,0.09)] text-ink"
@@ -109,6 +114,7 @@ function NewDocModal({ onClose }: { onClose: () => void }) {
           </div>
           <p className="mt-1 text-caption font-normal text-txt3">
             {kind === "SHEET" ? "A spreadsheet — formulas, formatting and multiple sheets. Published versions freeze their calculated values."
+              : kind === "DIAGRAM" ? "A network or data-flow diagram, drawn on a canvas. Each published version freezes its picture."
               : "Free-form text, written in the rich text editor."}
           </p>
         </div>
@@ -117,11 +123,19 @@ function NewDocModal({ onClose }: { onClose: () => void }) {
             {/* The select renders with zero <option>s while this query is in flight —
                 cosmetically blank for a moment, though the underlying default ("POLICY")
                 is always a valid type, so it never lets a bad value through on submit. */}
+            {/* #87: Diagram is both a type and a format, so it is picked as a Format above;
+                here it is shown fixed, and offered for nothing else. */}
+            {kind === "DIAGRAM" ? (
+              <select value="DIAGRAM" disabled className={inputCls + " mt-1 disabled:opacity-50"}>
+                <option value="DIAGRAM">Diagram</option>
+              </select>
+            ) : (
             <select value={f.document_type} onChange={set("document_type")}
               disabled={types.isLoading} className={inputCls + " mt-1 disabled:opacity-50"}>
               {types.isLoading && <option>Loading…</option>}
-              {(types.data ?? []).map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-            </select>
+              {(types.data ?? []).filter((t) => t.value !== "DIAGRAM")
+                .map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+            </select>)}
           </label>
           <label className="text-sm font-medium">Classification
             {/* Same "cosmetically blank while loading, never lets a bad value through"
@@ -179,6 +193,8 @@ function DocPreview({ id, title, onClose }: { id: string; title: string; onClose
       {isLoading ? <div className="text-sm text-txt3">Loading…</div>
         : !shown ? <div className="text-sm text-txt3">No content yet.</div>
         : <DocBody content={shown.content} format={shown.content_format}
+            diagram={{ label: shown.label, fetchPath: shown.snapshot
+              ? `/documents/${id}/versions/${shown.id}/snapshot.png` : null }}
             className="max-h-[65vh] overflow-y-auto" />}
     </Modal>
   );

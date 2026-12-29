@@ -42,6 +42,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #85]
     "85-access-register.sql",
     # [1.6.0 #87]
+    "87-network-diagrams.sql",
     # [1.6.0 #93]
     # [1.6.0 #97]
     # [1.6.0 #95]

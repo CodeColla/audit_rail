@@ -255,6 +255,16 @@ HSTS behind it.
 
 **`E2E_TEST_HOOKS` must stay unset.** At `1` it mounts test-only routes under `/api/e2e/*`.
 
+**The UI image carries the diagram canvas (1.6.0, #87), so it is about 21 MB bigger.** The
+Excalidraw canvas is built into the image: about 8 MB of JavaScript and CSS, loaded only when
+a diagram is opened, and about 13 MB of fonts under `/excalidraw-assets/` (most of that is the
+CJK fallback). Nothing is fetched from a CDN at runtime, so the canvas works on an air-gapped host.
+The fonts are copied in by `webui/vite.config.ts` during `npm run build`, so nothing changes in
+the Dockerfile. `index.html` now also sends a `Content-Security-Policy-Report-Only` header
+(`connect-src 'self'`), which only logs any third-party request in the browser console. If
+your own nginx sets a CSP, allow `blob:` and `data:` for `img-src` and `font-src`, or the canvas
+cannot export or draw text.
+
 ## Server agents (profile `agent`)
 
 Since 1.6.0 (#96) the API carries agent traffic itself: the customer's nginx already sends

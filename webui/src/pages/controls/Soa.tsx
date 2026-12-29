@@ -6,6 +6,7 @@ import { api, blobErrText, downloadFile, downloadPost, errText, get } from "../.
 import { useCan } from "../../lib/auth";
 import { Card, cn, inputCls, Loading, PageHead, Pill, TH } from "../../lib/ui";
 import type { SoaScope } from "../../lib/scope";
+import { SoaSupportingDocs, SupportingDoc } from "../../components/SoaSupportingDocs";
 
 /**
  * Statement of Applicability for one framework (#29, mockup 04). Every framework has its own —
@@ -24,6 +25,7 @@ type Row = {
   clause_id: string; ref: string; title: string; applicable: boolean;
   justification: string | null; implementation_status: Impl; implementation_derived: boolean;
   readiness: string; controls: string[]; reasons: Reasons;
+  documents?: SupportingDoc[];   // [1.6.0 #87]
 };
 type SoaData = {
   framework: { id: string; code: string; name: string; version: string | null };
@@ -98,7 +100,8 @@ function SoaRow({ fid, row, editable, onPending }:
   return (
     <tr data-testid="soa-row" data-ref={row.ref} className="border-b border-bd last:border-b-0">
       <td className="w-20 px-3.5 py-2.5 align-top font-mono text-label font-medium">{row.ref}</td>
-      <td className="px-3.5 py-2.5 align-top">{row.title}</td>
+      <td className="px-3.5 py-2.5 align-top">{row.title}
+        <SoaSupportingDocs fid={fid} clauseId={row.clause_id} docs={row.documents ?? []} editable={editable} /></td>
       <td className="px-3.5 py-2.5 align-top">
         <div className="flex items-center gap-2">
           <Toggle on={applicable} disabled={!editable || save.isPending} onChange={onToggle}

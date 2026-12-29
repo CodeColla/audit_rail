@@ -176,6 +176,7 @@ DOCUMENT_TYPES: tuple[str, ...] = (
     "GOVERNANCE", "POLICY", "PROCEDURE", "PLAN",
     "REGISTER", "RECORD", "REPORT", "TEMPLATE", "SOA",
     # [1.6.0 #87 type]
+    "DIAGRAM",
 )
 
 
