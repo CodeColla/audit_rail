@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from sqlalchemy import create_engine, text as sqltext
@@ -35,6 +36,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #96]
     "96-agent-relay-transport.sql",
     # [1.6.0 #91]
+    "91-cyber-calendar-events.sql",
     # [1.6.0 #86]
     # [1.6.0 #85]
     # [1.6.0 #87]
@@ -54,6 +56,10 @@ TRACKED = ("tenants", "users", "tenant_members", "roles", "role_permissions", "l
 
 # {table: {column, ...}} that a 1.6.0 migration deliberately rewrites in existing rows.
 INTENDED_CHANGES: dict[str, set[str]] = {}
+
+# Tables a 1.6.0 migration may add rows to (a vocabulary seed for existing organisations, e.g.
+# #91's calendar_event_category). Every 1.5.0 row must still be there, unchanged.
+ROWS_MAY_BE_ADDED = {"lookup_values"}
 
 NOW = "2026-12-01T00:00:00Z"
 
@@ -250,7 +256,12 @@ def test_upgrade_from_a_1_5_0_database(app_client):
 
         with up.connect() as c:
             for tbl in TRACKED:
-                assert _rows(c, tbl, columns[tbl]) == before[tbl], f"existing rows of {tbl} changed"
+                after = _rows(c, tbl, columns[tbl])
+                if tbl in ROWS_MAY_BE_ADDED:
+                    missing = Counter(before[tbl]) - Counter(after)
+                    assert not missing, f"existing rows of {tbl} changed: {sorted(missing)[:3]}"
+                else:
+                    assert after == before[tbl], f"existing rows of {tbl} changed"
             present = {(r[0], r[1]) for r in c.execute(sqltext(
                 "SELECT table_name, column_name FROM information_schema.columns "
                 "WHERE table_schema = 'public'"))}

@@ -46,6 +46,8 @@ const ROUTES: Record<string, (id: string) => string> = {
   // [1.6.0 #85]
   // [1.6.0 #86]
   // [1.6.0 #91]
+  calendar_event: (id) => `/tasks?tab=calendar${id ? `&event=${id}` : ""}`,
+  calendar_occurrence: (id) => `/tasks?tab=calendar${id ? `&occurrence=${id}` : ""}`,
 };
 
 export function notificationLink(n: Pick<NotificationRow, "entity_type" | "entity_id">): string | null {

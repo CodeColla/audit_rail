@@ -137,6 +137,12 @@ KINDS: dict[str, tuple[str, tuple[str, ...]]] = {
     )),
     # [1.6.0 #85 kinds]
     # [1.6.0 #91 kinds]
+    # Cyber Calendar "other" events. Existing organisations get the same list from
+    # db/migrations/91-cyber-calendar-events.sql; keep the two in step.
+    "calendar_event_category": ("Calendar event category", (
+        "Org event", "Change freeze", "Holiday", "Board / management meeting",
+        "Training session", "Other",
+    )),
 }
 
 #: Register enums, mirroring the CHECK constraints in db/schema.sql. They live here rather

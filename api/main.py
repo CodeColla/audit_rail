@@ -280,6 +280,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
       for tbl, col in (("agent_enrollments", "transport"), ("agent_enrollments", "fleet_url"),
                        ("agent_enrollments", "ca_mode"), ("agent_enrollments", "ca_sha256"))],
     # [1.6.0 #91 columns]
+    ("calendar_events", "all_day",
+     "-- create the table by hand: psql -f db/migrations/91-cyber-calendar-events.sql"),
     # [1.6.0 #86 columns]
     # [1.6.0 #85 columns]
     # [1.6.0 #87 columns]
@@ -542,6 +544,9 @@ app.include_router(vendor_assessments.router, prefix="/api")
 app.include_router(vendor_assessments.agg_router, prefix="/api")
 
 # [1.6.0 #91 router]
+# Cyber Calendar: the merged feed, custom events and the ICS export.
+from api.routers import cyber_calendar  # noqa: E402
+app.include_router(cyber_calendar.router, prefix="/api")
 
 # [1.6.0 #86 router]
 
