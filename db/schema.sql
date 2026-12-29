@@ -3248,6 +3248,12 @@ CREATE TABLE agent_enrollments (
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
     revoked_at          iso_ts,
     -- [1.6.0 #96 columns]
+    transport           text NOT NULL DEFAULT 'AGENT_PORT'        -- [1.6.0 #96]
+                        CHECK (transport IN ('MAIN_SITE', 'AGENT_PORT')),   -- [1.6.0 #96]
+    fleet_url           text,                                    -- [1.6.0 #96] the URL baked in
+    ca_mode             text NOT NULL DEFAULT 'INTERNAL'          -- [1.6.0 #96]
+                        CHECK (ca_mode IN ('INTERNAL', 'SYSTEM', 'CUSTOM')),  -- [1.6.0 #96]
+    ca_sha256           text,                                    -- [1.6.0 #96] NULL for SYSTEM
     UNIQUE (id, tenant_id),
     CONSTRAINT agent_enrollments_ready_has_package
         CHECK (status <> 'READY' OR (package_file_id IS NOT NULL AND package_sha256 IS NOT NULL)),
@@ -4083,7 +4089,10 @@ DO $$ DECLARE r text; BEGIN
 END $$;
 
 
--- ══ 1.6.0 #96 ══ (reserved)
+-- ══ 1.6.0 #96 ══ AGENT RELAY TRANSPORT
+-- No new table: transport, fleet_url, ca_mode and ca_sha256 are added in place in
+-- agent_enrollments (the lines tagged [1.6.0 #96]). Mirrored in
+-- db/migrations/96-agent-relay-transport.sql. If you change one, change the other.
 
 
 -- ══ 1.6.0 #91 ══ CYBER CALENDAR — custom "other" events ═══════════════════════════════════

@@ -146,6 +146,10 @@ class Settings(BaseSettings):
     # A package build (MSI under Wine especially) can take minutes.
     agent_build_timeout_seconds: float = 900.0
     # [1.6.0 #96 relay toggle]
+    # The agent relay (#96): agents report in through this API on the site's own 443, streamed to
+    # FLEET_INTERNAL_URL. Effective only when FLEET_INTERNAL_URL is set; set false to keep agents
+    # on the dedicated AGENT_PORT gateway only.
+    agent_relay_enabled: bool = True
     # ── [1.4.0 #69] Vulnerability management and the bundled VAPT runner ───────────────────
     # The runner's internal URL (compose profile `vapt`, never published). Empty = the bundled
     # scanner is not offered; report imports still work. e.g. http://audit-rail-vapt:8000
