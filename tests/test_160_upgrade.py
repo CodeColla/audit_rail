@@ -48,6 +48,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #97]
     "97-servers-polish.sql",
     # [1.6.0 #95]
+    "95-vapt-context-severity.sql",
     # [1.6.0 #92]
 ]
 

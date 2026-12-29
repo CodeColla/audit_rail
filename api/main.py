@@ -308,6 +308,9 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
     ("integration_hosts", "host_kind_override",
      "-- add the column by hand: psql -f db/migrations/97-servers-polish.sql"),
     # [1.6.0 #95 columns]
+    *[(tbl, col, "-- add the columns and table by hand: psql -f db/migrations/95-vapt-context-severity.sql")
+      for tbl, col in (("vulnerabilities", "scanner_severity"), ("vuln_severity_rules", "conditions"),
+                       ("vuln_scan_targets", "exposure"))],
     # [1.6.0 #92 columns]
 ]
 

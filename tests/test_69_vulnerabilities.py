@@ -26,7 +26,8 @@ ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures" / "vuln"
 MIG = ROOT / "db" / "migrations" / "69-vulnerability-management.sql"
 #: 1.6.0 migrations that ALTER these tables, applied after 69 in the shape test.
-LATER_MIGRATIONS = (ROOT / "db" / "migrations" / "93-vapt-custom-scope.sql",)
+LATER_MIGRATIONS = (ROOT / "db" / "migrations" / "93-vapt-custom-scope.sql",
+                    ROOT / "db" / "migrations" / "95-vapt-context-severity.sql")
 TABLES = ("vuln_sla_policies", "vuln_scan_targets", "vuln_scan_schedules", "vuln_schedule_targets",
           "vuln_scans", "vuln_scan_scope", "vulnerabilities", "vulnerability_occurrences",
           "vulnerability_controls", "vulnerability_findings", "vulnerability_risks",
@@ -1165,7 +1166,7 @@ def test_migration_matches_schema_sql_columns(app_client):
             _drop_69(c)
             _apply_migration(c)
             # The 1.6.0 ALTERs of these tables, in the 1.6.0 order, so the comparison is with
-            # today's schema.sql: #93 (CUSTOM profile + scope), then #95 once it lands.
+            # today's schema.sql: #93 (CUSTOM profile + scope), then #95 (severity in context).
             for later in LATER_MIGRATIONS:
                 _apply_migration(c, later)
             assert shape(c) == fresh

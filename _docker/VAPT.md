@@ -76,7 +76,7 @@ grep -rin nmap _docker/dockerfile/ _docker/vapt/ _docker/compose/   # must print
 
 | Profile           | Tools         | What it does                                              |
 |-------------------|---------------|-----------------------------------------------------------|
-| `PORTS`           | naabu         | top 1000 TCP ports, open ports recorded as INFO           |
+| `PORTS`           | naabu         | top 1000 TCP ports, open ports (scanner grade INFO, then graded in context) |
 | `TLS_WEB`         | naabu, Nuclei | web ports, then TLS / HTTP header / misconfig templates   |
 | `FULL`            | naabu, Nuclei | top 1000 ports, then every non-intrusive template         |
 | `CONTAINER_IMAGE` | Trivy         | image OS-package and library CVEs, misconfigurations      |
@@ -123,6 +123,79 @@ is unchanged and always appended: `-etags intrusive,dos,fuzz,fuzzing,bruteforce,
 `-exclude-severity unknown`, `-rl 50 -c 10`, `-ni -duc`, and the allow-list and deny-list checks.
 `-itags` / `-include-templates` (which override `-etags`) are never passed, and the runner refuses
 to build a command containing them.
+
+## Severity in context (#95)
+
+A scanner grades each finding on its own: naabu records every open port as INFO, and Nuclei uses
+its template's author-assigned severity, wherever the host sits. AuditRail grades each finding
+again **in context**, keeps the scanner's grade beside it, and says why:
+
+* **Severity** (`vulnerabilities.severity`) is the **effective** grade. The register, KPIs,
+  dashboard, SLA dates, control tests, findings raised from a vulnerability and every export read it.
+* **Scanner severity** (`scanner_severity`) is the scanner's own grade, never changed by a rule or
+  a person. The register shows a small "↑ from INFO" marker beside a grade that differs; its tooltip
+  names the rule.
+* **Graded by** (`severity_source`): `SCANNER`, `RULE` (with the rule and a reason such as
+  *"Scanner said INFO. Sensitive port reachable from the internet: INFO → MEDIUM"*) or `MANUAL`.
+
+**Context signals**
+
+* **Exposure** of the host: the scan target's **Exposure** (Targets tab: Internet, DMZ, Internal),
+  else inferred from the IP. 10/8, 172.16/12, 192.168/16 (RFC 1918), 100.64/10 (CGNAT), loopback,
+  link-local and IPv6 ULA are internal; any other IP is internet. A bare host name is never
+  resolved (offline appliance): with no IP and no tagged target, exposure is unknown and no
+  exposure rule applies. **Set the target's exposure for a NAT'd public service you scan from
+  inside**, or the inference calls it internal.
+* **Port** and **finding** (template / rule id; `open-port` is what naabu and nmap file an open port
+  under).
+* **Nuclei tags** (`info.tags`, stored as `rule_tags`), e.g. `default-login`.
+* **Asset criticality** of the linked asset (the finding's asset, else the scan target's).
+* **Correlated findings on the same host** (same IP, else host name), open or risk-accepted:
+  e.g. port 22 open + `ssh-password-auth` + `ssh-sha1-hmac-algo` together.
+
+**Built-in rules** (seeded per organisation on first use; Decision 10, for review)
+
+| Order | Rule | When | Then |
+|---|---|---|---|
+| 10 | Sensitive port reachable from the internet | `open-port` on 21, 22, 23, 445, 1433, 3306, 3389, 5432, 5672, 6379, 9200, 11211, 27017; host on Internet or DMZ | raise to at least **Medium** |
+| 20 | Database, RDP, Telnet or SMB port reachable from the internet | `open-port` on 23, 445, 1433, 3306, 3389, 5432, 6379, 9200, 11211, 27017; host on Internet or DMZ | raise to at least **High** |
+| 30 | SSH password login reachable from the internet | `ssh-password-auth`; host on Internet or DMZ | raise to at least **High** |
+| 40 | Weak SSH configuration on an internal host | any finding on port 22; host Internal; the host also has `ssh-password-auth` and `ssh-sha1-hmac-algo` | raise to at least **Medium** |
+| 41 | Weak SSH configuration reachable from the internet | as 40, host on Internet or DMZ | raise to at least **High** |
+| 50 | Default login | tagged `default-login` | raise to at least **High** |
+| 60 | Sensitive port on a high-criticality internal asset | `open-port` on the sensitive ports above; host Internal; asset criticality High or Critical | raise to at least **Low** |
+
+**How rules combine.** In order (lowest number first): the first matching **Set to** fixes the base
+grade (the scanner's otherwise); every matching **Raise to at least** / **Lower to at most** then
+applies on top, in order. The result is always Critical…Info. A rule needs at least one condition;
+every condition given must hold, any value of a list will do, and "same host also has" needs all of
+its ids (an id, or `port:N` for any finding on that port).
+
+**Where grading happens.** Inside the register's ingest, in the same insert/update as the finding
+(bundled scans, report imports, Fleet CVEs and BYO connectors alike), followed by a second pass
+over every host the batch touched, so a correlation rule sees the whole batch, and a later scan can
+raise a finding an earlier scan filed. Each sighting (`vulnerability_occurrences`) records the
+grade that applied at that scan, so the scan report PDF kept as evidence never changes afterwards.
+The SLA due date follows the effective grade (from first detection) unless it was set by hand.
+
+**Editing rules** (Vulnerabilities → **Severity rules**): read with `vulnerabilities.view`; add,
+edit, enable/disable and delete with `vulnerabilities.approve` (Admin, or an auditor role granted
+approve). Built-ins can be disabled or reprioritised, not deleted or rewritten; duplicate one to
+grade differently. Every change is in the activity log with before and after. **Saving a rule
+changes no finding**: *Preview* shows how many open findings would move and how, and **Re-grade
+open vulnerabilities** (approve, logged) applies the rules. A scan of a host re-grades that host's
+open findings with the current rules.
+
+**By hand.** *Override* in a finding's drawer sets the grade with a required reason
+(`severity_source = MANUAL`); rescans and re-grades never change it until someone clicks *Reset to
+rules*. The scanner's grade is still recorded on every sighting.
+
+**Reports.** CSV/XLSX exports add *Scanner severity*, *Severity rule* and *Severity reason*; the
+scan report PDF shows both grades per finding and a *Severity adjusted in context* section; the
+SLA PDF shows both grades; a finding raised from a vulnerability states both and the rule.
+
+**First re-grade on a live organisation** can move many findings (and their SLA dates and
+dashboard counts). Preview first.
 
 ## Security model
 

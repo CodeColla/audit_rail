@@ -20,11 +20,19 @@ export type Vulnerability = {
   times_seen: number; reopened_count: number; closed_at: string | null; closed_reason: string | null;
   accepted_until: string | null; accept_reason: string | null; decision_note: string | null;
   notes: string | null;
+  /** #95: `severity` is the effective grade (in context); this is the scanner's own. */
+  scanner_severity: Severity; severity_source: SeveritySource; severity_rule_id: string | null;
+  severity_rule_name: string | null; severity_reason: string | null; severity_adjusted_at: string | null;
+  rule_tags: string[];
 };
+
+export type SeveritySource = "SCANNER" | "RULE" | "MANUAL";
 
 export type VulnDetail = Vulnerability & {
   occurrences: { scan_id: string; scan_name: string; scan_source: string; seen_at: string;
-    severity: Severity; cvss_score: number | null; raw_excerpt: string | null }[];
+    severity: Severity; cvss_score: number | null; raw_excerpt: string | null;
+    /** #95: the grade that applied at that scan; null for sightings from before 1.6.0. */
+    adjusted_severity: Severity | null; severity_reason: string | null }[];
   integration_host: { id: string; hostname: string | null; source_type: string; status: string } | null;
   controls: { id: string; code: string; statement: string }[];
   findings: { id: string; reference: string | null; title: string; status: string; due_at: string | null }[];
@@ -47,7 +55,8 @@ export type Scan = {
   progress_pct: number | null; scan_date: string; started_at: string | null; finished_at: string | null;
   report_evidence_id: string | null; tool_versions: Record<string, unknown>;
   counts: { received?: number; distinct?: number; new?: number; seen_again?: number; reopened?: number;
-    closed?: number; by_severity?: Partial<Record<Severity, number>> };
+    closed?: number; adjusted?: number; by_severity?: Partial<Record<Severity, number>>;
+    by_scanner_severity?: Partial<Record<Severity, number>> };
   error: string | null; created_by_name: string | null; created_at: string; schedule_id: string | null;
   covered_hosts: string[];
   /** #93: a CUSTOM scan's selection, with what the scanner resolved it to. */
@@ -65,7 +74,49 @@ export type Target = {
   id: string; name: string; kind: "HOST" | "CIDR" | "URL" | "IMAGE"; value: string;
   asset_id: string | null; asset_name: string | null; enabled: boolean; approved_by_name: string | null;
   approved_at: string; notes: string | null;
+  /** #95: null = inferred from the IP (private ranges INTERNAL, anything else INTERNET). */
+  exposure: Exposure | null;
 };
+
+export type Exposure = "INTERNET" | "DMZ" | "INTERNAL";
+export const EXPOSURES: Exposure[] = ["INTERNET", "DMZ", "INTERNAL"];
+export const EXPOSURE_LABEL: Record<Exposure, string> = { INTERNET: "Internet", DMZ: "DMZ", INTERNAL: "Internal" };
+
+/** #95: an organisation's grading rules. */
+export type RuleAction = "SET" | "RAISE_TO_AT_LEAST" | "LOWER_TO_AT_MOST";
+export const RULE_ACTIONS: RuleAction[] = ["RAISE_TO_AT_LEAST", "LOWER_TO_AT_MOST", "SET"];
+export const RULE_ACTION_LABEL: Record<RuleAction, string> = {
+  RAISE_TO_AT_LEAST: "Raise to at least", LOWER_TO_AT_MOST: "Lower to at most", SET: "Set to",
+};
+export type Criticality = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+export const CRITICALITIES: Criticality[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+export type RuleConditions = {
+  ports?: number[]; template_ids?: string[]; tags_any?: string[]; exposure_in?: Exposure[];
+  asset_criticality_in?: Criticality[]; scanner_severity_in?: Severity[];
+  with_rule_ids_on_same_host?: string[];
+};
+export type SeverityRule = {
+  id: string; name: string; description: string | null; enabled: boolean; priority: number;
+  conditions: RuleConditions; action: RuleAction; target_severity: Severity; is_builtin: boolean;
+  builtin_key: string | null; created_at: string; updated_at: string; applied_to_open: number;
+};
+export type RulesAnswer = {
+  rules: SeverityRule[];
+  defaults: { sensitive_ports: Record<string, string>; high_risk_ports: Record<string, string> };
+};
+export type RegradePreview = {
+  open: number; manual_kept: number; changed: number; reasons_changed: number;
+  transitions: Record<string, number>; draft?: boolean; changed_without_draft?: number;
+  items: { id: string; title: string; host: string | null; ip_address: string | null; port: number | null;
+    from: Severity; to: Severity; scanner_severity: Severity; rule_name: string | null; reason: string | null }[];
+};
+
+/** The tooltip on a severity that is not the scanner's: which rule, or the person's reason. */
+export function sevWhy(v: Pick<Vulnerability, "severity_source" | "severity_rule_name" | "severity_reason">): string {
+  if (v.severity_source === "MANUAL") return `Set by hand: ${v.severity_reason ?? ""}`.trim();
+  if (v.severity_source === "RULE") return `Rule: ${v.severity_rule_name ?? "(deleted rule)"}`;
+  return "";
+}
 
 export type Schedule = {
   id: string; name: string; profile: string; frequency: "WEEKLY" | "MONTHLY" | "QUARTERLY";

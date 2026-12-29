@@ -68,3 +68,42 @@ test("an admin handpicks templates for a custom scan and sees the scope on the s
   await expect(page.getByTestId("scan-scope-resolved")).toHaveText("3");
   await expect(page.getByText("Custom (handpicked templates)", { exact: false }).first()).toBeVisible();
 });
+
+/**
+ * #95 smoke (PLAN §7: #95 is covered in pytest, plus this rules-tab smoke). A synthetic naabu
+ * import (198.51.100.46 is a documentation-range IP, never a real host) puts port 22 on the
+ * internet: the register shows the effective grade with "↑ from INFO", the drawer explains it,
+ * and the Severity rules tab lists the built-ins and previews a re-grade.
+ */
+test("a sensitive port on the internet is graded in context and the rules tab explains it", async ({ page, request }) => {
+  const stamp = Date.now();
+  const email = `vapt-severity-${stamp}@example.com`;
+  const signup = await request.post("/api/auth/signup", {
+    data: { full_name: "Severity Admin", email, password: PASSWORD,
+            organisation_name: `Severity Org ${stamp}`, gst_number: null },
+  });
+  expect(signup.status(), await signup.text()).toBe(201);
+  const token = (await signup.json()).access_token as string;
+  const naabu = Buffer.from(`${JSON.stringify({ host: "198.51.100.46", ip: "198.51.100.46", port: 22 })}\n`);
+  const imp = await request.post("/api/vulnerabilities/imports", { headers: auth(token),
+    multipart: { format: "naabu", file: { name: "ports.jsonl", mimeType: "application/json", buffer: naabu } } });
+  expect(imp.status(), await imp.text()).toBe(201);
+
+  await page.goto("/login");
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page).not.toHaveURL(/\/login/, { timeout: 15_000 });
+
+  await page.goto("/vulnerabilities");
+  await expect(page.getByTestId("sev-from").first()).toHaveText("↑ from INFO");
+  await page.getByText("Open port 22/tcp").click();
+  const card = page.getByTestId("severity-card");
+  await expect(card).toContainText("Sensitive port reachable from the internet");
+  await expect(card).toContainText("Scanner said INFO");
+
+  await page.goto("/vulnerabilities?tab=rules");
+  await expect(page.getByTestId("severity-rule-row")).toHaveCount(7);
+  await page.getByTestId("regrade-open").click();
+  await expect(page.getByTestId("severity-preview")).toContainText("0 of 1 open vulnerability would change grade");
+});

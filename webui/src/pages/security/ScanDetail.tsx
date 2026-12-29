@@ -6,7 +6,8 @@ import { api, blobErrText, downloadFile, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { Bar, Card, Loading, PageHead, Pill, Table, Td } from "../../lib/ui";
 import {
-  PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEVERITIES, SOURCE_LABEL, ScanDetailRow, Vulnerability, fmtDate, where,
+  PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEVERITIES, SOURCE_LABEL, ScanDetailRow, Vulnerability, fmtDate, sevWhy,
+  where,
 } from "../../lib/vulnerabilities";
 
 /** #93: exactly which templates a CUSTOM scan was asked to run, as the report PDF records it. */
@@ -94,6 +95,8 @@ export default function ScanDetail() {
             <span className="text-txt3">Seen again</span><span className="tnum">{s.counts?.seen_again ?? "—"}</span>
             <span className="text-txt3">Reopened</span><span className="tnum">{s.counts?.reopened ?? "—"}</span>
             <span className="text-txt3">Closed (not detected)</span><span className="tnum">{s.counts?.closed ?? "—"}</span>
+            {s.counts?.adjusted != null && <><span className="text-txt3" title="Graded differently from the scanner by a severity rule or by hand">
+              Graded in context</span><span className="tnum">{s.counts.adjusted}</span></>}
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {SEVERITIES.filter((sev) => s.counts?.by_severity?.[sev]).map((sev) => (
@@ -120,7 +123,7 @@ export default function ScanDetail() {
             <Table head={["Severity", "Vulnerability", "Host", "Status"]}>
               {(vulns.data ?? []).map((v) => (
                 <tr key={v.id} className="cursor-pointer hover:bg-canvas" onClick={() => nav(`/vulnerabilities/view/${v.id}`)}>
-                  <Td><SevPill s={v.severity} /></Td>
+                  <Td><SevPill s={v.severity} from={v.scanner_severity} why={sevWhy(v)} /></Td>
                   <Td className="font-medium">{v.title}</Td>
                   <Td className="font-mono text-caption text-txt2">{where(v)}</Td>
                   <Td><StatusPill s={v.status} /></Td>
