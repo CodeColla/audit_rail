@@ -33,6 +33,7 @@ BASE_MIGRATIONS = ("25-row-level-security.sql", "33-trust-center.sql")
 # In the 1.6.0 order (PLAN.md section 3). Empty in Wave 0.
 MIGRATIONS_160: list[str] = [
     # [1.6.0 #96]
+    "96-agent-relay-transport.sql",
     # [1.6.0 #91]
     # [1.6.0 #86]
     # [1.6.0 #85]

@@ -11,6 +11,9 @@ Four jobs, all called from api/routers/servers.py and api/routers/agent_public.p
   3. **Enrolment packages** (`build_enrollment`): the builder runs
      `fleetctl package --disable-updates` against its local TUF mirror; the bytes land in the
      vault as purpose AGENT_PACKAGE, the only purpose the public installer route will serve.
+     Since #96 a package reaches Fleet one of two ways (`transport`): MAIN_SITE, the site's own
+     443 and the API's agent relay, trusting the agent's bundled CA store or an uploaded company
+     CA; or AGENT_PORT, the dedicated 8443 gateway, trusting AuditRail's internal CA.
   4. **LAN installers**: install.sh / install.ps1 that fetch ONLY from this AuditRail, over
      TLS pinned to its key, and verify the package's SHA-256 before installing it.
 
@@ -132,11 +135,103 @@ def public_url() -> str:
     return (settings.agent_public_url or settings.public_base_url or "").strip().rstrip("/")
 
 
-def agent_server_url(lan_host: str) -> str:
-    """What agents enrol to: the gateway, on the first LAN name or address."""
+TRANSPORTS = ("MAIN_SITE", "AGENT_PORT")
+CA_MODES = ("INTERNAL", "SYSTEM", "CUSTOM")
+#: What each transport can trust. The 8443 gateway's certificate comes from the internal CA; the
+#: site's own certificate on 443 never does.
+TRANSPORT_CA_MODES = {"MAIN_SITE": ("SYSTEM", "CUSTOM"), "AGENT_PORT": ("INTERNAL",)}
+DEFAULT_CA_MODE = {"MAIN_SITE": "SYSTEM", "AGENT_PORT": "INTERNAL"}
+MAX_CA_PEM = 32 * 1024
+_PEM_CERT_RE = re.compile(r"-----BEGIN CERTIFICATE-----\r?\n[A-Za-z0-9+/=\r\n]+?-----END CERTIFICATE-----")
+
+
+def relay_enabled() -> bool:
+    from api.domain.agent_paths import relay_enabled as on
+    return on()
+
+
+def agent_server_url(transport: str = "AGENT_PORT", lan_host: str | None = None) -> str:
+    """What agents enrol to. MAIN_SITE: the site itself, at the root of its host (orbit and
+    osquery append /api/... to it). AGENT_PORT: the gateway, on the first LAN name or address."""
+    if transport == "MAIN_SITE":
+        return main_site_url()
     first = split_hosts(lan_host)[0]
     host = f"[{first}]" if ":" in first else first
     return f"https://{host}:{settings.agent_port}"
+
+
+def main_site_url() -> str:
+    """https://<host of AGENT_PUBLIC_URL, else PUBLIC_BASE_URL>, without a path. Raises
+    BundledError with what to change when that URL cannot carry agents."""
+    raw = public_url()
+    which = "AGENT_PUBLIC_URL" if settings.agent_public_url.strip() else "PUBLIC_BASE_URL"
+    parts = urlsplit(raw)
+    if not raw or parts.scheme != "https" or not parts.hostname:
+        raise BundledError(f"{which} must be the https:// address of this AuditRail for agents to "
+                           "report in through the main site. Set it, or use the dedicated agent "
+                           "port.", 409)
+    if parts.path not in ("", "/") or parts.query or parts.fragment:
+        raise BundledError(
+            f"{which} is {raw}, which has a path. Agents add /api/... to the root of the "
+            f"site, so through the main site AuditRail must be served at the root of its host: "
+            f"set AGENT_PUBLIC_URL=https://{parts.netloc} if /api/ is reachable there, or use "
+            "the dedicated agent port.", 409)
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    # 443 is implied; a site served on another port keeps it, since agents must reach the site
+    # exactly as people do.
+    port = f":{parts.port}" if parts.port and parts.port != 443 else ""
+    return f"https://{host}{port}"
+
+
+def custom_ca_bundle(pem: str) -> tuple[str, list[dict]]:
+    """Validate an uploaded company CA: PEM certificates only, each with CA:TRUE, at most 32 KB.
+    Returns the bundle re-encoded (only what was parsed) and a summary of each certificate.
+    Raises BundledError(400). The package builder checks it again before baking it in."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    if not pem or not pem.strip():
+        raise BundledError("choose a PEM certificate file", 400)
+    if len(pem.encode("utf-8")) > MAX_CA_PEM:
+        raise BundledError("the certificate file is larger than 32 KB", 400)
+    blocks = _PEM_CERT_RE.findall(pem)
+    if not blocks or _PEM_CERT_RE.sub("", pem).strip():
+        raise BundledError("the file must contain only PEM certificates (-----BEGIN CERTIFICATE-----); "
+                           "never upload a private key", 400)
+    out, certs = [], []
+    for block in blocks:
+        try:
+            cert = x509.load_pem_x509_certificate(block.encode("ascii"))
+            ca = cert.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+        except (ValueError, x509.ExtensionNotFound):
+            ca = False
+        if not ca:
+            raise BundledError("every certificate must be a CA certificate (basicConstraints "
+                               "CA:TRUE) — upload the CA that issued the site's certificate, not "
+                               "the site's own certificate", 400)
+        out.append(cert.public_bytes(serialization.Encoding.PEM).decode("ascii"))
+        certs.append(_cert_summary(cert))
+    return "".join(out), certs
+
+
+def _cert_summary(cert) -> dict:
+    from cryptography.hazmat.primitives import serialization
+    der = cert.public_bytes(serialization.Encoding.DER)
+    after = cert.not_valid_after_utc
+    return {"subject": cert.subject.rfc4514_string()[:300],
+            "sha256": hashlib.sha256(der).hexdigest(),
+            "not_after": after.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def describe_ca_bundle(pem: str | None) -> list[dict]:
+    if not pem:
+        return []
+    from cryptography import x509
+    return [_cert_summary(x509.load_pem_x509_certificate(b.encode("ascii")))
+            for b in _PEM_CERT_RE.findall(pem)]
+
+
+def pem_sha256(pem: str | None) -> str | None:
+    return hashlib.sha256(pem.encode("ascii")).hexdigest() if pem else None
 
 
 def split_hosts(raw: str | None) -> list[str]:
@@ -201,10 +296,13 @@ class Builder:
         return self.http.request("POST", "/v1/server-cert", json=_sans(hosts)).json()
 
     def build_package(self, *, package_type: str, fleet_url: str, enroll_secret: str,
-                      label: str) -> tuple[dict, bytes]:
-        meta = self.http.request("POST", "/v1/packages", json={
-            "type": package_type, "fleet_url": fleet_url, "enroll_secret": enroll_secret,
-            "label": label}).json()
+                      label: str, ca_mode: str = "INTERNAL",
+                      ca_pem: str | None = None) -> tuple[dict, bytes]:
+        body = {"type": package_type, "fleet_url": fleet_url, "enroll_secret": enroll_secret,
+                "label": label, "ca_mode": ca_mode}
+        if ca_mode == "CUSTOM":
+            body["ca_pem"] = ca_pem
+        meta = self.http.request("POST", "/v1/packages", json=body).json()
         if not isinstance(meta, dict) or not meta.get("id"):
             raise ConnectorError("PARSE", "the package builder returned no package id",
                                  endpoint="/v1/packages")
@@ -249,7 +347,7 @@ def enable_bundled(tenant_id: str, user_id: str | None, lan_host: str,
         raise BundledError("Integrations are not configured on this server: set "
                            "INTEGRATIONS_SECRET_KEY (openssl rand -base64 32) and restart.")
     hosts = split_hosts(lan_host)
-    server_url = agent_server_url(lan_host)
+    server_url = agent_server_url("AGENT_PORT", lan_host)
     c = t("connectors")
 
     with tenant_scope(tenant_id), engine.begin() as conn:
@@ -569,15 +667,23 @@ def build_enrollment(tenant_id: str, enrollment_id: str) -> str:
         if conn_row is None or not conn_row["credentials_ciphertext"]:
             raise BundledError("the bundled Fleet is not paired")
         creds = sync_engine._decrypt(dict(conn_row))
-        server_url = (conn_row["config"] or {}).get("server_url")
-        if not (creds.get("enroll_secret") and creds.get("builder_token") and server_url):
+        config = conn_row["config"] or {}
+        # Rows from before 1.6.0 carry no fleet_url: they were all the connector's 8443 URL.
+        fleet_url = row.get("fleet_url") or config.get("server_url")
+        if not (creds.get("enroll_secret") and creds.get("builder_token") and fleet_url):
             raise BundledError("the bundled Fleet pairing is incomplete — enable it again")
+        ca_mode = row.get("ca_mode") or "INTERNAL"
+        ca_pem = config.get("agent_custom_ca_pem") if ca_mode == "CUSTOM" else None
+        if ca_mode == "CUSTOM" and (not ca_pem or pem_sha256(ca_pem) != row.get("ca_sha256")):
+            raise BundledError("the custom CA certificate changed or was removed while this "
+                               "package was waiting to build — create the package again")
         pins = tls_pins(public_url())
         builder = Builder(creds["builder_token"], timeout=settings.agent_build_timeout_seconds)
         try:
             meta, data = builder.build_package(
-                package_type=OS_EXT[row["package_os"]], fleet_url=server_url,
-                enroll_secret=creds["enroll_secret"], label=row["label"])
+                package_type=OS_EXT[row["package_os"]], fleet_url=fleet_url,
+                enroll_secret=creds["enroll_secret"], label=row["label"], ca_mode=ca_mode,
+                ca_pem=ca_pem)
         finally:
             builder.close()
         sha = hashlib.sha256(data).hexdigest()
@@ -602,7 +708,8 @@ def build_enrollment(tenant_id: str, enrollment_id: str) -> str:
                 raise _Revoked()
         saved_key = None
         status = "READY"
-        detail = {"os": row["package_os"], "sha256": sha, "orbit_version": meta.get("orbit_version")}
+        detail = {"os": row["package_os"], "sha256": sha, "orbit_version": meta.get("orbit_version"),
+                  "transport": row.get("transport"), "ca_mode": ca_mode}
     except _Revoked:
         return "REVOKED"
     except Exception as e:  # noqa: BLE001 — a background task must never raise
