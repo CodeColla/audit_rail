@@ -2940,8 +2940,10 @@ CREATE TABLE vuln_scan_schedules (
     id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
     tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
     name               text NOT NULL CHECK (length(btrim(name)) > 0),
-    profile            text NOT NULL CHECK (profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
-    -- [1.6.0 #93 profile + scope]
+    profile            text NOT NULL CHECK (profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE', 'CUSTOM')),
+    -- [1.6.0 #93 profile + scope] CUSTOM added above; the selection a CUSTOM schedule queues.
+    scope              jsonb,
+    CONSTRAINT vsched_custom_has_scope CHECK (profile <> 'CUSTOM' OR scope IS NOT NULL),
     frequency          text NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
     next_run_at        iso_ts NOT NULL,
     last_run_at        iso_ts,
@@ -2975,8 +2977,14 @@ CREATE TABLE vuln_scans (
                            'IMPORT_NMAP', 'IMPORT_NUCLEI', 'IMPORT_NAABU', 'IMPORT_TRIVY',
                            'IMPORT_SARIF', 'IMPORT_CSV', 'IMPORT_JSON',
                            'NESSUS_API', 'OPENVAS_API', 'FLEET')),
-    profile            text CHECK (profile IS NULL OR profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
-    -- [1.6.0 #93 profile + scope]
+    profile            text CHECK (profile IS NULL OR profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE', 'CUSTOM')),
+    -- [1.6.0 #93 profile + scope] CUSTOM added above. scope: the selection as submitted, plus
+    -- the index version and resolved template count the scanner reported. scope_digest:
+    -- sha256 of the canonical selection; scope_key is vapt:CUSTOM:<its first 16 hex>.
+    scope              jsonb,
+    scope_digest       text,
+    CONSTRAINT vscan_custom_has_scope
+        CHECK (profile <> 'CUSTOM' OR (scope IS NOT NULL AND scope_digest IS NOT NULL)),
     connector_id       text,
     schedule_id        text,
     status             text NOT NULL DEFAULT 'QUEUED'
@@ -4704,7 +4712,11 @@ DO $$ DECLARE r text; BEGIN
 END $$;
 
 
--- ══ 1.6.0 #93 ══ (reserved)
+-- ══ 1.6.0 #93 ══ CUSTOM VAPT SCAN SCOPE — handpicked Nuclei templates beside the presets
+-- Mirrored in db/migrations/93-vapt-custom-scope.sql. If you change one, change the other.
+-- No new table: the profile CHECKs gain 'CUSTOM' and vuln_scan_schedules / vuln_scans gain
+-- their scope columns in place, on the lines tagged `-- [1.6.0 #93 profile + scope]`. Both
+-- tables keep the ENABLE + FORCE row-level security and tenant_isolation policy from #69.
 
 
 -- ══ 1.6.0 #97 ══ (reserved)

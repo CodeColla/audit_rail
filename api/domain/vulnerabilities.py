@@ -55,7 +55,8 @@ CLOSED_FALSE_POSITIVE = "FALSE_POSITIVE"
 
 #: Which tools a bundled profile runs. Used to build the runner job and to label scans.
 PROFILE_TOOLS = {"PORTS": ("naabu",), "TLS_WEB": ("naabu", "nuclei"),
-                 "FULL": ("naabu", "nuclei"), "CONTAINER_IMAGE": ("trivy",)}
+                 "FULL": ("naabu", "nuclei"), "CONTAINER_IMAGE": ("trivy",),
+                 "CUSTOM": ("naabu", "nuclei")}       # #93: naabu only for network templates
 
 
 @dataclass
@@ -286,7 +287,8 @@ def create_scan(conn, *, tenant_id: str, name: str, source: str, scan_date: str 
                 connector_id: str | None = None, schedule_id: str | None = None,
                 external_scan_id: str | None = None, scope_key: str | None = None,
                 covered_hosts: list[str] | None = None, created_by_user_id: str | None = None,
-                tool_versions: dict | None = None) -> str:
+                tool_versions: dict | None = None, scope: dict | None = None,
+                scope_digest: str | None = None) -> str:
     """Insert a vuln_scans row and return its id. `scope_key` defaults to the source, so two
     pulls from the same connector are "the same scope" for the auto-close rule."""
     sid, now = str(uuid.uuid4()), now_iso()
@@ -301,7 +303,9 @@ def create_scan(conn, *, tenant_id: str, name: str, source: str, scan_date: str 
         covered_hosts=sorted({h.strip().lower() for h in covered_hosts or [] if h and h.strip()}),
         scan_date=scan_date or now, started_at=now if status == "RUNNING" else None,
         tool_versions=tool_versions or {}, counts={}, created_by_user_id=created_by_user_id,
-        created_at=now, updated_at=now))
+        created_at=now, updated_at=now,
+        # Only when given: a None would be stored as JSON null, not SQL NULL.
+        **({"scope": scope, "scope_digest": scope_digest} if scope is not None else {})))
     return sid
 
 

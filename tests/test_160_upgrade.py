@@ -44,6 +44,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #87]
     "87-network-diagrams.sql",
     # [1.6.0 #93]
+    "93-vapt-custom-scope.sql",
     # [1.6.0 #97]
     # [1.6.0 #95]
     # [1.6.0 #92]

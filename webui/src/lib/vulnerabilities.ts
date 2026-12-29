@@ -50,6 +50,9 @@ export type Scan = {
     closed?: number; by_severity?: Partial<Record<Severity, number>> };
   error: string | null; created_by_name: string | null; created_at: string; schedule_id: string | null;
   covered_hosts: string[];
+  /** #93: a CUSTOM scan's selection, with what the scanner resolved it to. */
+  scope: (VaptScope & { index_version?: string | null; resolved_count?: number | null }) | null;
+  scope_digest: string | null;
 };
 
 export type ScanDetailRow = Scan & {
@@ -67,6 +70,7 @@ export type Target = {
 export type Schedule = {
   id: string; name: string; profile: string; frequency: "WEEKLY" | "MONTHLY" | "QUARTERLY";
   next_run_at: string; last_run_at: string | null; enabled: boolean; target_ids: string[];
+  scope: VaptScope | null;
 };
 
 export type SlaPolicy = { severity: Severity; days: number | null; default: number | null; overridden: boolean };
@@ -76,6 +80,38 @@ export type VaptStatus = {
   health: { status: string; versions?: Record<string, string | null> } | null; health_error: string | null;
   profiles: { key: string; description: string }[];
 };
+
+/** #93: a CUSTOM selection. Templates carrying any tag or in any category (limited to the
+ *  severities, if any; severities alone mean every template of those severities), plus each
+ *  template picked by id. The scanner checks it against its own template index. */
+export type VaptScope = {
+  tags: string[]; severities: NucleiSeverity[]; categories: string[]; template_ids: string[];
+};
+export type NucleiSeverity = "info" | "low" | "medium" | "high" | "critical";
+export const NUCLEI_SEVERITIES: NucleiSeverity[] = ["critical", "high", "medium", "low", "info"];
+export const EMPTY_SCOPE: VaptScope = { tags: [], severities: [], categories: [], template_ids: [] };
+export type NucleiTemplate = {
+  id: string; name: string; severity: NucleiSeverity; tags: string[]; category: string;
+  protocols: string[]; description: string;
+};
+export type TemplatePage = { index_version: string; total: number; offset: number; limit: number; items: NucleiTemplate[] };
+export type TemplateFacets = {
+  index_version: string; total: number; tags: { tag: string; count: number }[];
+  categories: { category: string; count: number }[]; severities: { severity: NucleiSeverity; count: number }[];
+  excluded: { reason: string; count: number }[]; unsafe_tags: string[];
+};
+export type ScopeResolution = { selection: VaptScope; resolved: number; network: boolean; index_version: string };
+/** Above this many templates a custom scan is close to FULL; the picker says so. */
+export const CUSTOM_LARGE = 500;
+export const scopeEmpty = (s: VaptScope) =>
+  !s.tags.length && !s.severities.length && !s.categories.length && !s.template_ids.length;
+export function scopeSummary(s: VaptScope | null | undefined): string {
+  if (!s) return "";
+  const n = (k: number, one: string, many: string) => (k ? `${k} ${k === 1 ? one : many}` : "");
+  return [n(s.template_ids.length, "template", "templates"), n(s.tags.length, "tag", "tags"),
+    n(s.categories.length, "category", "categories"),
+    s.severities.length ? `severity ${s.severities.join("/")}` : ""].filter(Boolean).join(", ");
+}
 
 export const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 export const SEV_LABEL: Record<Severity, string> = {
@@ -112,6 +148,7 @@ export const SCAN_TONE: Record<ScanStatus, string> = {
 
 export const PROFILE_LABEL: Record<string, string> = {
   PORTS: "Ports", TLS_WEB: "TLS & web", FULL: "Full (non-intrusive)", CONTAINER_IMAGE: "Container image",
+  CUSTOM: "Custom (handpicked templates)",
 };
 
 export const SOURCE_LABEL: Record<string, string> = {

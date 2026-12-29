@@ -302,6 +302,8 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
                        ("asset_documents", "asset_id"),
                        ("soa_clause_documents", "clause_id"))],
     # [1.6.0 #93 columns]
+    *[(tbl, col, "-- add the columns by hand: psql -f db/migrations/93-vapt-custom-scope.sql")
+      for tbl, col in (("vuln_scans", "scope_digest"), ("vuln_scan_schedules", "scope"))],
     # [1.6.0 #97 columns]
     # [1.6.0 #95 columns]
     # [1.6.0 #92 columns]

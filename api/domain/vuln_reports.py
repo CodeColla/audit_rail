@@ -132,6 +132,33 @@ def sla_report_pdf(conn, tenant_id: str, rows: list[dict], policy: dict, today: 
     return _pdf(conn, tenant_id, "Vulnerability SLA report", body, today)
 
 
+def _scope_tested(scan: dict) -> list[str]:
+    """#93: exactly what a bundled scan looked for, so an auditor need not ask."""
+    if scan.get("source") != "BUNDLED_VAPT" or not scan.get("profile"):
+        return []
+    from api.domain import vapt
+    out = ["", "## Scope tested", ""]
+    scope = scan.get("scope") or {}
+    if scan["profile"] != "CUSTOM":
+        out.append(f"Preset profile **{scan['profile']}**: {_md(vapt.PROFILES.get(scan['profile']))}")
+        return out
+    out.append("Custom selection of Nuclei templates: every template carrying a listed tag or in "
+               "a listed category (limited to the listed severities, if any), plus each template "
+               "listed by id. Code, headless and intrusive, DoS, fuzzing and brute-force templates "
+               "are excluded by design and never run.")
+    out.append("")
+    for key, label in (("tags", "Tags"), ("categories", "Categories"),
+                       ("severities", "Severities"), ("template_ids", "Templates by id")):
+        vals = scope.get(key) or []
+        out.append(f"- **{label}** ({len(vals)}): {_md(', '.join(vals)) if vals else 'none'}")
+    out.append(f"- **Template index version**: {_md(scope.get('index_version') or 'not reported')}")
+    count = scope.get("resolved_count")
+    out.append(f"- **Templates resolved**: {_md(count if count is not None else 'not reported')}")
+    if scan.get("scope_digest"):
+        out.append(f"- **Selection digest** (sha256): {_md(scan['scope_digest'])}")
+    return out
+
+
 def scan_report_pdf(conn, tenant_id: str, scan: dict) -> bytes:
     v, occ = t("vulnerabilities"), t("vulnerability_occurrences")
     rows = [dict(r) for r in conn.execute(
@@ -152,6 +179,7 @@ def scan_report_pdf(conn, tenant_id: str, scan: dict) -> bytes:
             f"{counts.get('reopened', 0)} | {counts.get('closed', 0)} |", "",
             "| " + " | ".join(vm.SEVERITIES) + " |", "|" + "---|" * len(vm.SEVERITIES),
             "| " + " | ".join(str(by_sev.get(s, 0)) for s in vm.SEVERITIES) + " |"]
+    body += _scope_tested(scan)
     if tv:
         body += ["", "## Scanner", ""]
         for k in sorted(tv):

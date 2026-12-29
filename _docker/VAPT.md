@@ -80,8 +80,49 @@ grep -rin nmap _docker/dockerfile/ _docker/vapt/ _docker/compose/   # must print
 | `TLS_WEB`         | naabu, Nuclei | web ports, then TLS / HTTP header / misconfig templates   |
 | `FULL`            | naabu, Nuclei | top 1000 ports, then every non-intrusive template         |
 | `CONTAINER_IMAGE` | Trivy         | image OS-package and library CVEs, misconfigurations      |
+| `CUSTOM`          | (naabu), Nuclei | the Nuclei templates you handpick (see below); naabu's top 1000 ports first only if a picked template is network/tcp |
 
 Intrusive, DoS, fuzzing and brute-force templates are always excluded. Scans run one at a time.
+
+### Custom scope (`CUSTOM`, #93)
+
+**Vulnerabilities → Scans → Start scan → Custom / handpick templates** opens a searchable picker
+(keyword, category, tag, severity) over the templates baked into the image. A selection is:
+templates carrying any chosen **tag** or in any chosen **category** (`http/cves`, `ssl`,
+`network/detection`, …), limited to the chosen **severities** if any (severities alone select
+every template of those severities), plus each template ticked **by id** (at most 2,000). The
+picker shows how many templates that resolves to, warns above 500 ("close to FULL"), and the
+selection is stored on the scan (`vuln_scans.scope`, `scope_digest`) and on its schedule, and
+printed in the report PDF under **Scope tested** together with the template index version and the
+resolved count. Each distinct selection is its own scope for the re-scan auto-close rule
+(`scope_key = vapt:CUSTOM:<digest>`), so one selection never closes what another did not test.
+
+**Never selectable, with no override:** templates tagged `intrusive`, `dos`, `fuzz`, `fuzzing`,
+`bruteforce` or `brute-force`; `code/` and `headless/` templates (they need `-code` /
+`-headless`, which the runner never passes); `workflows/` (they load further templates by
+reference), `dast/` (needs `-dast`) and `file/` (reads the scanner's own disk); templates with no
+known severity; and any id that appears twice.
+
+**How the index is built.** At image build time, the fetch stage runs
+`_docker/vapt/build_index.py` (PyYAML, build stage only) over the pinned templates snapshot and
+writes `/opt/nuclei-templates/.auditrail-index.json` next to `.version`: id, name, severity, tags,
+category, protocol, relative path, a short description and an `excluded` reason per template. The
+runner reads only that JSON (its runtime stays standard-library only, on a read-only root
+filesystem) and serves it as `GET /v1/templates`, `GET /v1/templates/facets` and
+`POST /v1/templates/resolve`; the API proxies them as `GET /vulnerabilities/vapt/templates`,
+`/vapt/templates/facets` and `POST /vapt/templates/resolve` (`vulnerabilities.view`, cached 10
+minutes), and starting a CUSTOM scan stays `vulnerabilities.approve`. If someone replaces the
+templates without rebuilding, `.version` no longer matches the index and the runner refuses CUSTOM
+jobs and the catalogue until the image is rebuilt.
+
+**How a CUSTOM job runs.** A client sends ids, tags, categories and severities, never paths. The
+runner checks every one against the index (unknown id, excluded id, unsafe tag, `code/` or
+`headless/` category → HTTP 400), maps ids to the indexed relative paths, checks each resolves
+inside `/opt/nuclei-templates`, and passes them as explicit `-t <path>` arguments. Everything else
+is unchanged and always appended: `-etags intrusive,dos,fuzz,fuzzing,bruteforce,brute-force`,
+`-exclude-severity unknown`, `-rl 50 -c 10`, `-ni -duc`, and the allow-list and deny-list checks.
+`-itags` / `-include-templates` (which override `-etags`) are never passed, and the runner refuses
+to build a command containing them.
 
 ## Security model
 
