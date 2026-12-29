@@ -11,6 +11,9 @@ Rules (the project owner, 17 Dec 2026, and docs/plans/32-plan.md):
 * Anyone holding access_reviews.edit decides any entry. No per-source or per-entry reviewers.
 * REVOKE is only recorded. Once the access is removed in the source system the entry is marked
   actioned with a note. No follow-up task is created. An actioned entry's decision is frozen.
+  [1.6.0 #85] Except for entries built from the access register (Decision 8, 29 Dec 2026): their
+  grant follows the decision (REVOKE -> PENDING_REVOKE, actioned -> REVOKED, a REVOKE changed
+  before it is actioned -> ACTIVE). CSV / xlsx entries are unchanged.
 * Status: DRAFT -> IN_PROGRESS -> PENDING_ACTIONS (un-actioned revokes remain) or COMPLETED.
   PENDING_ACTIONS becomes COMPLETED when the last revoke is actioned. DRAFT and IN_PROGRESS can
   be CANCELLED. Completing is blocked while any entry is PENDING or ESCALATE; DEFER is allowed.
@@ -37,6 +40,7 @@ from api.core.database import engine, get_conn, t
 from api.core.logging import logger
 from api.core.permissions import MODULE_LABELS, load_permissions, require
 from api.core.util import IsoDate, StrictModel, now_iso
+from api.domain import access_register as reg
 from api.domain import access_reviews as ar
 from api.domain import email_outbox
 from api.rendering import branding, docx_export, render
@@ -328,6 +332,11 @@ class DecideIn(StrictModel):
 
 class ActionedIn(StrictModel):
     note: str = Field(min_length=1, max_length=2000)
+
+
+class FromRegisterIn(StrictModel):                                  # [1.6.0 #85]
+    #: Application ids, or "all" for every ACTIVE application.
+    application_ids: list[str] | str
 
 
 # --------------------------------------------------------------- campaigns
@@ -657,6 +666,90 @@ async def import_source(campaign_id: str, file: UploadFile = File(...),
             "flagged": result["flagged"]}
 
 
+# [1.6.0 #85] A source per application, built from its ACTIVE grants instead of an uploaded file.
+@router.post("/{campaign_id}/sources/from-register", status_code=201)
+def import_from_register(campaign_id: str, body: FromRegisterIn,
+                         user: Principal = Depends(require("access_reviews", "edit"))):
+    _also_require(user, "access_register", "view")
+    if (isinstance(body.application_ids, str) and body.application_ids != "all") \
+            or not body.application_ids or len(body.application_ids) > 500:
+        raise HTTPException(400, 'application_ids must be a list of ids (up to 500) or "all"')
+    every = body.application_ids == "all"
+    try:
+        with engine.begin() as conn:
+            camp = _campaign(conn, user.tenant_id, campaign_id, lock=True)
+            if camp["status"] not in OPEN_FOR_IMPORT:
+                raise HTTPException(409, "accounts can only be imported into a draft or in-progress review")
+            a, g, s = t("applications"), t("application_access_grants"), t("access_review_sources")
+            q = select(a.c.id, a.c.name, a.c.status).where(a.c.tenant_id == user.tenant_id)
+            q = q.where(a.c.status == "ACTIVE") if every else q.where(a.c.id.in_(list(body.application_ids)))
+            apps = {r["id"]: dict(r) for r in conn.execute(q.order_by(func.lower(a.c.name))).mappings()}
+            if not every:
+                if missing := [i for i in body.application_ids if i not in apps]:
+                    raise HTTPException(404, f"{len(missing)} application(s) not found in the access register")
+                if retired := [x["name"] for x in apps.values() if x["status"] != "ACTIVE"]:
+                    raise HTTPException(409, f"retired applications cannot be reviewed: {', '.join(retired)}")
+            have = {r[0] for r in conn.execute(select(s.c.connector_ref).where(
+                s.c.tenant_id == user.tenant_id, s.c.campaign_id == campaign_id,
+                s.c.connector_ref.in_([f"{reg.REF_PREFIX}{i}" for i in apps] or [""])))}
+            if have and not every:
+                raise HTTPException(409, "this review already holds the register accounts of "
+                                         f"{len(have)} of those application(s)")
+            grants: dict[str, list[dict]] = {}
+            for r in conn.execute(select(g).where(
+                    g.c.tenant_id == user.tenant_id, g.c.status == "ACTIVE",
+                    g.c.application_id.in_([i for i in apps if f"{reg.REF_PREFIX}{i}" not in have] or [""]))
+                    .order_by(func.lower(g.c.account_name), g.c.id)).mappings():
+                grants.setdefault(r["application_id"], []).append(dict(r))
+            if not grants:
+                raise HTTPException(409, "no active access in the register to review for "
+                                         + ("those applications" if not every else "any application not already in this review"))
+            now = now_iso()
+            sources, entries, flags, links = [], [], [], []
+            for app_id, rows in grants.items():
+                sid = str(uuid.uuid4())
+                sources.append({"id": sid, "tenant_id": user.tenant_id, "campaign_id": campaign_id,
+                                "name": apps[app_id]["name"][:120], "source_file_id": None,
+                                "connector_ref": f"{reg.REF_PREFIX}{app_id}", "imported_at": now,
+                                "created_at": now})
+                for en in reg.entries_from_grants(conn, user.tenant_id, rows):
+                    eid = str(uuid.uuid4())
+                    entries.append({
+                        "id": eid, "tenant_id": user.tenant_id, "campaign_id": campaign_id,
+                        "source_id": sid, "person_id": en["person_id"], "email": en["email"],
+                        "account_name": en["account_name"], "roles": en["roles"],
+                        "is_admin": en["is_admin"], "mfa_status": en["mfa_status"],
+                        "account_type": en["account_type"], "last_login": en["last_login"],
+                        "decision": "PENDING", "created_at": now, "updated_at": now})
+                    flags += [{"tenant_id": user.tenant_id, "entry_id": eid, "code": c, "reason": why}
+                              for c, why in en["flags"]]
+                    links.append({"tenant_id": user.tenant_id, "entry_id": eid,
+                                  "grant_id": en["grant_id"], "created_at": now})
+            conn.execute(insert(s), sources)
+            conn.execute(insert(t("access_review_entries")), entries)
+            if flags:
+                conn.execute(insert(t("access_review_entry_flags")), flags)
+            conn.execute(insert(t("application_access_review_links")), links)
+            c = t("access_review_campaigns")
+            conn.execute(update(c).where(c.c.id == campaign_id, c.c.tenant_id == user.tenant_id)
+                         .values(updated_at=now))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"access review from-register import failed for {campaign_id}: {e}")
+        raise HTTPException(500, "could not add the register accounts — try again")
+    out = {"sources": len(sources), "created": len(entries),
+           "matched": sum(1 for x in entries if x["person_id"]),
+           "flagged": len({f["entry_id"] for f in flags}), "skipped_applications": len(have)}
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="access_review.source_imported", entity_type="access_review_campaign",
+                 entity_id=campaign_id,
+                 detail={"from": "access_register", "source_ids": [x["id"] for x in sources],
+                         "application_ids": sorted(grants), "entries": out["created"],
+                         "matched": out["matched"], "flagged": out["flagged"]})
+    return out
+
+
 @router.delete("/{campaign_id}/sources/{source_id}")
 def remove_source(campaign_id: str, source_id: str,
                   user: Principal = Depends(require("access_reviews", "edit"))):
@@ -756,6 +849,9 @@ def decide(campaign_id: str, entry_id: str, body: DecideIn,
             conn.execute(update(e).where(e.c.id == entry_id, e.c.tenant_id == user.tenant_id)
                          .values(decision=body.decision, decision_note=note,
                                  decided_by_person_id=pid, decided_at=now, updated_at=now))
+            grant_status = reg.on_decision(                         # [1.6.0 #85]
+                conn, user.tenant_id, entry_id=entry_id, campaign_id=campaign_id,
+                decision=body.decision, note=note, actor_user_id=user.user_id)
     except HTTPException:
         raise
     except Exception as ex:
@@ -766,7 +862,16 @@ def decide(campaign_id: str, entry_id: str, body: DecideIn,
                  entity_id=entry_id,
                  detail={"campaign_id": campaign_id, "decision": body.decision,
                          "previous": entry["decision"]})
-    return {"id": entry_id, "decision": body.decision, "decided_at": now}
+    _log_grant_status(user, campaign_id, entry_id, grant_status)    # [1.6.0 #85]
+    return {"id": entry_id, "decision": body.decision, "decided_at": now, "grant_status": grant_status}
+
+
+def _log_grant_status(user: Principal, campaign_id: str, entry_id: str, status: str | None) -> None:
+    """[1.6.0 #85] The register side of a decision, in the activity log (ids only)."""
+    if status:
+        activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                     action="access_register.grant_status_changed", entity_type="access_review_entry",
+                     entity_id=entry_id, detail={"campaign_id": campaign_id, "status": status})
 
 
 @router.post("/{campaign_id}/entries/{entry_id}/revoke-actioned")
@@ -792,6 +897,9 @@ def revoke_actioned(campaign_id: str, entry_id: str, body: ActionedIn,
             conn.execute(update(e).where(e.c.id == entry_id, e.c.tenant_id == user.tenant_id)
                          .values(revocation_actioned_at=now, revocation_actioned_by_person_id=pid,
                                  revocation_note=note, updated_at=now))
+            grant_status = reg.on_revoke_actioned(                  # [1.6.0 #85]
+                conn, user.tenant_id, entry_id=entry_id, campaign_id=campaign_id, note=note,
+                actioned_at=now, actor_user_id=user.user_id)
             status = _close_if_actioned(conn, user, camp)
     except HTTPException:
         raise
@@ -801,11 +909,13 @@ def revoke_actioned(campaign_id: str, entry_id: str, body: ActionedIn,
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="access_review.revoke_actioned", entity_type="access_review_entry",
                  entity_id=entry_id, detail={"campaign_id": campaign_id})
+    _log_grant_status(user, campaign_id, entry_id, grant_status)    # [1.6.0 #85]
     if status == "COMPLETED" and camp["status"] != "COMPLETED":
         activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                      action="access_review.completed", entity_type="access_review_campaign",
                      entity_id=campaign_id, detail={"status": "COMPLETED", "trigger": "last revoke actioned"})
-    return {"id": entry_id, "revocation_actioned_at": now, "campaign_status": status}
+    return {"id": entry_id, "revocation_actioned_at": now, "campaign_status": status,
+            "grant_status": grant_status}
 
 
 # --------------------------------------------------------------- evidence pack

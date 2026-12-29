@@ -20,7 +20,7 @@ import datetime as dt
 import functools
 import io
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
@@ -188,13 +188,24 @@ def _bundled_state(conn, tenant_id: str) -> dict:
     reason = srv.bundled_reason(tenant_id)
     row = srv.bundled_connector(conn, tenant_id) if reason is None else None
     enabled = bool(row and row["status"] in ("ACTIVE", "ERROR"))
+    config = (row.get("config") or {}) if row else {}
+    try:
+        main_site_url, main_site_problem = srv.main_site_url(), None
+    except srv.BundledError as e:
+        main_site_url, main_site_problem = None, e.message
+    custom_pem = config.get("agent_custom_ca_pem")
     return {"available": reason is None, "reason": reason, "enabled": enabled,
             "connector_id": row["id"] if row else None,
             "status": row["status"] if row else None,
-            "server_url": (row.get("config") or {}).get("server_url") if row else None,
-            "lan_host": (row.get("config") or {}).get("lan_host") if row else None,
+            "server_url": config.get("server_url") if row else None,
+            "lan_host": config.get("lan_host") if row else None,
             "public_url": srv.public_url() or None,
-            "agent_port": settings.agent_port}
+            "agent_port": settings.agent_port,
+            # [1.6.0 #96] the 443 transport
+            "relay_enabled": srv.relay_enabled(),
+            "main_site_url": main_site_url, "main_site_problem": main_site_problem,
+            "custom_ca_sha256": srv.pem_sha256(custom_pem),
+            "custom_ca_certs": srv.describe_ca_bundle(custom_pem)}
 
 
 # ── reports (declared before /{host_id}) ───────────────────────────────────────────────
@@ -341,18 +352,79 @@ def reissue_cert(body: EnableIn, user: Principal = Depends(require("connectors",
         raise HTTPException(e.status, e.message)
 
 
+class CustomCaIn(StrictModel):
+    pem: str = Field(min_length=1, max_length=srv.MAX_CA_PEM)
+
+
+def _bundled_for_ca(conn, tenant_id: str) -> dict:
+    if srv.bundled_reason(tenant_id):
+        raise HTTPException(404, "the bundled Fleet is not available to this organisation")
+    row = srv.bundled_connector(conn, tenant_id)
+    if row is None or row["status"] not in ("ACTIVE", "ERROR"):
+        raise HTTPException(409, "Enable the bundled Fleet in Integrations first.")
+    return row
+
+
+@router.put("/bundled/custom-ca")
+@_safe("set custom agent CA")
+def set_custom_ca(body: CustomCaIn, user: Principal = Depends(require("connectors", "edit"))):
+    """A company CA for 443 packages whose site certificate comes from an internal CA. A CA
+    certificate is public, so it lives in the connector's config, not its credentials."""
+    try:
+        pem, certs = srv.custom_ca_bundle(body.pem)
+    except srv.BundledError as e:
+        raise HTTPException(e.status, e.message)
+    c = t("connectors")
+    with engine.begin() as conn:
+        row = _bundled_for_ca(conn, user.tenant_id)
+        config = {**(row.get("config") or {}), "agent_custom_ca_pem": pem}
+        conn.execute(update(c).where(c.c.id == row["id"], c.c.tenant_id == user.tenant_id)
+                     .values(config=config))
+    sha = srv.pem_sha256(pem)
+    logger.info(f"custom agent CA set for tenant {user.tenant_id}: sha256={sha}")
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="server.custom_ca_set", entity_type="connector", entity_id=row["id"],
+                 detail={"sha256": sha, "certificates": [x["sha256"] for x in certs]})
+    return {"custom_ca_sha256": sha, "custom_ca_certs": certs}
+
+
+@router.delete("/bundled/custom-ca")
+@_safe("clear custom agent CA")
+def clear_custom_ca(user: Principal = Depends(require("connectors", "edit"))):
+    """Packages already built keep the CA baked into them; only new CUSTOM builds stop."""
+    c = t("connectors")
+    with engine.begin() as conn:
+        row = _bundled_for_ca(conn, user.tenant_id)
+        config = dict(row.get("config") or {})
+        old = srv.pem_sha256(config.pop("agent_custom_ca_pem", None))
+        if old:
+            conn.execute(update(c).where(c.c.id == row["id"], c.c.tenant_id == user.tenant_id)
+                         .values(config=config))
+    if old:
+        logger.info(f"custom agent CA cleared for tenant {user.tenant_id}: sha256={old}")
+        activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                     action="server.custom_ca_cleared", entity_type="connector",
+                     entity_id=row["id"], detail={"sha256": old})
+    return {"ok": True, "cleared": bool(old)}
+
+
 # ── enrolment packages ─────────────────────────────────────────────────────────────────
 
 class EnrollmentIn(StrictModel):
     os: str = Field(pattern="^(DEB|RPM|MSI|PKG)$")
     label: str = Field(min_length=1, max_length=120)
+    # [1.6.0 #96] How the package reaches Fleet, and what it trusts (default: by transport).
+    transport: Literal["MAIN_SITE", "AGENT_PORT"] = "MAIN_SITE"
+    ca_mode: Literal["SYSTEM", "CUSTOM", "INTERNAL"] | None = None
+    # AGENT_PORT only: which of the gateway certificate's LAN names the package uses.
     lan_host: str | None = Field(None, max_length=255)
 
 
 _ENR_COLUMNS = ("id", "connector_id", "label", "package_os", "lan_host", "status",
                 "package_sha256", "orbit_version", "osquery_version", "build_error",
                 "download_expires_at", "max_downloads", "download_count", "last_downloaded_at",
-                "created_by_user_id", "created_at", "updated_at", "revoked_at")
+                "created_by_user_id", "created_at", "updated_at", "revoked_at",
+                "transport", "fleet_url", "ca_mode", "ca_sha256")
 
 
 def _enrollment(conn, tenant_id: str, enrollment_id: str) -> dict:
@@ -408,6 +480,49 @@ def _link(row: dict, tenant_id: str, token: str) -> dict:
             "ca_pem": f"{base}/ca.pem"}
 
 
+def _transport(body: EnrollmentIn, bundled: dict) -> dict:
+    """The package's URL and trust, decided before anything is stored."""
+    ca_mode = body.ca_mode or srv.DEFAULT_CA_MODE[body.transport]
+    if ca_mode not in srv.TRANSPORT_CA_MODES[body.transport]:
+        raise HTTPException(400, "through the main site a package trusts the agent's bundled CA "
+                                 "store (SYSTEM) or a custom CA (CUSTOM); the dedicated agent "
+                                 "port uses AuditRail's internal CA (INTERNAL)")
+    config = bundled.get("config") or {}
+    lan_host = (body.lan_host or "").strip() or None
+    if body.transport == "MAIN_SITE":
+        if lan_host:
+            raise HTTPException(400, "lan_host applies only to the dedicated agent port (AGENT_PORT)")
+        if not srv.relay_enabled():
+            raise HTTPException(409, "The agent relay is off on this server (AGENT_RELAY_ENABLED="
+                                     "false). Use the dedicated agent port, or turn the relay on.")
+        try:
+            url = srv.main_site_url()
+        except srv.BundledError as e:
+            raise HTTPException(e.status, e.message)
+    else:
+        known = srv.split_hosts(config.get("lan_host") or "") if config.get("lan_host") else []
+        try:
+            chosen = srv.split_hosts(lan_host)[0] if lan_host else (known[0] if known else None)
+        except srv.BundledError as e:
+            raise HTTPException(e.status, e.message)
+        if chosen is None:
+            raise HTTPException(409, "the bundled Fleet has no LAN host name — enable it again")
+        if chosen not in known:
+            raise HTTPException(400, f"{chosen} is not on the gateway certificate "
+                                     f"({', '.join(known)}). Add it under Integrations → Fleet "
+                                     "(new gateway certificate) first.")
+        lan_host, url = chosen, srv.agent_server_url("AGENT_PORT", chosen)
+    sha = None
+    if ca_mode == "CUSTOM":
+        sha = srv.pem_sha256(config.get("agent_custom_ca_pem"))
+        if not sha:
+            raise HTTPException(409, "Upload the custom CA certificate first.")
+    elif ca_mode == "INTERNAL":
+        sha = srv.pem_sha256(config.get("agent_ca_pem"))
+    return {"transport": body.transport, "fleet_url": url, "ca_mode": ca_mode, "ca_sha256": sha,
+            "lan_host": lan_host}
+
+
 @router.post("/enrollments", status_code=201)
 @_safe("create enrolment package")
 def create_enrollment(body: EnrollmentIn, background: BackgroundTasks,
@@ -417,17 +532,19 @@ def create_enrollment(body: EnrollmentIn, background: BackgroundTasks,
     ae = t("agent_enrollments")
     with engine.begin() as conn:
         bundled = _bundled_or_409(conn, user.tenant_id)
+        how = _transport(body, bundled)
         conn.execute(insert(ae).values(
             id=eid, tenant_id=user.tenant_id, connector_id=bundled["id"], label=body.label.strip(),
-            package_os=body.os, lan_host=(body.lan_host or "").strip() or None, status="BUILDING",
+            package_os=body.os, status="BUILDING",
             download_token_hash=srv.token_hash(token),
             download_expires_at=_expiry(), max_downloads=settings.agent_max_downloads,
-            created_by_user_id=user.user_id))
+            created_by_user_id=user.user_id, **how))
         row = _enrollment(conn, user.tenant_id, eid)
     background.add_task(srv.build_enrollment, user.tenant_id, eid)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="server.enrollment_created", entity_type="agent_enrollment", entity_id=eid,
-                 detail={"os": body.os, "label": body.label.strip()})
+                 detail={"os": body.os, "label": body.label.strip(), "transport": how["transport"],
+                         "fleet_url": how["fleet_url"], "ca_mode": how["ca_mode"]})
     return {**_public_enrollment(row), "link": _link(row, user.tenant_id, token)}
 
 

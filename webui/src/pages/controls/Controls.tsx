@@ -14,7 +14,13 @@ type Control = {
   applicability: string; reactivation_trigger: string | null; stock_response: string | null;
   domain_code: string; domain_name: string; mapped_count: number;
   evidence_count: number; document_count: number;
+  // #86: the reason a dormant control is out of scope, and what the scope profile's rules say
+  out_of_scope_reason: string | null;
+  scope_suggestion: { applicable: boolean; reason: string } | null;
 };
+type ScopeFilter = "in" | "out" | "all";
+const SCOPE_FILTERS: { v: ScopeFilter; label: string }[] = [
+  { v: "in", label: "In scope" }, { v: "out", label: "Out of scope" }, { v: "all", label: "All" }];
 type Xwalk = {
   columns: { id: string; bank_name: string; version_label: string }[];
   rows: { control_id: string; code: string; statement: string; domain_code: string; cells: Record<string, string[]> }[];
@@ -119,10 +125,12 @@ export default function Controls() {
   const nav = useNavigate();
   const [tab, setTab] = useState<"framework" | "crosswalk">("framework");
   const [domain, setDomain] = useState<string>("");
+  const [scope, setScope] = useState<ScopeFilter>("in");
   const [adding, setAdding] = useState(false);
 
   const domains = useQuery({ queryKey: ["domains"], queryFn: () => get<Domain[]>("/library/domains") });
-  const controls = useQuery({ queryKey: ["controls", domain], queryFn: () => get<Control[]>(`/library/controls${domain ? `?domain_code=${domain}` : ""}`) });
+  const controls = useQuery({ queryKey: ["controls", domain, scope],
+    queryFn: () => get<Control[]>(`/library/controls?scope=${scope}${domain ? `&domain_code=${domain}` : ""}`) });
   const xwalk = useQuery({ queryKey: ["crosswalk"], queryFn: () => get<Xwalk>("/library/crosswalk"), enabled: tab === "crosswalk" });
   const total = useMemo(() => (domains.data ?? []).reduce((s, d) => s + d.control_count, 0), [domains.data]);
   const openControl = (id: string) => nav(`/controls/view/${id}`);
@@ -170,6 +178,20 @@ export default function Controls() {
             ))}
           </div>
 
+          <div className="flex min-w-0 flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-bd bg-paper p-0.5" role="group" aria-label="Scope">
+              {SCOPE_FILTERS.map((o) => (
+                <button key={o.v} onClick={() => setScope(o.v)} aria-pressed={scope === o.v}
+                  className={cn("rounded px-3 py-1 text-label font-medium",
+                    scope === o.v ? "bg-[rgba(249,115,22,0.09)] text-ink" : "text-txt2 hover:bg-canvas")}>{o.label}</button>
+              ))}
+            </div>
+            <span className="text-caption text-txt3">
+              Out-of-scope controls are dormant: kept, with their reason, but out of the way.{" "}
+              {can("soa", "view") && <Link to="/scope" className="text-accent hover:underline">Scope & SoA profile</Link>}
+            </span>
+          </div>
           {controls.isLoading ? <Loading /> : (
             // #20 S7. Client-side sort over the fetched list. The default order is still the
             // server's (domain, natural code), and the Ref sort uses the same natural order.
@@ -177,7 +199,7 @@ export default function Controls() {
               rows={controls.data ?? []}
               getId={(c) => c.id}
               onRowClick={(c) => openControl(c.id)}
-              emptyMessage="No controls in this domain."
+              emptyMessage={scope === "out" ? "No out-of-scope controls here." : "No controls in this domain."}
               columns={[
                 {
                   key: "ref", label: "Ref", className: "font-mono font-semibold",
@@ -188,7 +210,12 @@ export default function Controls() {
                   key: "control", label: "Control", className: "font-medium",
                   sortValue: (c) => c.statement,
                   render: (c) => <>{c.statement}
-                    {c.applicability !== "applicable" && <span className="ml-2 rounded bg-na-bg px-1.5 py-0.5 text-micro text-na">dormant</span>}</>,
+                    {c.applicability !== "applicable" && <span className="ml-2 rounded bg-na-bg px-1.5 py-0.5 text-micro text-na">dormant</span>}
+                    {c.out_of_scope_reason && <span className="mt-0.5 block text-caption font-normal text-txt3">{c.out_of_scope_reason}</span>}
+                    {c.scope_suggestion && c.scope_suggestion.applicable !== (c.applicability === "applicable") && (
+                      <span className="mt-0.5 block text-caption font-normal text-warn" title={c.scope_suggestion.reason}>
+                        Scope profile suggests {c.scope_suggestion.applicable ? "bringing this into scope" : "taking this out of scope"}</span>
+                    )}</>,
                 },
                 {
                   key: "lifecycle", label: "Lifecycle", sortValue: (c) => lifecycleLabel(c),
@@ -214,6 +241,7 @@ export default function Controls() {
               ]}
             />
           )}
+          </div>
         </div>
       ) : (
         <>

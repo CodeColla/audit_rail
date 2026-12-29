@@ -28,7 +28,8 @@ export default function Signup() {
     setBusy(true); setErr("");
     try {
       await signup(f);
-      nav("/");
+      // #86: the optional scope step; it skips straight to the Dashboard in one click.
+      nav("/onboarding/scope");
     } catch (e: any) {
       setErr(errText(e, "Could not create the account."));
     } finally {

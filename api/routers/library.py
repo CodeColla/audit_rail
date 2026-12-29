@@ -17,6 +17,7 @@ from api.core.auth import Principal
 from api.core.permissions import require
 from api.core.database import engine, get_conn, t
 from api.core.util import StrictModel, evidence_status, natural_key, now_iso, today_iso
+from api.domain import scope_rules  # [1.6.0 #86]
 
 router = APIRouter(prefix="/library", tags=["library"])
 
@@ -74,6 +75,8 @@ def list_controls(
     applicability: str | None = Query(None, pattern="^(applicable|not_applicable)$"),
     include_retired: bool = Query(False),
     q: str | None = Query(None, description="search reference code and statement"),
+    # [1.6.0 #86] in = applicable, out = not applicable (dormant). `all` keeps the 1.5.0 answer.
+    scope: str = Query("all", pattern="^(in|out|all)$"),
     user: Principal = Depends(require("controls", "view")),
     conn=Depends(get_conn),
 ):
@@ -116,6 +119,9 @@ def list_controls(
         stmt = stmt.where(domains.c.code == domain_code)
     if applicability:
         stmt = stmt.where(controls.c.applicability == applicability)
+    if scope != "all":
+        stmt = stmt.where(controls.c.applicability
+                          == ("applicable" if scope == "in" else "not_applicable"))
     if q:
         # Both columns, because ControlPicker filtered on both client-side — a code-only
         # server predicate would be a behaviour regression, not a migration.
@@ -126,11 +132,22 @@ def list_controls(
     # (DPDP-2 before DPDP-10). Done here because there is no pagination to push into SQL.
     rows = [dict(r) for r in conn.execute(stmt).mappings()]
     rows.sort(key=lambda r: (r["_domain_order"], natural_key(r["code"])))
+    # [1.6.0 #86] what the scope rules say, so the list can flag a control the profile would
+    # change. Advisory only: it changes nothing until a proposal is applied.
+    verdicts = scope_rules.control_verdicts(conn, user.tenant_id)
     return [{**{k: v for k, v in r.items() if k != "_domain_order"},
              "mapped_count": counts.get(r["id"], 0),
              "evidence_count": evidence_counts.get(r["id"], 0),
-             "document_count": document_counts.get(r["id"], 0)}
+             "document_count": document_counts.get(r["id"], 0),
+             "out_of_scope_reason": r["na_justification"] if r["applicability"] == "not_applicable" else None,
+             "scope_suggestion": _suggestion(verdicts.get(r["id"]))}
             for r in rows]
+
+
+def _suggestion(v: dict | None) -> dict | None:
+    if not v or v["applicable"] is None:
+        return None
+    return {"applicable": v["applicable"], "reason": v["justification"]}
 
 
 @router.get("/controls/{control_id}")

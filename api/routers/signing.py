@@ -93,6 +93,26 @@ def _images_for_token(content: str, token: str) -> str:
                   lambda m: f"/api/sign/{token}/images/{m.group(1)}", content)
 
 
+def _diagram_png(conn, ver) -> str | None:
+    """#87: the file id of a DIAGRAM version's exported PNG, the picture a signer is shown in
+    place of the scene JSON (which a browser without the canvas cannot draw)."""
+    if ver["content_format"] != "DIAGRAM":
+        return None
+    sn = t("document_version_snapshots")
+    return conn.execute(select(sn.c.file_id).where(
+        sn.c.document_version_id == ver["id"], sn.c.format == "PNG")).scalar()
+
+
+def _diagram_fields(conn, ver, token: str) -> dict:
+    if ver["content_format"] != "DIAGRAM":
+        return {}
+    png = _diagram_png(conn, ver)
+    label = conn.execute(select(t("document_version_labels").c.label).where(
+        t("document_version_labels").c.document_version_id == ver["id"])).scalar()
+    return {"content": "", "diagram": {
+        "png_url": f"/api/sign/{token}/images/{png}" if png else None, "label": label}}
+
+
 def _load_attestation(conn, tok):
     """The signature row + its version, document and person, from an ATTEST token."""
     ds, dv, d, ppl = (t("document_signatures"), t("document_versions"),
@@ -162,10 +182,12 @@ def sign_page(token: str):
                     "signer_name": acc["requester_name"] or "",
                     "signer_email": acc["requester_email"],
                     "company": acc["requester_company"],
-                    "organisation": org, "requested_document": requested}
+                    "organisation": org, "requested_document": requested,
+                    **_diagram_fields(conn, ver, token)}
         _sig, ver, doc, person = _load_attestation(conn, tok)
         if ver["status"] != "PUBLISHED":            # a newer version has since superseded this one
             raise HTTPException(410, "This version has been superseded — ask for a fresh signing link.")
+        diagram = _diagram_fields(conn, ver, token)
     return {"kind": "ATTEST", "document_title": doc["title"],
             "classification": doc["classification"], "version_label": ver["version_label"],
             # the public page is the second place content is rendered; without the format
@@ -173,7 +195,7 @@ def sign_page(token: str):
             "content": _images_for_token(ver["content"] or "", token),
             "content_format": ver["content_format"],
             "consent_text": tok["consent_text"],
-            "signer_name": person["full_name"], "signer_email": person["email"]}
+            "signer_name": person["full_name"], "signer_email": person["email"], **diagram}
 
 
 @router.get("/{token}/images/{file_id}")
@@ -205,7 +227,8 @@ def sign_page_image(token: str, file_id: str):
                                      "signing link.")
         if not IMG_SRC_RE.match(f"/api/documents/images/{file_id}"):
             raise HTTPException(404, "image not found")
-        if f"/api/documents/images/{file_id}" not in (ver["content"] or ""):
+        if f"/api/documents/images/{file_id}" not in (ver["content"] or "") \
+                and file_id != _diagram_png(conn, ver):        # #87: a diagram shows its PNG
             raise HTTPException(404, "image not found")
         row = conn.execute(
             select(files.c.storage_key, files.c.mime_type).where(

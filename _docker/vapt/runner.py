@@ -532,12 +532,15 @@ def _run(job_id: str, cmd: list[str], *, timeout: int) -> int:
     return proc.returncode
 
 
-def _read(path: str) -> str:
+def _read(path: str) -> tuple[str, bool]:
+    """The tool's output, and whether it was cut at RESULT_LIMIT (then its last line may be a
+    fragment, which the API drops instead of failing the scan)."""
     try:
         with open(path, "rb") as fh:
-            return fh.read(RESULT_LIMIT).decode("utf-8", "replace")
+            data = fh.read(RESULT_LIMIT + 1)
     except OSError:
-        return ""
+        return "", False
+    return data[:RESULT_LIMIT].decode("utf-8", "replace"), len(data) > RESULT_LIMIT
 
 
 def _network_targets(targets: list[dict]) -> list[str]:
@@ -560,6 +563,7 @@ def _execute(job_id: str) -> None:
         tools = ("nuclei",)
     deadline = time.time() + JOB_TIMEOUT
     results: dict = {}
+    truncated: dict = {}
     steps = len(tools)
 
     def remaining() -> int:
@@ -584,7 +588,7 @@ def _execute(job_id: str) -> None:
             _run(job_id, ["naabu", "-list", hosts, *ports, *NAABU_RATE, "-scan-type", "c",
                           "-json", "-silent", "-no-color", "-disable-update-check", "-o", out],
                  timeout=remaining())
-            results["naabu"] = _read(out)
+            results["naabu"], truncated["naabu"] = _read(out)
         elif tool == "nuclei":
             urls = os.path.join(work, "urls.txt")
             lines = [x["value"] for x in targets if x["kind"] == "URL"]
@@ -594,7 +598,7 @@ def _execute(job_id: str) -> None:
             out = os.path.join(work, "nuclei.jsonl")
             _run(job_id, nuclei_command(profile, urls, out, job.get("templates")),
                  timeout=remaining())
-            results["nuclei"] = _read(out)
+            results["nuclei"], truncated["nuclei"] = _read(out)
         elif tool == "trivy":
             reports = []
             for n, x in enumerate(y for y in targets if y["kind"] == "IMAGE"):
@@ -605,13 +609,17 @@ def _execute(job_id: str) -> None:
                               "--skip-java-db-update", "--offline-scan", "--no-progress",
                               "--scanners", "vuln,misconfig", "--format", "json",
                               "--output", out, x["value"]], timeout=remaining())
-                raw = _read(out)
+                raw, _cut = _read(out)
                 if raw.strip():
                     reports.append(json.loads(raw))
             results["trivy"] = reports
     if job["status"] == "CANCELLED":
         return
-    job["results"] = {"tools": results, "versions": versions()}
+    truncated = {k: True for k, v in truncated.items() if v}
+    if truncated:
+        log(f"job {job_id}: output of {', '.join(sorted(truncated))} cut at {RESULT_LIMIT} bytes")
+    job["results"] = {"tools": results, "versions": versions(),
+                      **({"truncated": truncated} if truncated else {})}
     job["progress"] = 100
     job["status"] = "COMPLETED"
     job["finished_at"] = time.time()

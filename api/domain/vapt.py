@@ -19,6 +19,7 @@ AuditRail's own hosts (it knows them; the API does not).
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import ipaddress
 import json
 import re
@@ -193,11 +194,17 @@ def _set(tenant_id: str, scan_id: str, **values) -> None:
                      .values(updated_at=now_iso(), **values))
 
 
-def _fail(tenant_id: str, scan_id: str, message: str, *, log: bool = True) -> None:
+def _fail(tenant_id: str, scan_id: str, message: str, *, log: bool = True,
+          exception: BaseException | None = None) -> None:
     _set(tenant_id, scan_id, status="FAILED", error=message[:1000], finished_at=now_iso())
     if log:
+        detail = {"error": message[:300]}
+        if exception is not None:
+            # The class only, never str(e) (api/CLAUDE.md): enough to tell a DataError from
+            # a ParseError in the activity log without leaking SQL or payload text.
+            detail["exception"] = f"{type(exception).__module__}.{type(exception).__qualname__}"
         activity.log(tenant_id=tenant_id, actor_user_id=None, action="vulnerability.scan_failed",
-                     entity_type="vuln_scan", entity_id=scan_id, detail={"error": message[:300]})
+                     entity_type="vuln_scan", entity_id=scan_id, detail=detail)
 
 
 def _load(tenant_id: str, scan_id: str):
@@ -321,21 +328,32 @@ def poll(tenant_id: str, scan_id: str) -> str:
     except Exception as e:                                             # noqa: BLE001
         logger.error(f"vapt poll failed for scan {scan_id} (tenant {tenant_id}): {e!r}")
         try:
-            _fail(tenant_id, scan_id, "internal error while collecting the results")
+            _fail(tenant_id, scan_id, "internal error while collecting the results", exception=e)
         except Exception:                                              # noqa: BLE001
             pass
         return "FAILED"
+
+
+def truncated_tools(results: dict) -> list[str]:
+    """Tools whose output the runner cut at its size limit (`"truncated": {"nuclei": true}`)."""
+    flags = (results or {}).get("truncated") or {}
+    return sorted(k for k, v in flags.items() if v) if isinstance(flags, dict) else []
 
 
 def parse_results(results: dict):
     """Runner results → (items, scanned hosts). ParseError propagates."""
     from api.domain.vuln_parsers import naabu, nuclei, trivy
     tools = (results or {}).get("tools") or {}
+    cut = truncated_tools(results)
     items, scanned = [], set()
     for name, parser in (("naabu", naabu.parse), ("nuclei", nuclei.parse), ("trivy", trivy.parse)):
         raw = tools.get(name)
         if not raw:
             continue
+        # Only the JSONL tools can lose a partial last line and keep the rest; the runner
+        # parses Trivy's single JSON report itself, so a cut one never gets this far.
+        if name in cut and name != "trivy":
+            parser = functools.partial(parser, truncated=True)
         # Trivy writes one report per image, so a multi-image job sends a list of them.
         for one in (raw if name == "trivy" and isinstance(raw, list) else [raw]):
             if isinstance(one, (dict, list)):
@@ -357,6 +375,7 @@ def finish(tenant_id: str, scan_id: str, results: dict) -> vm.IngestResult | Non
     except ParseError as e:
         _fail(tenant_id, scan_id, f"the scanner's output could not be read: {e}")
         return None
+    cut = truncated_tools(results)
     s = t("vuln_scans")
     saved: list[str] = []
     try:
@@ -368,11 +387,20 @@ def finish(tenant_id: str, scan_id: str, results: dict) -> vm.IngestResult | Non
             covered = set(scan["covered_hosts"] or [])
             covered |= {h for h in scanned if vm.host_in_scope(h, scan["covered_hosts"] or [])}
             conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id).values(
-                covered_hosts=sorted(covered), tool_versions=(results or {}).get("versions") or {}))
-            res = vm.ingest(conn, tenant_id=tenant_id, scan_id=scan_id, items=items)
+                covered_hosts=vm.strip_nul(sorted(covered)),
+                tool_versions=vm.strip_nul((results or {}).get("versions") or {})))
+            # A truncated scan lost findings with the cut output, so not seeing one proves
+            # nothing: closing it as NOT_DETECTED_ON_RESCAN would be wrong.
+            res = vm.ingest(conn, tenant_id=tenant_id, scan_id=scan_id, items=items,
+                            close_missing=not cut)
             now = now_iso()
-            conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id).values(
-                status="COMPLETED", progress_pct=100, finished_at=now, error=None))
+            done = {"status": "COMPLETED", "progress_pct": 100, "finished_at": now, "error": None}
+            if cut:
+                stored = conn.execute(select(s.c.counts).where(
+                    s.c.id == scan_id, s.c.tenant_id == tenant_id)).scalar() or {}
+                done["counts"] = {**stored, "truncated": cut}
+            conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id)
+                         .values(**done))
             scan = dict(conn.execute(select(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id)
                                      ).mappings().one())
             pdf = vuln_reports.scan_report_pdf(conn, tenant_id, scan)
@@ -394,7 +422,8 @@ def finish(tenant_id: str, scan_id: str, results: dict) -> vm.IngestResult | Non
         raise
     activity.log(tenant_id=tenant_id, actor_user_id=None, action="vulnerability.scan_completed",
                  entity_type="vuln_scan", entity_id=scan_id,
-                 detail={"profile": scan["profile"], **res.counts()})
+                 detail={"profile": scan["profile"], **res.counts(),
+                         **({"truncated": cut} if cut else {})})
     return res
 
 

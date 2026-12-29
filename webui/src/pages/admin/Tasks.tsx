@@ -1,4 +1,4 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,7 +8,7 @@ import { inputCls, cn, Card, Drawer, Loading, Modal, PageHead, Pill, Table, Td }
 import { useCan } from "../../lib/auth";
 import { OwnerSelect } from "../registers/Registers";
 import { AttachmentLink } from "../../components/AttachmentLink";
-import AnnualCalendar from "./AnnualCalendar";
+import CyberCalendar from "../calendar/CyberCalendar";
 
 type LastDoneRun = {
   id: string; due_at: string; completed_at: string | null; evidence_id: string | null;
@@ -28,7 +28,6 @@ type Run = {
   evidence_id: string | null; evidence_title: string | null;
 };
 type TaskDetail = Task & { runs: Run[] };
-type CalendarRun = { id: string; due_at: string; status: string; title: string; task_id: string };
 type Ev = { id: string; title: string };
 type Risk = { id: string; title: string };
 
@@ -430,8 +429,16 @@ function TaskDrawer({ id, onClose }: { id: string; onClose: () => void }) {
 
 function TaskList() {
   const can = useCan();
+  const [params, setParams] = useSearchParams();
   const [adding, setAdding] = useState(false);
-  const [openId, setOpenId] = useState<string | null>(null);
+  // 1.6.0 #91: the Cyber calendar's "Open task" links here as /tasks?task=<id>.
+  const [openId, setOpenIdState] = useState<string | null>(params.get("task"));
+  const setOpenId = (id: string | null) => {
+    setOpenIdState(id);
+    if (!id && params.has("task")) {
+      const next = new URLSearchParams(params); next.delete("task"); setParams(next, { replace: true });
+    }
+  };
   const [status, setStatus] = useState<typeof STATUS_TABS[number]>("active");
   const { data, isLoading } = useQuery({
     queryKey: ["tasks", status], queryFn: () => get<Task[]>(`/tasks?status=${status}`) });
@@ -486,63 +493,24 @@ function TaskList() {
   );
 }
 
-function CalendarView() {
-  const now = new Date();
-  const [month, setMonth] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`);
-  const { data, isLoading } = useQuery({
-    queryKey: ["tasks-calendar", month], queryFn: () => get<CalendarRun[]>(`/tasks/calendar?month=${month}`) });
-  const shift = (delta: number) => {
-    const [y, m] = month.split("-").map(Number);
-    const d = new Date(y, m - 1 + delta, 1);
-    setMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
-  };
-  const monthLabel = new Date(`${month}-01T00:00:00`).toLocaleDateString(undefined, { month: "long", year: "numeric" });
-  const rows = data ?? [];
-  const byDay = new Map<string, CalendarRun[]>();
-  for (const r of rows) {
-    const day = r.due_at.slice(0, 10);
-    byDay.set(day, [...(byDay.get(day) ?? []), r]);
-  }
-  const days = [...byDay.keys()].sort();
-
-  return (
-    <>
-      <div className="mb-4 flex items-center gap-3">
-        <button onClick={() => shift(-1)} className="btn py-1.5 px-2.5">←</button>
-        <div className="text-body font-semibold">{monthLabel}</div>
-        <button onClick={() => shift(1)} className="btn py-1.5 px-2.5">→</button>
-      </div>
-      {isLoading ? <Loading /> : days.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-bd bg-paper p-8 text-center text-sm text-txt3">
-          Nothing due in {monthLabel}.
-        </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {days.map((day) => (
-            <Card key={day}>
-              <div className="eyebrow mb-2">{new Date(`${day}T00:00:00`).toLocaleDateString(undefined,
-                { weekday: "long", day: "numeric", month: "long" })}</div>
-              <div className="flex flex-col gap-1.5">
-                {(byDay.get(day) ?? []).map((r) => (
-                  <div key={r.id} className="flex items-center gap-2 border-t border-bd py-1.5 text-label first:border-t-0">
-                    <span className="min-w-0 flex-1 truncate font-medium">{r.title}</span>
-                    <Pill tone={r.status}>{nice(r.status)}</Pill>
-                  </div>))}
-              </div>
-            </Card>))}
-        </div>
-      )}
-    </>
-  );
-}
-
-// 1.4.0 #67: the tab lives in the URL so `/tasks?tab=annual&year=2027` deep-links.
-const TABS = { list: "list", calendar: "calendar", annual: "Annual calendar" } as const;
+// The tab lives in the URL. 1.6.0 #91 merged the old "calendar" (a month list of task runs) and
+// "Annual calendar" tabs into one Cyber calendar; old links keep working: `?tab=calendar` is the
+// new tab itself, and `?tab=annual&year=YYYY` (bookmarks, and the 1.4.0 reminder emails) opens
+// its year view on that year.
+const TABS = { list: "Tasks", calendar: "Cyber calendar" } as const;
 type TabKey = keyof typeof TABS;
 
 export default function Tasks() {
   const [params, setParams] = useSearchParams();
-  const tab: TabKey = (params.get("tab") ?? "") in TABS ? (params.get("tab") as TabKey) : "list";
+  const legacyAnnual = params.get("tab") === "annual";
+  useEffect(() => {
+    if (!legacyAnnual) return;
+    const y = Number(params.get("year"));
+    const year = Number.isInteger(y) && y >= 1900 && y <= 9999 ? y : new Date().getFullYear();
+    setParams({ tab: "calendar", view: "year", date: `${year}-01-01` }, { replace: true });
+  }, [legacyAnnual, params, setParams]);
+  const tab: TabKey = legacyAnnual ? "calendar"
+    : (params.get("tab") ?? "") in TABS ? (params.get("tab") as TabKey) : "list";
   const setTab = (tt: TabKey) => setParams(tt === "list" ? {} : { tab: tt });
   return (
     <>
@@ -551,11 +519,12 @@ export default function Tasks() {
       <div className="mb-5 flex gap-1 border-b border-bd">
         {(Object.keys(TABS) as TabKey[]).map((tt) => (
           <button key={tt} onClick={() => setTab(tt)}
-            className={cn("-mb-px border-b-2 px-3.5 py-2.5 text-sm font-medium capitalize",
+            aria-current={tab === tt ? "page" : undefined}
+            className={cn("-mb-px border-b-2 px-3.5 py-2.5 text-sm font-medium",
               tab === tt ? "border-accent text-ink" : "border-transparent text-txt2")}>
             {TABS[tt]}</button>))}
       </div>
-      {tab === "list" ? <TaskList /> : tab === "calendar" ? <CalendarView /> : <AnnualCalendar />}
+      {tab === "list" ? <TaskList /> : legacyAnnual ? null : <CyberCalendar />}
     </>
   );
 }

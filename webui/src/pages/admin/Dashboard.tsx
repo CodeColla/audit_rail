@@ -1,7 +1,8 @@
 import { useCan, useOrgName } from "../../lib/auth";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
-import { get } from "../../lib/api";
+import { api, get } from "../../lib/api";
+import type { Profile } from "../../lib/scope";
 import { Bar, Card, Loading, PageHead, Pill } from "../../lib/ui";
 
 type Dash = {
@@ -141,6 +142,29 @@ function Queue({ title, count, tone, items }:
   );
 }
 
+/** #86 decision 6: until the scope is set up or someone says "not now", the Dashboard asks once. */
+function ScopeReminder() {
+  const qc = useQueryClient();
+  const profile = useQuery({ queryKey: ["scope", "profile"], queryFn: () => get<Profile>("/scope/profile") });
+  const skip = useMutation({
+    mutationFn: () => api.post("/scope/profile/skip").then((r) => r.data as Profile),
+    onSuccess: (p) => qc.setQueryData(["scope", "profile"], p),
+  });
+  const p = profile.data;
+  if (!p || p.status !== "NOT_STARTED" || p.skipped_at) return null;
+  return (
+    <Card className="mb-4 flex flex-wrap items-center gap-3 border-accent" >
+      <div className="min-w-0 flex-1" data-testid="scope-reminder">
+        <div className="text-sm font-semibold">Set up your ISMS scope</div>
+        <div className="text-label text-txt2">A few answers about your business, sites and systems, and AuditRail proposes which
+          ISO 27001 Annex A clauses and controls apply, with a justification for each.</div>
+      </div>
+      <Link to="/onboarding/scope" className="btn btn-primary">Set up scope</Link>
+      <button className="btn" disabled={skip.isPending} onClick={() => skip.mutate()}>Not now</button>
+    </Card>
+  );
+}
+
 export default function Dashboard() {
   const orgName = useOrgName();
   const can = useCan();
@@ -152,6 +176,8 @@ export default function Dashboard() {
     <>
       <PageHead eyebrow="Audit readiness" title="Dashboard"
         lead={`Where ${orgName ?? "your organisation"} stands across every active bank assessment, and what needs attention next.`} />
+
+      {can("soa", "edit") && <ScopeReminder />}
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Kpi label="Overall readiness" value={`${k.overall_readiness_pct}%`} accent sub="across mapped questions" />
