@@ -37,6 +37,7 @@ from api.core.logging import logger
 from api.core.permissions import MODULE_LABELS, load_permissions, require
 from api.core.util import IsoDate, StrictModel, add_days, iso_or_none, now_iso
 from api.domain import vapt
+from api.domain import vapt_scope
 from api.domain import vuln_reports as reports
 from api.domain import vulnerabilities as vm
 from api.integrations import crypto
@@ -459,6 +460,51 @@ def delete_target(target_id: str, user: Principal = Depends(require("vulnerabili
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ custom scope (#93)
+
+class ScopeIn(StrictModel):
+    """A CUSTOM selection. Shaped here; checked against the scanner's template index by the
+    runner (`_check_scope`), which alone knows which ids, tags and categories exist."""
+    tags: list[str] = Field(default_factory=list, max_length=vapt_scope.MAX_GROUPS)
+    severities: list[str] = Field(default_factory=list, max_length=len(vapt_scope.SEVERITIES))
+    categories: list[str] = Field(default_factory=list, max_length=vapt_scope.MAX_GROUPS)
+    template_ids: list[str] = Field(default_factory=list, max_length=vapt_scope.MAX_IDS)
+
+
+def _runner_token(user: Principal) -> str:
+    with engine.connect() as conn:
+        try:
+            _cid, token = runner.token_for(conn, user.tenant_id)
+        except runner.RunnerUnavailable as e:
+            raise HTTPException(409, str(e))
+    return token
+
+
+def _check_scope(user: Principal, profile: str, scope: ScopeIn | None) -> tuple[dict | None, dict | None]:
+    """(canonical selection, the runner's resolution) for CUSTOM; (None, None) otherwise.
+    Call with NO transaction open: it asks the runner."""
+    if profile != "CUSTOM":
+        if scope is not None:
+            raise HTTPException(400, "a template selection is only used by the custom profile")
+        return None, None
+    if scope is None:
+        raise HTTPException(400, "the custom profile needs a template selection")
+    try:
+        sel = vapt_scope.normalise(scope.model_dump())
+    except vapt_scope.ScopeError as e:
+        raise HTTPException(400, str(e))
+    if not runner.configured():
+        raise HTTPException(409, "the bundled scanner is not installed on this server")
+    token = _runner_token(user)
+    try:
+        resolved = runner.resolve_scope(token, sel)
+    except runner.ScopeRefused as e:
+        raise HTTPException(400, str(e))
+    except runner.RunnerUnavailable as e:
+        raise HTTPException(502, str(e))
+    return sel, resolved
+
+
 # ------------------------------------------------------------------ schedules
 
 class ScheduleIn(StrictModel):
@@ -468,6 +514,7 @@ class ScheduleIn(StrictModel):
     next_run_at: IsoDate = None
     target_ids: list[str] = Field(default_factory=list)
     enabled: bool = True
+    scope: ScopeIn | None = None             # [1.6.0 #93] CUSTOM only
 
 
 class SchedulePatch(StrictModel):
@@ -476,6 +523,7 @@ class SchedulePatch(StrictModel):
     next_run_at: IsoDate = None
     target_ids: list[str] | None = None
     enabled: bool | None = None
+    scope: ScopeIn | None = None             # [1.6.0 #93] CUSTOM schedules only
 
 
 def _schedule(conn, tenant_id: str, schedule_id: str) -> dict:
@@ -500,16 +548,18 @@ def _set_schedule_targets(conn, tenant_id: str, schedule_id: str, profile: str, 
 
 
 def _create_schedule(conn, user: Principal, *, name, profile, frequency, next_run_at, target_ids,
-                     enabled=True) -> str:
+                     enabled=True, scope: dict | None = None) -> str:
     if frequency not in vapt.FREQUENCIES:
         raise HTTPException(400, f"frequency must be one of {', '.join(vapt.FREQUENCIES)}")
     if profile not in vapt.PROFILES:
         raise HTTPException(400, f"profile must be one of {', '.join(vapt.PROFILES)}")
+    if (profile == "CUSTOM") != (scope is not None):
+        raise HTTPException(400, "a template selection goes with the custom profile, and only it")
     sid = str(uuid.uuid4())
     conn.execute(insert(t("vuln_scan_schedules")).values(
         id=sid, tenant_id=user.tenant_id, name=name.strip(), profile=profile, frequency=frequency,
         next_run_at=next_run_at or vapt.next_run(now_iso(), frequency), enabled=enabled,
-        created_by_user_id=user.user_id))
+        created_by_user_id=user.user_id, **({"scope": scope} if scope is not None else {})))
     _set_schedule_targets(conn, user.tenant_id, sid, profile, target_ids)
     return sid
 
@@ -530,14 +580,18 @@ def list_schedules(user: Principal = Depends(require("vulnerabilities", "view"))
 @router.post("/schedules", status_code=201)
 @_safe("create scan schedule")
 def create_schedule(body: ScheduleIn, user: Principal = Depends(require("vulnerabilities", "approve"))):
+    if body.profile not in vapt.PROFILES:
+        raise HTTPException(400, f"profile must be one of {', '.join(vapt.PROFILES)}")
+    sel, _resolved = _check_scope(user, body.profile, body.scope)
     with engine.begin() as conn:
         sid = _create_schedule(conn, user, name=body.name, profile=body.profile,
                                frequency=body.frequency, next_run_at=body.next_run_at,
-                               target_ids=body.target_ids, enabled=body.enabled)
+                               target_ids=body.target_ids, enabled=body.enabled, scope=sel)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="vulnerability.schedule_created", entity_type="vuln_scan_schedule",
                  entity_id=sid, detail={"profile": body.profile, "frequency": body.frequency,
-                                        "targets": len(body.target_ids)})
+                                        "targets": len(body.target_ids),
+                                        **({"scope": vapt_scope.summary(sel)} if sel else {})})
     return {"id": sid}
 
 
@@ -549,6 +603,13 @@ def update_schedule(schedule_id: str, body: SchedulePatch,
     if not vals:
         raise HTTPException(400, "nothing to update")
     sch = t("vuln_scan_schedules")
+    if "scope" in vals:                                              # [1.6.0 #93]
+        with engine.connect() as conn:
+            profile = _schedule(conn, user.tenant_id, schedule_id)["profile"]
+        if profile != "CUSTOM" or body.scope is None:
+            raise HTTPException(400, "only a custom schedule has a template selection, and it "
+                                     "cannot be removed")
+        vals["scope"], _resolved = _check_scope(user, profile, body.scope)
     with engine.begin() as conn:
         row = _schedule(conn, user.tenant_id, schedule_id)
         ids = vals.pop("target_ids", None)
@@ -562,6 +623,8 @@ def update_schedule(schedule_id: str, body: SchedulePatch,
                          .values(**vals))
         if ids is not None:
             _set_schedule_targets(conn, user.tenant_id, schedule_id, row["profile"], ids)
+    if "scope" in vals:
+        vals["scope"] = vapt_scope.summary(vals["scope"])
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="vulnerability.schedule_updated", entity_type="vuln_scan_schedule",
                  entity_id=schedule_id, detail={**vals, **({"targets": len(ids)} if ids is not None else {})})
@@ -607,6 +670,54 @@ def vapt_status(user: Principal = Depends(require("vulnerabilities", "view"))):
     except runner.RunnerUnavailable as e:
         out["health_error"] = str(e)
     return out
+
+
+def _templates_answer(user: Principal, key: tuple, call):
+    """A runner catalogue call, through the shared cache. Only for organisations with bundled
+    scanning enabled, even when the answer is already cached."""
+    if not runner.configured():
+        raise HTTPException(409, "the bundled scanner is not installed on this server")
+    token = _runner_token(user)
+    try:
+        return vapt_scope.cached(key, lambda: call(token))
+    except runner.ScopeRefused as e:
+        raise HTTPException(400, str(e))
+    except runner.RunnerUnavailable as e:
+        raise HTTPException(502, str(e))
+
+
+@router.get("/vapt/templates")
+@_safe("vapt templates")
+def vapt_templates(q: str | None = Query(None, max_length=100),
+                   tags: str | None = Query(None, max_length=2000),
+                   severity: str | None = Query(None, max_length=100),
+                   category: str | None = Query(None, max_length=2000),
+                   ids: str | None = Query(None, max_length=8000),
+                   offset: int = Query(0, ge=0, le=100000), limit: int = Query(50, ge=1, le=200),
+                   user: Principal = Depends(require("vulnerabilities", "view"))):
+    """The templates a CUSTOM scan may select (never code, headless or unsafe-tagged ones),
+    searched and paged by the runner from its built-in index."""
+    params = {k: v for k, v in (("q", q), ("tags", tags), ("severity", severity),
+                                ("category", category), ("ids", ids)) if v}
+    params.update(offset=offset, limit=limit)
+    return _templates_answer(user, ("list", tuple(sorted(params.items()))),
+                             lambda token: runner.templates(token, params))
+
+
+@router.get("/vapt/templates/facets")
+@_safe("vapt template facets")
+def vapt_template_facets(user: Principal = Depends(require("vulnerabilities", "view"))):
+    return _templates_answer(user, ("facets",), runner.template_facets)
+
+
+@router.post("/vapt/templates/resolve")
+@_safe("vapt resolve scope")
+def vapt_resolve_scope(body: ScopeIn, user: Principal = Depends(require("vulnerabilities", "view"))):
+    """How many templates a selection runs (the picker's count), or 400 naming what the
+    scanner refuses. Nothing is stored."""
+    sel, resolved = _check_scope(user, "CUSTOM", body)
+    return {"selection": sel, "resolved": resolved.get("resolved"),
+            "network": bool(resolved.get("network")), "index_version": resolved.get("index_version")}
 
 
 @router.post("/vapt/enable", status_code=201)
@@ -663,6 +774,7 @@ class ScanIn(StrictModel):
     run_now: bool = True
     frequency: str | None = None             # set to also (or only) schedule it
     next_run_at: IsoDate = None
+    scope: ScopeIn | None = None             # [1.6.0 #93] CUSTOM only
 
 
 def _scan_row(conn, tenant_id: str, scan_id: str) -> dict:
@@ -712,6 +824,7 @@ def start_scan(body: ScanIn, background: BackgroundTasks,
         raise HTTPException(400, "choose Run now, a schedule, or both")
     if not runner.configured():
         raise HTTPException(409, "the bundled scanner is not installed on this server")
+    sel, resolved = _check_scope(user, body.profile, body.scope)       # before the transaction
     scan_id = schedule_id = None
     with engine.begin() as conn:
         try:
@@ -725,11 +838,12 @@ def start_scan(body: ScanIn, background: BackgroundTasks,
             raise HTTPException(409, str(e))
         if body.run_now:
             scan_id = vapt.queue_scan(conn, tenant_id=user.tenant_id, name=body.name.strip(),
-                                      profile=body.profile, targets=targets, user_id=user.user_id)
+                                      profile=body.profile, targets=targets, user_id=user.user_id,
+                                      scope=sel)
         if body.frequency:
             schedule_id = _create_schedule(conn, user, name=body.name, profile=body.profile,
                                            frequency=body.frequency, next_run_at=body.next_run_at,
-                                           target_ids=body.target_ids)
+                                           target_ids=body.target_ids, scope=sel)
     if scan_id:
         background.add_task(vapt.submit, user.tenant_id, scan_id)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
@@ -737,8 +851,10 @@ def start_scan(body: ScanIn, background: BackgroundTasks,
                  entity_type="vuln_scan" if scan_id else "vuln_scan_schedule",
                  entity_id=scan_id or schedule_id,
                  detail={"profile": body.profile, "targets": [x["value"] for x in targets],
-                         "schedule_id": schedule_id})
-    return {"scan_id": scan_id, "schedule_id": schedule_id, "status": "QUEUED" if scan_id else None}
+                         "schedule_id": schedule_id,
+                         **({"scope": vapt_scope.summary(sel)} if sel else {})})
+    return {"scan_id": scan_id, "schedule_id": schedule_id, "status": "QUEUED" if scan_id else None,
+            **({"resolved": resolved.get("resolved")} if resolved else {})}
 
 
 @router.get("/scans/{scan_id}")

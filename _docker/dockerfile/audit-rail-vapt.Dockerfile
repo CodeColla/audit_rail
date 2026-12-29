@@ -33,6 +33,7 @@ ARG NUCLEI_TEMPLATES_VERSION
 ARG TARGETARCH=amd64
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl unzip tar \
+      python3 python3-yaml \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /fetch
 # The project's own release archives, checked against the project's own checksum files.
@@ -58,6 +59,10 @@ RUN set -eux; \
     mkdir -p /out/nuclei-templates; \
     tar -xzf templates.tar.gz --strip-components=1 -C /out/nuclei-templates; \
     echo "${NUCLEI_TEMPLATES_VERSION}" > /out/nuclei-templates/.version
+# The CUSTOM-scope template index (#93): written next to .version, so the runner can refuse
+# jobs if the two ever disagree. PyYAML lives in this stage only; the runtime stays stdlib-only.
+COPY _docker/vapt/build_index.py /fetch/build_index.py
+RUN python3 /fetch/build_index.py /out/nuclei-templates
 # Trivy vulnerability DB snapshot, downloaded once here and never again at runtime.
 RUN /out/trivy image --download-db-only --cache-dir /out/trivy-cache --no-progress
 

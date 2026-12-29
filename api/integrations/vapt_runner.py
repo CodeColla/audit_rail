@@ -5,11 +5,15 @@ Its API:
 
     POST /v1/pair                 X-Pairing-Key → {"token"}      (once per organisation)
     GET  /v1/health               tool, template and database versions and dates
-    POST /v1/jobs                 {"profile", "targets": [{"kind", "value"}], "label"} → {"id"}
+    POST /v1/jobs                 {"profile", "targets": [{"kind", "value"}], "label", "scope"?}
+                                  → {"id", "scope"?: {"resolved", "network", "index_version"}}
     GET  /v1/jobs/{id}            {"status", "progress", "error"}
     GET  /v1/jobs/{id}/results    {"tools": {"naabu": jsonl, "nuclei": jsonl, "trivy": json},
                                    "versions": {...}}
     POST /v1/jobs/{id}/cancel
+    GET  /v1/templates            CUSTOM-selectable templates, searched and paged (#93)
+    GET  /v1/templates/facets     their tag, category and severity counts
+    POST /v1/templates/resolve    {"scope"} → {"resolved", "network", "index_version"}, or 400
 
 Every call is made with NO database transaction open (the callers in api.domain.vapt make sure).
 The runner token is stored encrypted on the organisation's `vapt` connector (#36 crypto).
@@ -35,6 +39,10 @@ class RunnerUnavailable(Exception):
     """The bundled scanner is not configured, not enabled, or did not answer. Message is safe to show."""
 
 
+class ScopeRefused(RunnerUnavailable):
+    """The runner answered 400 to a CUSTOM selection; the message is the runner's own reason."""
+
+
 def configured() -> bool:
     return bool((settings.vapt_runner_url or "").strip())
 
@@ -53,7 +61,13 @@ def _http(token: str | None = None) -> IntegrationHttp:
 def _call(method: str, path: str, *, token: str | None = None, **kw):
     try:
         with _http(token) as http:
-            resp = http.request(method, path, **kw)
+            resp = http.request(method, path, ok=(400,), **kw)
+            if resp.status_code == 400:
+                # The runner words its 400s for people (an unknown template id, an excluded
+                # tag); keep that instead of a bare "HTTP 400".
+                body = resp.json() if resp.content else {}
+                reason = str((body or {}).get("error") or "the request was refused")[:500]
+                raise ScopeRefused(f"the bundled scanner refused the request: {reason}")
             return resp.json() if resp.content else {}
     except ConnectorError as e:
         raise RunnerUnavailable(f"the bundled scanner answered: {e.message}") from None
@@ -91,6 +105,18 @@ def results(token: str, job_id: str) -> dict:
 
 def cancel(token: str, job_id: str) -> dict:
     return _call("POST", f"/v1/jobs/{job_id}/cancel", token=token)
+
+
+def templates(token: str, params: dict) -> dict:
+    return _call("GET", "/v1/templates", token=token, params=params)
+
+
+def template_facets(token: str) -> dict:
+    return _call("GET", "/v1/templates/facets", token=token)
+
+
+def resolve_scope(token: str, scope: dict) -> dict:
+    return _call("POST", "/v1/templates/resolve", token=token, json={"scope": scope})
 
 
 def connector_row(conn, tenant_id: str) -> dict | None:

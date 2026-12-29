@@ -8,6 +8,32 @@ import { Bar, Card, Loading, PageHead, Pill, Table, Td } from "../../lib/ui";
 import {
   PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEVERITIES, SOURCE_LABEL, ScanDetailRow, Vulnerability, fmtDate, where,
 } from "../../lib/vulnerabilities";
+
+/** #93: exactly which templates a CUSTOM scan was asked to run, as the report PDF records it. */
+function ScopeTested({ s }: { s: ScanDetailRow }) {
+  const scope = s.scope;
+  if (!scope) return null;
+  const rows: [string, string[]][] = [["Tags", scope.tags], ["Categories", scope.categories],
+    ["Severities", scope.severities], ["Templates by id", scope.template_ids]];
+  return (
+    <Card className="mt-4">
+      <div className="eyebrow mb-2">Scope tested</div>
+      <p className="mb-2 text-caption text-txt3">Templates carrying a listed tag or in a listed category (limited to the listed
+        severities, if any), plus each template listed by id. Code, headless and intrusive, DoS, fuzzing and brute-force
+        templates are excluded by design.</p>
+      <div className="grid gap-1 text-label md:grid-cols-[10rem_1fr]" data-testid="scan-scope">
+        {rows.map(([label, vals]) => (
+          <Fragment key={label}><span className="text-txt3">{label} ({vals.length})</span>
+            <span className="break-words font-mono text-caption">{vals.length ? vals.join(", ") : "—"}</span></Fragment>))}
+        <span className="text-txt3">Templates resolved</span>
+        <span className="tnum" data-testid="scan-scope-resolved">{scope.resolved_count ?? "not reported yet"}</span>
+        <span className="text-txt3">Template index</span><span className="font-mono text-caption">{scope.index_version ?? "—"}</span>
+        {s.scope_digest && <><span className="text-txt3">Selection digest</span>
+          <span className="truncate font-mono text-caption" title={s.scope_digest}>{s.scope_digest.slice(0, 16)}</span></>}
+      </div>
+    </Card>
+  );
+}
 import { SevPill, StatusPill } from "./Vulnerabilities";
 
 export default function ScanDetail() {
@@ -86,6 +112,7 @@ export default function ScanDetail() {
             Report kept as evidence: <Link to={`/evidence/view/${s.report_evidence.id}`} className="text-accent hover:underline">{s.report_evidence.title}</Link></div>}
         </Card>
       </div>
+      <ScopeTested s={s} />
       {s.status === "COMPLETED" && (
         <div className="mt-5">
           <div className="eyebrow mb-2">Found in this scan · {s.findings}</div>

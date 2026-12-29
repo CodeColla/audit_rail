@@ -12,10 +12,12 @@ import { DataTable, Column } from "../../components/DataTable";
 import { Card, cn, Drawer, Empty, inputCls, Loading, Modal, PageHead, Pill, Table, Td } from "../../lib/ui";
 import { OwnerSelect } from "../registers/Registers";
 import {
-  CLOSED_REASON_LABEL, PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEV_TEXT, SEV_TONE, SEVERITIES,
+  CLOSED_REASON_LABEL, EMPTY_SCOPE, PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEV_TEXT, SEV_TONE, SEVERITIES,
   SLA_LABEL, SLA_TONE, SOURCE_LABEL, STATUS_LABEL, STATUS_TONE, STATUSES, Scan, Schedule, Severity,
-  SlaPolicy, Target, VaptStatus, VulnDetail, VulnSummary, VulnStatus, Vulnerability, fmtDate, slaText, where,
+  SlaPolicy, Target, VaptScope, VaptStatus, VulnDetail, VulnSummary, VulnStatus, Vulnerability, fmtDate,
+  scopeEmpty, scopeSummary, slaText, where,
 } from "../../lib/vulnerabilities";
+import TemplatePicker, { useScopeResolution } from "./TemplatePicker";
 
 type Tab = "register" | "scans" | "targets" | "imports" | "sla";
 const TABS: { key: Tab; label: string }[] = [
@@ -571,19 +573,24 @@ function StartScanModal({ onClose }: { onClose: () => void }) {
   const [frequency, setFrequency] = useState("MONTHLY");
   const [nextRun, setNextRun] = useState("");
   const [err, setErr] = useState("");
+  const [scope, setScope] = useState<VaptScope>(EMPTY_SCOPE);
+  const isCustom = profile === "CUSTOM";
+  const resolution = useScopeResolution(scope);
+  const scopeOk = !isCustom || (!scopeEmpty(scope) && !resolution.isError);
   const isImage = profile === "CONTAINER_IMAGE";
   const usable = (targets.data ?? []).filter((t) => t.enabled && (isImage ? t.kind === "IMAGE" : t.kind !== "IMAGE"));
   const m = useMutation({
     mutationFn: () => api.post<{ scan_id: string | null; schedule_id: string | null }>("/vulnerabilities/scans", {
-      name: name.trim() || `${PROFILE_LABEL[profile]} scan`, profile, target_ids: picked,
+      name: name.trim() || (isCustom ? "Custom scan" : `${PROFILE_LABEL[profile]} scan`), profile, target_ids: picked,
       run_now: mode !== "schedule", frequency: mode === "now" ? null : frequency, next_run_at: mode === "now" ? null : nextRun || null,
+      ...(isCustom ? { scope } : {}),
     }).then((r) => r.data),
     onSuccess: (d) => { qc.invalidateQueries({ queryKey: ["vuln-scans"] }); qc.invalidateQueries({ queryKey: ["vuln-schedules"] });
       onClose(); if (d.scan_id) nav(`/vulnerabilities/scans/${d.scan_id}`); },
     onError: (e: any) => setErr(errText(e, "Could not start the scan.")),
   });
   return (
-    <Modal open onClose={onClose} title="Start a scan" size="lg">
+    <Modal open onClose={onClose} title="Start a scan" size={isCustom ? "xl" : "lg"}>
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); m.mutate(); }} className="flex flex-col gap-3">
         <label className="text-sm font-medium">Name
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Quarterly external edge"
@@ -591,7 +598,7 @@ function StartScanModal({ onClose }: { onClose: () => void }) {
         <fieldset className="text-sm">
           <legend className="font-medium">Profile</legend>
           <div className="mt-1 grid grid-cols-2 gap-2">
-            {(vapt.data?.profiles ?? []).map((p) => (
+            {(vapt.data?.profiles ?? []).filter((p) => p.key !== "CUSTOM").map((p) => (
               <label key={p.key} className={cn("flex cursor-pointer gap-2 rounded-md border p-2.5 text-label",
                 profile === p.key ? "border-accent bg-accent/5" : "border-bd")}>
                 <input type="radio" name="profile" checked={profile === p.key}
@@ -600,8 +607,19 @@ function StartScanModal({ onClose }: { onClose: () => void }) {
                   <span className="block text-caption text-txt3">{p.description}</span></span>
               </label>))}
             {/* [1.6.0 #93 custom card] */}
+            {(vapt.data?.profiles ?? []).some((p) => p.key === "CUSTOM") && (
+              <label data-testid="profile-custom" className={cn("col-span-2 flex cursor-pointer gap-2 rounded-md border p-2.5 text-label",
+                isCustom ? "border-accent bg-accent/5" : "border-bd")}>
+                <input type="radio" name="profile" checked={isCustom}
+                  onChange={() => { setProfile("CUSTOM"); setPicked([]); }} />
+                <span><span className="font-medium">Custom / handpick templates</span>
+                  <span className="block text-caption text-txt3">Choose the exact Nuclei templates to run, by tag, category,
+                    severity or one by one. Code, headless and intrusive, DoS, fuzzing and brute-force templates are
+                    excluded by design.</span></span>
+              </label>)}
           </div>
         </fieldset>
+        {isCustom && <TemplatePicker value={scope} onChange={setScope} />}
         <fieldset className="text-sm">
           <legend className="font-medium">Targets (approved allow-list only)</legend>
           {usable.length === 0 ? (
@@ -632,7 +650,8 @@ function StartScanModal({ onClose }: { onClose: () => void }) {
           </div>)}
         <p className="text-caption text-txt3">Non-intrusive checks only, rate-limited. Scans run one at a time on the bundled scanner.</p>
         <Err msg={err} />
-        <button disabled={!picked.length || m.isPending} className="btn btn-primary justify-center disabled:opacity-50">
+        <button disabled={!picked.length || !scopeOk || m.isPending} data-testid="start-scan-submit"
+          className="btn btn-primary justify-center disabled:opacity-50">
           <Play size={14} /> {m.isPending ? "Starting…" : mode === "schedule" ? "Save schedule" : "Start scan"}</button>
       </form>
     </Modal>
@@ -713,9 +732,33 @@ function ScansTab() {
   );
 }
 
+function ScheduleScopeModal({ s, onClose }: { s: Schedule; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [scope, setScope] = useState<VaptScope>(s.scope ?? EMPTY_SCOPE);
+  const [err, setErr] = useState("");
+  const resolution = useScopeResolution(scope);
+  const save = useMutation({
+    mutationFn: () => api.patch(`/vulnerabilities/schedules/${s.id}`, { scope }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["vuln-schedules"] }); onClose(); },
+    onError: (e: any) => setErr(errText(e, "Could not save the selection.")),
+  });
+  return (
+    <Modal open onClose={onClose} title={`Templates · ${s.name}`} size="xl">
+      <div className="flex flex-col gap-3">
+        <TemplatePicker value={scope} onChange={setScope} />
+        <Err msg={err} />
+        <button className="btn btn-primary justify-center disabled:opacity-50" data-testid="schedule-scope-save"
+          disabled={scopeEmpty(scope) || resolution.isError || save.isPending} onClick={() => save.mutate()}>
+          {save.isPending ? "Saving…" : "Save selection"}</button>
+      </div>
+    </Modal>
+  );
+}
+
 function SchedulesCard() {
   const can = useCan();
   const qc = useQueryClient();
+  const [editing, setEditing] = useState<Schedule | null>(null);
   const sch = useQuery({ queryKey: ["vuln-schedules"], queryFn: () => get<Schedule[]>("/vulnerabilities/schedules") });
   const act = useMutation({
     mutationFn: ({ id, body }: { id: string; body?: Record<string, unknown> }) =>
@@ -731,7 +774,12 @@ function SchedulesCard() {
         {rows.map((s) => (
           <tr key={s.id}>
             <Td className="font-medium">{s.name}</Td>
-            <Td className="text-txt2">{PROFILE_LABEL[s.profile] ?? s.profile}</Td>
+            <Td className="text-txt2">{PROFILE_LABEL[s.profile] ?? s.profile}
+              {s.profile === "CUSTOM" && s.scope && (
+                <div className="text-caption text-txt3">{scopeSummary(s.scope)}
+                  {can("vulnerabilities", "approve") && (
+                    <button className="ml-1.5 text-accent hover:underline" data-testid="schedule-scope-edit"
+                      onClick={() => setEditing(s)}>Edit templates</button>)}</div>)}</Td>
             <Td className="text-txt2">{s.frequency.toLowerCase()}</Td>
             <Td className="tnum text-txt2">{fmtDate(s.next_run_at)}</Td>
             <Td className="tnum">{s.target_ids.length}</Td>
@@ -743,6 +791,7 @@ function SchedulesCard() {
                 onClick={() => { if (confirm(`Delete the schedule "${s.name}"?`)) act.mutate({ id: s.id }); }}><Trash2 size={14} /></button>)}</Td>
           </tr>))}
       </Table>
+      {editing && <ScheduleScopeModal s={editing} onClose={() => setEditing(null)} />}
     </div>
   );
 }

@@ -6,10 +6,14 @@ network (no published port). The AuditRail API is its only client:
 
     POST /v1/pair                 header X-Pairing-Key → {"token"}   (one token per organisation)
     GET  /v1/health               tool, template and vulnerability-database versions
-    POST /v1/jobs                 {"profile", "targets": [{"kind", "value"}], "label"} → {"id", "status"}
+    POST /v1/jobs                 {"profile", "targets": [{"kind", "value"}], "label", "scope"?}
+                                  → {"id", "status", "scope"?}
     GET  /v1/jobs/{id}            {"status", "progress", "error"}
     GET  /v1/jobs/{id}/results    {"tools": {"naabu": jsonl, "nuclei": jsonl, "trivy": [json…]}, "versions"}
     POST /v1/jobs/{id}/cancel
+    GET  /v1/templates            the CUSTOM-selectable templates, searched and paged (#93)
+    GET  /v1/templates/facets     tag, category and severity counts of those templates
+    POST /v1/templates/resolve    {"scope"} → how many templates it selects, or 400
 
 Deliberately the Python standard library only: nothing to patch, nothing to license-review.
 Licences of what it drives: Nuclei MIT, naabu MIT, Trivy Apache-2.0 — and nothing else. The
@@ -40,7 +44,7 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 STATE_DIR = os.environ.get("VAPT_STATE_DIR", "/var/lib/vapt")
 WORK_DIR = os.environ.get("VAPT_WORK_DIR", "/tmp/vapt")
@@ -77,7 +81,11 @@ PROFILES = {
     "TLS_WEB": ("naabu", "nuclei"),
     "FULL": ("naabu", "nuclei"),
     "CONTAINER_IMAGE": ("trivy",),
+    "CUSTOM": ("naabu", "nuclei"),       # naabu only when a selected template is network/tcp
 }
+# Always passed to Nuclei as -etags, whatever the profile. Never pass -itags or
+# -include-templates: either one overrides -etags.
+UNSAFE_TAGS = ("intrusive", "dos", "fuzz", "fuzzing", "bruteforce", "brute-force")
 _HOSTNAME = re.compile(r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
                        r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$")
 _IMAGE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-/:@]{0,254}$")
@@ -186,6 +194,247 @@ def _check_host(host: str, denied, names, resolve) -> None:
         addr = ipaddress.ip_address(ip)
         if any(addr.version == d.version and addr in d for d in denied):
             raise Refused(f"{host}: resolves to a denied address ({ip})")
+
+
+# ── CUSTOM scope (#93) ──────────────────────────────────────────────────────────────────
+#
+# A CUSTOM job names templates by id, tag, category and severity, never by path. Everything is
+# checked against .auditrail-index.json, built into the image by build_index.py; ids map to the
+# relative paths recorded there, and each path must still resolve inside TEMPLATES_DIR.
+
+INDEX_NAME = ".auditrail-index.json"
+SCOPE_KEYS = ("tags", "severities", "categories", "template_ids")
+SEVERITIES = ("info", "low", "medium", "high", "critical")
+MAX_SCOPE_IDS = 2000
+MAX_SCOPE_GROUPS = 200                   # tags + categories in one selection
+MAX_PAGE = 200
+_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
+_TAG = re.compile(r"^[a-z0-9][a-z0-9._:+-]{0,99}$")
+_CATEGORY = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}(/[A-Za-z0-9][A-Za-z0-9._-]{0,63})?$")
+_index_cache: dict = {}
+
+
+class ScopeError(ValueError):
+    """A CUSTOM selection the runner will not run. The message is safe to show."""
+
+
+def _templates_version(templates_dir: str) -> str:
+    try:
+        with open(os.path.join(templates_dir, ".version")) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def load_index(templates_dir: str | None = None) -> dict:
+    """The index, with lookups built once per (file, mtime). ScopeError if it is missing,
+    unreadable, or was built for other templates than the ones on disk."""
+    root = templates_dir or TEMPLATES_DIR
+    path = os.path.join(root, INDEX_NAME)
+    try:
+        mtime = os.stat(path).st_mtime_ns
+    except OSError:
+        raise ScopeError("the template index is missing from the scanner image; rebuild "
+                         "audit-rail-vapt") from None
+    hit = _index_cache.get(path)
+    version = _templates_version(root)
+    if hit and hit["mtime"] == mtime and hit["templates_version"] == version:
+        return hit
+    try:
+        with open(path, encoding="utf-8") as fh:
+            raw = json.load(fh)
+    except (OSError, ValueError):
+        raise ScopeError("the template index cannot be read; rebuild audit-rail-vapt") from None
+    if not version or raw.get("version") != version:
+        raise ScopeError("the template index was built for other templates than the ones in "
+                         "this image; rebuild audit-rail-vapt")
+    entries = [e for e in raw.get("templates") or [] if isinstance(e, dict) and e.get("id")]
+    by_id: dict[str, dict] = {}
+    for e in entries:
+        by_id.setdefault(e["id"], e)
+    safe = [e for e in entries if e.get("excluded") is None]
+    tags: dict[str, int] = {}
+    cats: dict[str, int] = {}
+    sevs: dict[str, int] = {}
+    for e in safe:
+        for tg in e.get("tags") or []:
+            tags[tg] = tags.get(tg, 0) + 1
+        cats[e["category"]] = cats.get(e["category"], 0) + 1
+        sevs[e["severity"]] = sevs.get(e["severity"], 0) + 1
+    excluded: dict[str, int] = {}
+    for e in entries:
+        if e.get("excluded"):
+            excluded[e["excluded"]] = excluded.get(e["excluded"], 0) + 1
+    out = {"mtime": mtime, "templates_version": version, "root": root, "version": version,
+           "by_id": by_id, "safe": safe, "tags": tags, "categories": cats, "severities": sevs,
+           "excluded": excluded}
+    _index_cache[path] = out
+    return out
+
+
+def _strings(raw, key: str, *, limit: int) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
+        raise ScopeError(f"scope.{key} must be a list of strings")
+    out = list(dict.fromkeys(x.strip() for x in raw if x.strip()))
+    if len(out) > limit:
+        raise ScopeError(f"scope.{key} may hold at most {limit} entries")
+    return out
+
+
+def _template_path(root: str, rel: str) -> str:
+    """The absolute path of an indexed template, or ScopeError if it would leave root."""
+    base = os.path.realpath(root)
+    full = os.path.realpath(os.path.join(base, rel))
+    if (not isinstance(rel, str) or rel.startswith(("/", "-")) or ".." in rel.split("/")
+            or os.path.commonpath([base, full]) != base or not os.path.isfile(full)):
+        raise ScopeError("the template index points outside the templates; rebuild audit-rail-vapt")
+    return full
+
+
+def resolve_scope(raw, templates_dir: str | None = None) -> dict:
+    """A CUSTOM selection → {"selection", "paths", "count", "network", "index_version"}.
+
+    Selected = (templates carrying any chosen tag, or in any chosen category; with no tag or
+    category but some severities, every template) limited to the chosen severities, plus every
+    template chosen by id. Every problem is collected, so one 400 names them all."""
+    if not isinstance(raw, dict):
+        raise ScopeError("a CUSTOM job needs a scope object")
+    unknown_keys = sorted(set(raw) - set(SCOPE_KEYS))
+    if unknown_keys:
+        raise ScopeError(f"scope has unknown fields: {', '.join(unknown_keys)}")
+    tags = [x.lower() for x in _strings(raw.get("tags"), "tags", limit=MAX_SCOPE_GROUPS)]
+    sevs = [x.lower() for x in _strings(raw.get("severities"), "severities", limit=len(SEVERITIES))]
+    cats = _strings(raw.get("categories"), "categories", limit=MAX_SCOPE_GROUPS)
+    ids = _strings(raw.get("template_ids"), "template_ids", limit=MAX_SCOPE_IDS)
+    if len(tags) + len(cats) > MAX_SCOPE_GROUPS:
+        raise ScopeError(f"choose at most {MAX_SCOPE_GROUPS} tags and categories together")
+    idx = load_index(templates_dir)
+    problems = []
+    for tg in tags:
+        if not _TAG.match(tg):
+            problems.append(f"tag {tg[:60]!r} is not a valid tag")
+        elif tg in UNSAFE_TAGS:
+            problems.append(f"tag {tg!r} is never run (intrusive, DoS, fuzzing and brute-force "
+                            "templates are excluded)")
+        elif tg not in idx["tags"]:
+            problems.append(f"tag {tg!r} matches no selectable template")
+    for sv in sevs:
+        if sv not in SEVERITIES:
+            problems.append(f"severity {sv[:20]!r} must be one of {', '.join(SEVERITIES)}")
+    for c in cats:
+        if not _CATEGORY.match(c):
+            problems.append(f"category {c[:60]!r} is not a valid category")
+        elif c.split("/", 1)[0] in ("code", "headless"):
+            problems.append(f"category {c!r} is excluded: code and headless templates never run")
+        elif c not in idx["categories"]:
+            problems.append(f"category {c!r} holds no selectable template")
+    unknown, refused = [], []
+    for i in ids:
+        e = idx["by_id"].get(i) if _ID.match(i) else None
+        if e is None:
+            unknown.append(i[:80])
+        elif e.get("excluded"):
+            refused.append(f"{i} ({e['excluded']})")
+    if unknown:
+        problems.append(f"{len(unknown)} unknown template id(s): {', '.join(unknown[:10])}")
+    if refused:
+        problems.append(f"{len(refused)} template(s) excluded from CUSTOM scans: "
+                        f"{'; '.join(refused[:10])}")
+    if problems:
+        raise ScopeError("; ".join(problems)[:1000])
+    chosen: dict[str, dict] = {}
+    if tags or cats or sevs:
+        want_tags, want_cats, want_sevs = set(tags), set(cats), set(sevs)
+        for e in idx["safe"]:
+            if (tags or cats) and not (want_tags.intersection(e.get("tags") or [])
+                                       or e["category"] in want_cats):
+                continue
+            if want_sevs and e["severity"] not in want_sevs:
+                continue
+            chosen[e["path"]] = e
+    for i in ids:
+        e = idx["by_id"][i]
+        chosen[e["path"]] = e
+    if not chosen:
+        raise ScopeError("the selection matches no template")
+    paths = [_template_path(idx["root"], rel) for rel in sorted(chosen)]
+    return {"selection": {"tags": sorted(tags), "severities": [s for s in SEVERITIES if s in sevs],
+                          "categories": sorted(cats), "template_ids": sorted(ids)},
+            "paths": paths, "count": len(paths), "index_version": idx["version"],
+            "network": any("network" in (e.get("protocols") or []) for e in chosen.values())}
+
+
+def _public(e: dict) -> dict:
+    return {k: e.get(k) for k in ("id", "name", "severity", "tags", "category", "protocols",
+                                  "description")}
+
+
+def list_templates(params: dict, templates_dir: str | None = None) -> dict:
+    """Selectable templates only, filtered (every given filter must match) and paged."""
+    idx = load_index(templates_dir)
+
+    def many(key):
+        return {x.strip() for v in params.get(key, []) for x in v.split(",") if x.strip()}
+    q = " ".join(params.get("q", [""])).strip().lower()[:100]
+    tags = {x.lower() for x in many("tags")}
+    sevs = {x.lower() for x in many("severity")}
+    cats = many("category")
+    ids = many("ids")
+    try:
+        offset = max(0, int((params.get("offset") or ["0"])[0]))
+        limit = max(1, min(MAX_PAGE, int((params.get("limit") or ["50"])[0])))
+    except ValueError:
+        raise ScopeError("offset and limit must be numbers") from None
+    hits = []
+    for e in idx["safe"]:
+        if ids and e["id"] not in ids:
+            continue
+        if tags and not tags.intersection(e.get("tags") or []):
+            continue
+        if sevs and e["severity"] not in sevs:
+            continue
+        if cats and e["category"] not in cats:
+            continue
+        if q and q not in " ".join([e["id"], e.get("name") or "", " ".join(e.get("tags") or []),
+                                    e.get("description") or ""]).lower():
+            continue
+        hits.append(e)
+    return {"index_version": idx["version"], "total": len(hits), "offset": offset, "limit": limit,
+            "items": [_public(e) for e in hits[offset:offset + limit]]}
+
+
+def facets(templates_dir: str | None = None) -> dict:
+    idx = load_index(templates_dir)
+
+    def counted(d, key):
+        return [{key: k, "count": n} for k, n in sorted(d.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return {"index_version": idx["version"], "total": len(idx["safe"]),
+            "tags": counted(idx["tags"], "tag"), "categories": counted(idx["categories"], "category"),
+            "severities": [{"severity": s, "count": idx["severities"].get(s, 0)} for s in SEVERITIES],
+            "excluded": counted(idx["excluded"], "reason"), "unsafe_tags": list(UNSAFE_TAGS)}
+
+
+def nuclei_command(profile: str, urls: str, out: str, templates: list[str] | None = None) -> list[str]:
+    """The Nuclei argv. The exclusions, offline flags and rate limits are appended for every
+    profile; only the template selection differs."""
+    if profile == "CUSTOM":
+        if not templates:
+            raise ScopeError("a CUSTOM job has no templates")
+        selection = [arg for path in templates for arg in ("-t", path)]
+    else:
+        selection = ["-t", TEMPLATES_DIR] + (
+            ["-tags", "ssl,tls,http,headers,misconfig"] if profile == "TLS_WEB" else [])
+    # -ni: no interactsh, so no out-of-band callbacks to the internet. -duc: never phone
+    # home for template or binary updates — the templates are the snapshot baked into
+    # the image. Intrusive, DoS, fuzzing and brute-force templates are always excluded.
+    cmd = ["nuclei", "-l", urls, *selection, "-etags", ",".join(UNSAFE_TAGS),
+           "-exclude-severity", "unknown", *NUCLEI_RATE, "-timeout", "10", "-retries", "1",
+           "-ni", "-duc", "-silent", "-no-color", "-jsonl", "-o", out]
+    if {"-itags", "-include-tags", "-it", "-include-templates"} & set(cmd):
+        raise ScopeError("refusing a Nuclei command that would override the exclusions")
+    return cmd
 
 
 # ── state ───────────────────────────────────────────────────────────────────────────────
@@ -307,6 +556,8 @@ def _execute(job_id: str) -> None:
     os.makedirs(work, exist_ok=True)
     profile, targets = job["profile"], job["targets"]
     tools = PROFILES[profile]
+    if profile == "CUSTOM" and not job.get("network"):
+        tools = ("nuclei",)
     deadline = time.time() + JOB_TIMEOUT
     results: dict = {}
     steps = len(tools)
@@ -341,15 +592,8 @@ def _execute(job_id: str) -> None:
             with open(urls, "w") as fh:
                 fh.write("\n".join(sorted(set(lines))) + "\n")
             out = os.path.join(work, "nuclei.jsonl")
-            scope = (["-tags", "ssl,tls,http,headers,misconfig"] if profile == "TLS_WEB" else [])
-            # -ni: no interactsh, so no out-of-band callbacks to the internet. -duc: never phone
-            # home for template or binary updates — the templates are the snapshot baked into
-            # the image. Intrusive, DoS, fuzzing and brute-force templates are always excluded.
-            _run(job_id, ["nuclei", "-l", urls, "-t", TEMPLATES_DIR, *scope,
-                          "-etags", "intrusive,dos,fuzz,fuzzing,bruteforce,brute-force",
-                          "-exclude-severity", "unknown", *NUCLEI_RATE, "-timeout", "10",
-                          "-retries", "1", "-ni", "-duc", "-silent", "-no-color", "-jsonl",
-                          "-o", out], timeout=remaining())
+            _run(job_id, nuclei_command(profile, urls, out, job.get("templates")),
+                 timeout=remaining())
             results["nuclei"] = _read(out)
         elif tool == "trivy":
             reports = []
@@ -438,11 +682,27 @@ class Handler(BaseHTTPRequestHandler):
         client = _client(self.headers)
         if client is None:
             return self._send(401, {"error": "unauthorised"})
-        parts = self.path.split("?")[0].strip("/").split("/")
+        path, _, query = self.path.partition("?")
+        parts = path.strip("/").split("/")
         if parts == ["v1", "health"]:
+            try:
+                idx = load_index()
+                index = {"version": idx["version"], "selectable": len(idx["safe"])}
+            except ScopeError as e:
+                index = {"error": str(e)}
             return self._send(200, {"status": "ok", "versions": versions(),
                                     "profiles": list(PROFILES), "queued": _queue.qsize(),
-                                    "rate_limits": {"nuclei": NUCLEI_RATE, "naabu": NAABU_RATE}})
+                                    "rate_limits": {"nuclei": NUCLEI_RATE, "naabu": NAABU_RATE},
+                                    "template_index": index})
+        if parts in (["v1", "templates"], ["v1", "templates", "facets"]):
+            try:
+                if len(parts) == 3:
+                    return self._send(200, facets())
+                return self._send(200, list_templates(parse_qs(query, max_num_fields=20)))
+            except ScopeError as e:
+                return self._send(503 if "rebuild" in str(e) else 400, {"error": str(e)})
+            except ValueError:
+                return self._send(400, {"error": "bad query"})
         if len(parts) in (3, 4) and parts[:2] == ["v1", "jobs"]:
             job = self._job(client, parts[2])
             if job is None:
@@ -478,6 +738,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(401, {"error": "unauthorised"})
         if parts == ["v1", "jobs"]:
             return self._submit(client, body)
+        if parts == ["v1", "templates", "resolve"]:
+            try:
+                r = resolve_scope(body.get("scope"))
+            except ScopeError as e:
+                return self._send(503 if "rebuild" in str(e) else 400, {"error": str(e)})
+            return self._send(200, {"selection": r["selection"], "resolved": r["count"],
+                                    "network": r["network"], "index_version": r["index_version"]})
         if len(parts) == 4 and parts[:2] == ["v1", "jobs"] and parts[3] == "cancel":
             job = self._job(client, parts[2])
             if job is None:
@@ -502,6 +769,14 @@ class Handler(BaseHTTPRequestHandler):
         raw = body.get("targets") or []
         if not isinstance(raw, list) or not raw or len(raw) > MAX_TARGETS:
             return self._send(400, {"error": f"send 1–{MAX_TARGETS} targets"})
+        resolved = None
+        if profile == "CUSTOM":
+            try:
+                resolved = resolve_scope(body.get("scope"))
+            except ScopeError as e:
+                return self._send(400, {"error": str(e)})
+        elif body.get("scope") is not None:
+            return self._send(400, {"error": "a scope is only accepted with profile CUSTOM"})
         denied, names = denied_networks(), denied_names()
         targets, refused = [], []
         for x in raw:
@@ -520,8 +795,14 @@ class Handler(BaseHTTPRequestHandler):
         _jobs[job_id] = {"id": job_id, "client": client, "label": str(body.get("label") or "")[:100],
                          "profile": profile, "targets": targets, "status": "QUEUED", "progress": 0,
                          "error": None, "created_at": time.time(), "finished_at": None}
+        if resolved:
+            _jobs[job_id].update(templates=resolved["paths"], network=resolved["network"])
         _queue.put(job_id)
-        return self._send(201, {"id": job_id, "status": "QUEUED"})
+        out = {"id": job_id, "status": "QUEUED"}
+        if resolved:
+            out["scope"] = {"resolved": resolved["count"], "network": resolved["network"],
+                            "index_version": resolved["index_version"]}
+        return self._send(201, out)
 
 
 def main() -> None:
