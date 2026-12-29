@@ -1,7 +1,7 @@
 {
   "name": "Auditrail",
   "short_name": "Auditrail",
-  "description": "Bank-audit compliance workspace: answer once, reuse across every audit.",
+  "description": "GRC + Security Operations in one place, on your own servers.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#F4F5F6",
