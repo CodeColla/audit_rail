@@ -39,7 +39,7 @@ from sqlalchemy import and_, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
-from api.control_tests import catalog, sources
+from api.control_tests import catalog, custom, sources
 from api.control_tests.base import (MAX_REFS, CannotEvaluate, EvalContext, NotApplicable, Outcome)
 from api.core import activity, webhooks
 from api.core.database import engine, t, tenant_scope
@@ -118,6 +118,13 @@ def active_exceptions(conn, tenant_id: str, now: str) -> dict[str, dict]:
 
 def _evaluate(conn, tenant_id: str, row: dict, now: str) -> tuple[str, Outcome, list[str]]:
     """(result, outcome, source connector ids). Never raises."""
+    if custom.is_custom(row):                                       # [1.6.0 #92]
+        try:
+            with conn.begin_nested():
+                return custom.evaluate(conn, tenant_id, row, now)
+        except Exception as e:  # noqa: BLE001 — a broken evaluation is an ERROR run, never a crash
+            logger.error(f"custom control test {row['test_key']} raised for tenant {tenant_id}: {e!r}")
+            return "ERROR", Outcome("ERROR", "The test could not be evaluated — see the server log."), []
     d = catalog.get(row["test_key"])
     if d is None:
         return "SKIP", Outcome("SKIP", "This test is no longer part of AuditRail's catalogue."), []
@@ -215,13 +222,16 @@ def run_test_in(conn, tenant_id: str, row: dict, *, triggered_by: str = "SCHEDUL
            "suppressed_by_exception_id": exc["id"] if suppressed else None}
     controls = linked_controls(conn, tenant_id, row["id"])
     effect = {"run": run, "alerted": False, "notified": [], "finding_id": None,
-              "finding_created": False, "finding_resolved": False}
+              "finding_created": False, "finding_resolved": False, "evidence_id": None}
 
     if result == "FAIL" and not suppressed:
         fid, created = _open_finding(conn, tenant_id, row, controls, run, now)
         effect.update(finding_id=fid, finding_created=created)
     elif result == "PASS":
         effect["finding_resolved"] = _resolve_finding(conn, tenant_id, row["id"], now)
+        if custom.is_custom(row):                                   # [1.6.0 #92] evidence on PASS
+            effect["evidence_id"] = custom.write_pass_evidence(conn, tenant_id, row, run, prev,
+                                                               controls, now)
 
     if is_drift or new_failure:
         effect["alerted"] = True

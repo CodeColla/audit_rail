@@ -286,3 +286,50 @@ and `agent_tuf` are caches and can be dropped.
 | Large `log` posts get 413 through the main site | the customer nginx's `client_max_body_size` is below osquery's batch; raise it there, or lower `logger_tls_max_lines` in Fleet's agent options |
 | Relay answers 503 | more than 64 agent requests at once; agents retry after 5 s. Sustained, see the scale note in §2 |
 | 403s from the gateway or the relay | expected for anything that is not an agent endpoint. The device ping is let through as `HEAD /api/latest/fleet/device/<token>/ping` only; a GET to it, or any other device/desktop path, is still 403 |
+
+## 10. Custom checks (1.6.0, #92)
+
+An Admin can add their own host checks under **Compliance → Control tests → New custom check**,
+either from a template (Windows lockout threshold, Linux faillock, a service running, a registry
+value, a file not world-writable, a package installed or absent, a kernel parameter) or as their
+own osquery SQL. Each one is a control test like the built-in ones: linked controls, an owner,
+exceptions, a finding when it fails and evidence when it passes.
+
+**What runs on the hosts.** AuditRail pushes each enabled check to the **bundled** Fleet as one
+global policy named `AuditRail custom · <slug>`, limited to the operating systems ticked for it.
+Fleet then has every matching agent run that SQL with osquery, about hourly, exactly like the
+built-in `AuditRail · …` policies. **A host passes when the query returns at least one row**;
+zero rows is a fail. Results come back with the normal sync (every 15 minutes) as hardening
+checks `custom.<slug>`, shown in the server drawer under **Custom** with the check's severity.
+
+* Only the bundled Fleet. An external Fleet is read-only to AuditRail and never gets a custom
+  policy; with no bundled Fleet a custom check is Skipped.
+* A change to the SQL or the systems is pushed with the next sync, or at once with **Push now**
+  on the test's page. The old results are cleared, because they belong to the old SQL.
+* Disabling or deleting a check removes its policy from Fleet and clears its host results.
+  Delete keeps the control test (disabled) with its runs, its evidence and the query history.
+* Every version of the SQL that ever went to hosts is kept, read-only, under **History**. The
+  activity log records the query's SHA-256, never the query text.
+* The pack sync and the custom sync never touch each other's policies: the pack clean-up only
+  retires `AuditRail · …` names and the custom one only `AuditRail custom · …` names. A policy
+  of your own in Fleet, under any other name, is left alone by both.
+
+**Guardrails** (checked when the check is saved, and again on every change):
+
+* Authoring or changing the SQL or the systems needs **Control tests → Add**, which only the
+  Admin role has by default. An Editor can rename, re-link, enable/disable and push, but not
+  change what runs. Deleting needs **Control tests → Delete** (Admin).
+* One read-only statement: it must start with `SELECT` or `WITH`; one trailing `;` at most; at
+  most 8 KB. `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`, `ATTACH`,
+  `DETACH`, `PRAGMA` and `VACUUM` are refused anywhere outside a string or a comment, as are
+  `load_extension()`, `readfile()`, `writefile()` and `fts3_tokenizer()`.
+* Only osquery's **core tables**. Extension and ATC tables are refused, and so are the tables
+  that reach the network or pull files off the host: `curl`, `curl_certificate`, `carves`, the
+  cloud-metadata tables and `prometheus_metrics`. `yara` with `sigurl` is refused (rules must be
+  local). `file` and `hash` with a whole-drive glob (`/%`, `C:\%`) are refused: they would walk
+  every file on every host.
+* A heavy query can still load every host. Keep queries narrow (an exact `path`, a `name =`),
+  and rely on Fleet's own per-query timeout as the last line.
+
+If a core table you need is refused, it is missing from the allow-list in
+`api/domain/osquery_guard.py`; that list follows osquery 5.x.

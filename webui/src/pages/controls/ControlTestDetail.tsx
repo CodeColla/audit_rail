@@ -10,6 +10,7 @@ import {
   intervalLabel, refLink, resultKey,
 } from "../../lib/controlTests";
 import { ResultPill } from "./ControlTests";
+import CustomCheckPanel from "./CustomCheckPanel";
 
 type ControlOpt = { id: string; code: string; statement: string };
 type Person = { id: string; full_name: string };
@@ -274,7 +275,9 @@ export default function ControlTestDetail() {
             <Play size={15} strokeWidth={2.2} /> {runNow.isPending ? "Running…" : "Run now"}</button>)} />
 
       {msg && <div className={cn("mb-4 rounded-md px-3 py-2 text-label", msg.tone === "ok" ? "bg-ok-bg text-ok" : "bg-bad-bg text-bad")}>{msg.text}</div>}
-      {!d.in_catalog && <div className="mb-4 rounded-md bg-warn-bg px-3 py-2 text-label text-warn">This test is no longer in AuditRail's catalogue; it is kept for its history and no longer runs.</div>}
+      {!d.in_catalog && !d.custom && <div className="mb-4 rounded-md bg-warn-bg px-3 py-2 text-label text-warn">This test is no longer in AuditRail's catalogue; it is kept for its history and no longer runs.</div>}
+      {/* [1.6.0 #92] a custom Fleet / osquery check: query and history, Fleet push state, per-host results */}
+      {d.custom && <CustomCheckPanel check={d.custom} />}
 
       <div className="mb-5 grid grid-cols-2 gap-3 md:grid-cols-4">
         <Card>

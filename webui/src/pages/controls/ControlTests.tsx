@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { ChevronDown, Download, FlaskConical, Play } from "lucide-react";
+import { ChevronDown, Download, FlaskConical, Play, Plus } from "lucide-react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, blobErrText, downloadFile, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { DataTable, Column } from "../../components/DataTable";
 import { cn, inputCls, Loading, Modal, PageHead, Pill } from "../../lib/ui";
 import {
-  ControlTest, RESULT_LABEL, RESULT_TONE, SOURCES, TestResult, fmtWhen, intervalLabel, resultKey,
+  ControlTest, RESULT_LABEL, RESULT_TONE, SOURCES, TestResult, fmtWhen, intervalLabel, isCustomTest, resultKey,
 } from "../../lib/controlTests";
+import CustomCheckBuilder from "./CustomCheckBuilder";
 
 const STRIP: { key: string; label: string; tone: string; filter: Record<string, string> }[] = [
   { key: "failing", label: "Failing", tone: "text-bad", filter: { result: "FAIL" } },
@@ -121,6 +122,7 @@ export default function ControlTests() {
   const [q, setQ] = useState("");
   const [err, setErr] = useState("");
   const [pollUntil, setPollUntil] = useState(0);
+  const [building, setBuilding] = useState(false);
   useEffect(() => {
     if (!pollUntil) return;
     const t = window.setTimeout(() => setPollUntil(0), Math.max(0, pollUntil - Date.now()));
@@ -177,7 +179,8 @@ export default function ControlTests() {
       render: (t) => (
         <div className="min-w-0">
           <div className="font-medium">{t.name}</div>
-          <div className="truncate text-caption text-txt3" title={t.test_key}>{t.source_label}</div>
+          <div className="truncate text-caption text-txt3" title={t.test_key}>
+            {isCustomTest(t) ? `Custom check · ${t.source_label}` : t.source_label}</div>
         </div>) },
     { key: "controls", label: "Controls", sortValue: (t) => t.controls[0]?.code ?? "~",
       render: (t) => t.controls.length ? (
@@ -225,11 +228,16 @@ export default function ControlTests() {
         /* [1.6.0 #92 new custom check] */
         action={
           <div className="flex gap-2">
+            {/* [1.6.0 #92] Admin: authoring a query that runs on every host is control_tests.add */}
+            {can("control_tests", "add") && (
+              <button className="btn" onClick={() => setBuilding(true)} data-testid="new-custom-check">
+                <Plus size={15} strokeWidth={2} /> New custom check</button>)}
             {can("control_tests", "edit") && (
               <RunAllButton enabledCount={(all.data ?? []).filter((t) => t.enabled).length}
                 onQueued={() => { setPollUntil(Date.now() + POLL_FOR_MS); qc.invalidateQueries({ queryKey: ["control-tests"] }); }} />)}
             <ReportMenu />
           </div>} />
+      {building && <CustomCheckBuilder onClose={() => setBuilding(false)} />}
 
       <div className="mb-5 grid grid-cols-3 gap-3 md:grid-cols-6" data-testid="control-test-summary">
         {STRIP.map((s) => {

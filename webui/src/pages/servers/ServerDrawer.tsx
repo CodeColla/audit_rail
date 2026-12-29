@@ -38,6 +38,8 @@ function CheckRow({ c }: { c: Check }) {
         {fix && (
           <button onClick={() => setOpen((o) => !o)} className="text-caption text-accent hover:underline">
             {open ? "Hide fix" : "How to fix"}</button>)}
+        {/* [1.6.0 #92] a custom check carries the severity its author gave it */}
+        {c.severity && <span className="text-caption text-txt3" title="Severity of this custom check">{c.severity.toLowerCase()}</span>}
         <Pill tone={STATUS_TONE[c.result]}>{c.result === "NOT_APPLICABLE" ? "N/A" : c.result.toLowerCase()}</Pill>
       </div>
       {open && fix && <p className="mt-1.5 rounded-md bg-canvas px-2.5 py-2 text-label text-txt2">{fix}</p>}

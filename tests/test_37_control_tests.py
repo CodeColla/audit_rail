@@ -920,12 +920,12 @@ def test_rbac_matrix(app_client):
 
 def test_system_roles_hold_the_module():
     from api.core.permissions import EDITOR_EXCLUDED, MODULE_LABELS, MODULES, SYSTEM_ROLES
-    assert MODULES["control_tests"] == ("view", "edit", "approve")
+    assert MODULES["control_tests"] == ("view", "add", "edit", "delete", "approve")  # add/delete: #92
     assert MODULE_LABELS["control_tests"] == "Control tests"
     assert ("control_tests", "approve") in EDITOR_EXCLUDED
     perms = {name: {a for m, a in spec["permissions"]() if m == "control_tests"}
              for name, spec in SYSTEM_ROLES.items()}
-    assert perms == {"Admin": {"view", "edit", "approve"}, "Editor": {"view", "edit"},
+    assert perms == {"Admin": {"view", "add", "edit", "delete", "approve"}, "Editor": {"view", "edit"},
                      "Viewer": {"view"}}
 
 
@@ -1041,6 +1041,9 @@ def _apply_migration(conn):
 
 
 def _drop_37(c):
+    # [1.6.0 #92] its tables reference control_tests / control_test_runs, and a pre-37 database has none
+    for tbl in ("control_test_evidence", "custom_host_check_versions", "custom_host_checks"):
+        c.execute(sqltext(f"DROP TABLE IF EXISTS {tbl}"))
     for tbl in ("control_test_findings", "control_test_runs", "control_test_exceptions",
                 "control_test_controls", "control_tests"):
         c.execute(sqltext(f"DROP TABLE {tbl}"))

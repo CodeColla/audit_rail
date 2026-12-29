@@ -312,6 +312,10 @@ _REQUIRED_COLUMNS: list[tuple[str, str, str]] = [
       for tbl, col in (("vulnerabilities", "scanner_severity"), ("vuln_severity_rules", "conditions"),
                        ("vuln_scan_targets", "exposure"))],
     # [1.6.0 #92 columns]
+    *[(tbl, col, "-- create the tables by hand: psql -f db/migrations/92-custom-fleet-checks.sql")
+      for tbl, col in (("custom_host_checks", "fleet_sync_error"),
+                       ("custom_host_check_versions", "query_sha256"),
+                       ("control_test_evidence", "evidence_id"))],
 ]
 
 
