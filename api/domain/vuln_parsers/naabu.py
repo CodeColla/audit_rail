@@ -7,8 +7,8 @@ from api.domain.vuln_parsers._common import (
     ParseError, ParseResult, hosts_of, is_ip, parse_jsonl, to_port)
 
 
-def parse(data: bytes, *, include_info: bool = True) -> ParseResult:
-    rows = parse_jsonl(data)
+def parse(data: bytes, *, include_info: bool = True, truncated: bool = False) -> ParseResult:
+    rows = parse_jsonl(data, truncated=truncated)
     items, scanned = [], set()
     for r in rows:
         port = to_port(r.get("port"))

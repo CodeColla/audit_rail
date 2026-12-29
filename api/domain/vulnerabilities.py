@@ -119,7 +119,23 @@ def fingerprint(item: VulnItem) -> str:
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
+def strip_nul(obj):
+    """`obj` with every NUL (0x00) removed from its strings, nested lists and dicts (keys too).
+
+    PostgreSQL refuses NUL in text and jsonb, and one such byte fails the whole ingest
+    transaction (#94). JSON decoding turns a scanner's `\\u0000` escape into a real NUL, so
+    anything parsed from tool output goes through here before it can reach the database."""
+    if isinstance(obj, str):
+        return obj.replace("\x00", "") if "\x00" in obj else obj
+    if isinstance(obj, dict):
+        return {strip_nul(k): strip_nul(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [strip_nul(v) for v in obj]
+    return obj
+
+
 def normalise(item: VulnItem) -> VulnItem:
+    item = VulnItem(**{k: strip_nul(v) for k, v in vars(item).items()})
     sev = (item.severity or "INFO").strip().upper()
     if sev not in SEVERITIES:
         sev = "INFO"
@@ -274,6 +290,9 @@ def create_scan(conn, *, tenant_id: str, name: str, source: str, scan_date: str 
     """Insert a vuln_scans row and return its id. `scope_key` defaults to the source, so two
     pulls from the same connector are "the same scope" for the auto-close rule."""
     sid, now = str(uuid.uuid4()), now_iso()
+    # Hosts, versions and the name can come straight from an uploaded file (a CSV import
+    # never goes through normalise()), and one NUL fails the insert (#94).
+    name, covered_hosts, tool_versions = strip_nul((name, covered_hosts, tool_versions))
     conn.execute(insert(t("vuln_scans")).values(
         id=sid, tenant_id=tenant_id, name=name[:300], source=source, profile=profile,
         connector_id=connector_id, schedule_id=schedule_id, status=status,

@@ -3248,6 +3248,12 @@ CREATE TABLE agent_enrollments (
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
     revoked_at          iso_ts,
     -- [1.6.0 #96 columns]
+    transport           text NOT NULL DEFAULT 'AGENT_PORT'        -- [1.6.0 #96]
+                        CHECK (transport IN ('MAIN_SITE', 'AGENT_PORT')),   -- [1.6.0 #96]
+    fleet_url           text,                                    -- [1.6.0 #96] the URL baked in
+    ca_mode             text NOT NULL DEFAULT 'INTERNAL'          -- [1.6.0 #96]
+                        CHECK (ca_mode IN ('INTERNAL', 'SYSTEM', 'CUSTOM')),  -- [1.6.0 #96]
+    ca_sha256           text,                                    -- [1.6.0 #96] NULL for SYSTEM
     UNIQUE (id, tenant_id),
     CONSTRAINT agent_enrollments_ready_has_package
         CHECK (status <> 'READY' OR (package_file_id IS NOT NULL AND package_sha256 IS NOT NULL)),
@@ -4083,10 +4089,57 @@ DO $$ DECLARE r text; BEGIN
 END $$;
 
 
--- ══ 1.6.0 #96 ══ (reserved)
+-- ══ 1.6.0 #96 ══ AGENT RELAY TRANSPORT
+-- No new table: transport, fleet_url, ca_mode and ca_sha256 are added in place in
+-- agent_enrollments (the lines tagged [1.6.0 #96]). Mirrored in
+-- db/migrations/96-agent-relay-transport.sql. If you change one, change the other.
 
 
--- ══ 1.6.0 #91 ══ (reserved)
+-- ══ 1.6.0 #91 ══ CYBER CALENDAR — custom "other" events ═══════════════════════════════════
+-- Mirrored in db/migrations/91-cyber-calendar-events.sql. If you change one, change the other.
+-- The Cyber Calendar (/tasks?tab=calendar) merges task runs, CAPAs, the compliance calendar and
+-- other modules' dates in Python (api/routers/cyber_calendar.py); this table only holds what has
+-- no home anywhere else: org events, change freezes, holidays, board meetings. calendar_activities
+-- and calendar_occurrences are untouched. All-day events store dates (YYYY-MM-DD), timed ones
+-- local date-times (YYYY-MM-DDTHH:MM); the API keeps both ends in the same shape so the text
+-- comparison in ce_ends_after_start holds. Category is lookup kind 'calendar_event_category'.
+-- RLS policy from the loop at the end of this file; FORCE and grants are set here (no SECURITY
+-- DEFINER function reads it).
+-- =====================================================================================
+
+CREATE TABLE calendar_events (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    title              text NOT NULL CHECK (length(btrim(title)) > 0),
+    description        text,
+    category           text NOT NULL DEFAULT 'Other',   -- lookup_values kind 'calendar_event_category'
+    starts_on          iso_ts NOT NULL,
+    ends_on            iso_ts NOT NULL,
+    all_day            boolean NOT NULL DEFAULT true,
+    owner_person_id    text,
+    visibility         text NOT NULL DEFAULT 'ORG' CHECK (visibility IN ('ORG')),
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ce_ends_after_start CHECK (ends_on >= starts_on),
+    CONSTRAINT ce_all_day_is_dates CHECK (NOT all_day OR (length(starts_on) = 10 AND length(ends_on) = 10)),
+    CONSTRAINT ce_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (owner_person_id)
+);
+CREATE INDEX ix_calendar_events_range ON calendar_events (tenant_id, starts_on, ends_on);
+CREATE INDEX ix_calendar_events_owner ON calendar_events (owner_person_id);
+CREATE TRIGGER trg_calendar_events_updated BEFORE UPDATE ON calendar_events
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already has
+-- app_rw in step with what 91 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON calendar_events TO app_rw;
+    END IF;
+END $$;
+ALTER TABLE calendar_events FORCE ROW LEVEL SECURITY;
 
 
 -- ══ 1.6.0 #86 ══ (reserved)

@@ -17,10 +17,21 @@ export type ServerRow = {
   connector_name: string; connector_mode: "BUNDLED" | "EXTERNAL"; failing_checks: number;
 };
 
+/** How a package reaches Fleet (#96): the site's own 443 through the API's agent relay, or the
+ * dedicated 8443 gateway. */
+export type Transport = "MAIN_SITE" | "AGENT_PORT";
+/** What a package trusts: the CA bundle shipped inside the agent, an uploaded company CA, or
+ * AuditRail's internal CA (the 8443 gateway's). */
+export type CaMode = "SYSTEM" | "CUSTOM" | "INTERNAL";
+
+export type CaCert = { subject: string; sha256: string; not_after: string };
+
 export type BundledState = {
   available: boolean; reason: string | null; enabled: boolean; connector_id: string | null;
   status: string | null; server_url: string | null; lan_host: string | null;
   public_url: string | null; agent_port: number;
+  relay_enabled: boolean; main_site_url: string | null; main_site_problem: string | null;
+  custom_ca_sha256: string | null; custom_ca_certs: CaCert[];
 };
 
 export type ServerSummary = {
@@ -56,6 +67,7 @@ export type Enrollment = {
   downloads_left: number; last_downloaded_at: string | null; last_download_ip: string | null;
   created_by: string | null; created_at: string; revoked_at: string | null;
   package_filename: string | null;
+  transport: Transport; fleet_url: string | null; ca_mode: CaMode; ca_sha256: string | null;
   /** The copy-box command with `{ref}` where `<tenant>.<token>` goes. */
   one_liner_template: string | null; one_liner_unavailable: string | null;
 };
@@ -90,6 +102,26 @@ export const REPORT_LABEL: Record<string, string> = {
   "fleet.failed_logins": "Failed logins", "fleet.fim_hashes": "File integrity (hashes)",
   "fleet.listening_ports": "Listening ports", "fleet.av_status": "Antivirus",
 };
+
+export const TRUST_LABEL: Record<CaMode, string> = {
+  SYSTEM: "trusts the public CA bundle shipped with the agent",
+  CUSTOM: "trusts your custom CA certificate",
+  INTERNAL: "trusts AuditRail's internal agent CA",
+};
+
+/** "https://audit.example.com" → "443"; "https://10.0.0.5:8443" → "8443". */
+export function urlPort(url: string | null | undefined): string {
+  if (!url) return "—";
+  try {
+    const u = new URL(url);
+    return u.port || (u.protocol === "https:" ? "443" : "80");
+  } catch {
+    return "—";
+  }
+}
+
+/** Groups of four, so a fingerprint can be read out over the phone. */
+export const fmtFingerprint = (hex: string) => hex.toUpperCase().match(/.{1,4}/g)?.join(" ") ?? hex;
 
 export function fillRef(template: string, ref: string): string {
   return template.split("{ref}").join(ref);
