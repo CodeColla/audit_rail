@@ -34,6 +34,7 @@ import Audits from "./pages/audits/Audits";
 import AnswerLibrary from "./pages/audits/AnswerLibrary";
 import AccessReviews from "./pages/accessreviews/AccessReviews";
 import AccessReviewCampaign from "./pages/accessreviews/Campaign";
+import AccessRegister, { PersonAccess } from "./pages/accessreviews/AccessRegister"; // [1.6.0 #85]
 import Import from "./pages/documents/Import";
 import Workspace from "./pages/audits/Workspace";
 import Evidence from "./pages/admin/Evidence";
@@ -129,6 +130,9 @@ export default function App() {
         <Route path="/access-reviews" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviews /></RequireCan>} />
         <Route path="/access-reviews/:id" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviewCampaign /></RequireCan>} />
         {/* [1.6.0 #85 routes] */}
+        <Route path="/access-register" element={<RequireCan module="access_register" what="the access register"><AccessRegister /></RequireCan>} />
+        <Route path="/access-register/apps/:appId" element={<RequireCan module="access_register" what="the access register"><AccessRegister /></RequireCan>} />
+        <Route path="/access-register/people/:personId" element={<RequireCan module="access_register" what="the access register"><PersonAccess /></RequireCan>} />
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />

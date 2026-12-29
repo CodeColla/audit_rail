@@ -51,7 +51,7 @@ sends a different questionnaire asking the same things in different words.
 | **Control tests** | Automated checks that prove a control still works — 2FA enforced, disks encrypted, agents reporting, no critical vulnerability past its SLA — run on a schedule against what the integrations collect. A pass that turns into a fail is drift: the owner gets a bell, webhooks fire, a finding opens, and the readiness clause shows why. |
 | **Tasks** | The recurring half of compliance — quarterly access reviews, annual policy reviews — generated on a schedule and chased when overdue. |
 | **Registers** | Risks, assets, data inventory, third parties and incidents, each importable in bulk from a spreadsheet. |
-| **People** | Who works here, what they can see, and who has attested to which policy. Attestation goes out as a magic link that needs no account. |
+| **People** | Who works here, what they can see, and who has attested to which policy. Attestation goes out as a magic link that needs no account. The access register records which application accounts each person holds, reconciles them against imported account lists, flags leavers who still have access, and feeds access reviews whose revoke decisions flow back to it. |
 
 Multi-tenant throughout: every row is scoped to an organisation, and signing up creates one
 seeded with its own roles, vocabularies, domains, controls and frameworks.
