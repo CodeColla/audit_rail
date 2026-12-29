@@ -48,8 +48,8 @@ def _one(row: dict) -> VulnItem | None:
         raw_excerpt=excerpt(row.get("request") or row.get("curl-command") or matched))
 
 
-def parse(data: bytes, *, include_info: bool = True) -> ParseResult:
-    rows = parse_jsonl(data)
+def parse(data: bytes, *, include_info: bool = True, truncated: bool = False) -> ParseResult:
+    rows = parse_jsonl(data, truncated=truncated)
     if rows and not any(r.get("template-id") or r.get("templateID") or r.get("template_id")
                         for r in rows):
         raise ParseError("not nuclei output: no line has a template-id")
