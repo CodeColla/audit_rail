@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections import Counter
 from pathlib import Path
 
 from sqlalchemy import create_engine, text as sqltext
@@ -33,9 +34,13 @@ BASE_MIGRATIONS = ("25-row-level-security.sql", "33-trust-center.sql")
 # In the 1.6.0 order (PLAN.md section 3). Empty in Wave 0.
 MIGRATIONS_160: list[str] = [
     # [1.6.0 #96]
+    "96-agent-relay-transport.sql",
     # [1.6.0 #91]
+    "91-cyber-calendar-events.sql",
     # [1.6.0 #86]
+    "86-isms-scope-profile.sql",
     # [1.6.0 #85]
+    "85-access-register.sql",
     # [1.6.0 #87]
     "87-network-diagrams.sql",
     # [1.6.0 #93]
@@ -54,6 +59,17 @@ TRACKED = ("tenants", "users", "tenant_members", "roles", "role_permissions", "l
 
 # {table: {column, ...}} that a 1.6.0 migration deliberately rewrites in existing rows.
 INTENDED_CHANGES: dict[str, set[str]] = {}
+
+# Tables a 1.6.0 migration may add rows to (a vocabulary seed for existing organisations, e.g.
+# #91's calendar_event_category). Every 1.5.0 row must still be there, unchanged.
+ROWS_MAY_BE_ADDED = {"lookup_values"}
+
+# (table, SQL predicate) for rows a 1.6.0 migration deliberately ADDS to an existing table (a
+# backfill). Only those rows are left out of the comparison; every 1.5.0 row is still compared.
+INTENDED_ADDITIONS: list[tuple[str, str]] = [
+    ("role_permissions", "module = 'access_register'"),             # [1.6.0 #85]
+    ("lookup_values", "kind = 'application_category'"),             # [1.6.0 #85]
+]
 
 NOW = "2026-12-01T00:00:00Z"
 
@@ -201,7 +217,9 @@ def _columns(c, table: str) -> list[str]:
 def _rows(c, table: str, columns: list[str]) -> list[tuple]:
     keep = [col for col in columns if col not in INTENDED_CHANGES.get(table, set())]
     cols = ", ".join(f'"{col}"::text' for col in keep)
-    return sorted(tuple(r) for r in c.execute(sqltext(f'SELECT {cols} FROM "{table}"')).all())
+    added = [pred for tbl, pred in INTENDED_ADDITIONS if tbl == table]
+    where = f" WHERE NOT ({' OR '.join(f'({p})' for p in added)})" if added else ""
+    return sorted(tuple(r) for r in c.execute(sqltext(f'SELECT {cols} FROM "{table}"{where}')).all())
 
 
 def test_the_1_5_0_fixture_is_the_released_schema():
@@ -250,7 +268,12 @@ def test_upgrade_from_a_1_5_0_database(app_client):
 
         with up.connect() as c:
             for tbl in TRACKED:
-                assert _rows(c, tbl, columns[tbl]) == before[tbl], f"existing rows of {tbl} changed"
+                after = _rows(c, tbl, columns[tbl])
+                if tbl in ROWS_MAY_BE_ADDED:
+                    missing = Counter(before[tbl]) - Counter(after)
+                    assert not missing, f"existing rows of {tbl} changed: {sorted(missing)[:3]}"
+                else:
+                    assert after == before[tbl], f"existing rows of {tbl} changed"
             present = {(r[0], r[1]) for r in c.execute(sqltext(
                 "SELECT table_name, column_name FROM information_schema.columns "
                 "WHERE table_schema = 'public'"))}

@@ -45,13 +45,13 @@ sends a different questionnaire asking the same things in different words.
 | Module | What it is for |
 |---|---|
 | **Audits** | Import a bank's checklist (`.xlsx`/`.csv`), map its questions onto your controls, then answer it — reusing answers you have already given. Auditors get scoped guest access to review and raise findings. |
-| **Controls** | One library of 95 canonical controls across 16 domains, each tagged with the framework clauses it satisfies (ISO 27001:2022, SOC 2 TSC, RBI-ITO — 113 clauses). One control, many certifications — not a separate set per framework. |
+| **Controls** | One library of 95 canonical controls across 16 domains, each tagged with the framework clauses it satisfies (ISO 27001:2022, SOC 2 TSC, RBI-ITO — 113 clauses). One control, many certifications — not a separate set per framework. The **Scope & SoA profile** (Governance & Risk) records what the ISMS covers — business, premises, systems — and proposes clause and control applicability with justifications for review; Controls then shows what is in scope by default. |
 | **Documents** | Policies and registers authored in the app: a rich-text editor for prose, a spreadsheet surface for registers. Versioned, M-of-N approval, published as a frozen PDF/DOCX whose hash backs an electronic signature. |
 | **Evidence** | The artifacts that prove a control works, with validity windows so you know what has gone stale before the auditor does. |
 | **Control tests** | Automated checks that prove a control still works — 2FA enforced, disks encrypted, agents reporting, no critical vulnerability past its SLA — run on a schedule against what the integrations collect. A pass that turns into a fail is drift: the owner gets a bell, webhooks fire, a finding opens, and the readiness clause shows why. |
 | **Tasks** | The recurring half of compliance — quarterly access reviews, annual policy reviews — generated on a schedule and chased when overdue. |
 | **Registers** | Risks, assets, data inventory, third parties and incidents, each importable in bulk from a spreadsheet. |
-| **People** | Who works here, what they can see, and who has attested to which policy. Attestation goes out as a magic link that needs no account. |
+| **People** | Who works here, what they can see, and who has attested to which policy. Attestation goes out as a magic link that needs no account. The access register records which application accounts each person holds, reconciles them against imported account lists, flags leavers who still have access, and feeds access reviews whose revoke decisions flow back to it. |
 
 Multi-tenant throughout: every row is scoped to an organisation, and signing up creates one
 seeded with its own roles, vocabularies, domains, controls and frameworks.

@@ -7,6 +7,8 @@ import { useCan } from "../../lib/auth";
 import { cn, Empty, inputCls, Loading, Modal, PageHead, Pill, Table, Td } from "../../lib/ui";
 import { fmtDay } from "../../lib/answerLibrary";
 import { Campaign, pct, STATUS_LABEL, STATUS_TONE } from "./shared";
+import { SectionTabs } from "../../components/SectionTabs"; // [1.6.0 #85]
+import { ACCESS_TABS } from "../../components/nav";
 
 // #32 — periodic checks of who has access to each system (mockup 07).
 
@@ -43,6 +45,7 @@ export default function AccessReviews() {
 
   return (
     <>
+      <SectionTabs label="Access" tabs={ACCESS_TABS} />
       <PageHead eyebrow="Organisation" title="Access reviews"
         lead="Periodic checks of who has access to each system. Import the account list as a CSV, decide keep or revoke for each account, and keep the result as audit evidence."
         action={canAdd ? (

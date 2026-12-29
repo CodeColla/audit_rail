@@ -45,7 +45,7 @@ each one you bring up only what belongs there.
 | 2  | ui        | SPA served by nginx | 8080 |
 | 3  | postgres  | **Local dev database only** | 5434 |
 | 4  | landing   | Static marketing site served by nginx | 8081 |
-| 5  | agent     | Optional bundled headless Fleet + osquery and the offline `auditrail-agent` gateway, compose profile `agent`, never part of `all` — [AGENT.md](AGENT.md) | 8443 (`AGENT_PORT`) |
+| 5  | agent     | Optional bundled headless Fleet + osquery and the offline `auditrail-agent` gateway, compose profile `agent`, never part of `all` — [AGENT.md](AGENT.md). Agents report in through the API on the site's own 443 by default (1.6.0) | none new; 8443 (`AGENT_PORT`) only for the dedicated-port option |
 | 6  | vapt      | Optional bundled vulnerability scanner (Nuclei, naabu, Trivy), compose profile `vapt`, never part of `all` — [VAPT.md](VAPT.md) | internal only |
 
 ```bash
@@ -264,6 +264,23 @@ the Dockerfile. `index.html` now also sends a `Content-Security-Policy-Report-On
 (`connect-src 'self'`), which only logs any third-party request in the browser console. If
 your own nginx sets a CSP, allow `blob:` and `data:` for `img-src` and `font-src`, or the canvas
 cannot export or draw text.
+
+## Server agents (profile `agent`)
+
+Since 1.6.0 (#96) the API carries agent traffic itself: the customer's nginx already sends
+`/api/*` to `audit-rail-api`, and the API streams the osquery/orbit paths
+(`/api/osquery/*`, `/api/v1/osquery/*`, `/api/fleet/orbit/*`, and the HEAD-only device ping) to
+`FLEET_INTERNAL_URL` on the internal network. So the default "Through the main site (443)"
+package needs **no nginx change and no firewall rule**. The 8443 gateway is still started by the
+profile for "Dedicated agent port" packages and for hosts installed before 1.6.0, which keep
+their 8443 URL until they are reinstalled.
+
+- `AGENT_RELAY_ENABLED` in `env/api.env` (default `true`; effective only when
+  `FLEET_INTERNAL_URL` is set). `false` = every relay path answers 404 and only 8443 works.
+- `AGENT_PUBLIC_URL` (else `PUBLIC_BASE_URL`) must be the site at the root of its host for 443
+  packages: `https://audit.example.com`, no path.
+- Every check-in passes through the API's single worker; revisit at ~100+ devices (a separate
+  path/domain, or the dedicated gateway). Details: [AGENT.md](AGENT.md).
 
 ## The landing page
 

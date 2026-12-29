@@ -8,6 +8,7 @@ import { useDebounced } from "../../lib/useDebounced";
 import { cn, Empty, inputCls, Loading, Modal, Pill, Table, Td } from "../../lib/ui";
 import { fmtDay } from "../../lib/answerLibrary";
 import { CampaignModal } from "./AccessReviews";
+import { FromRegisterModal } from "./AccessRegisterImport"; // [1.6.0 #85]
 import {
   accountLabel, Campaign as CampaignT, Counts, Decision, DECISION_LABEL, DECISION_TONE, Entry,
   FLAG_HELP, HistoryRow, pct, Source, STATUS_LABEL, STATUS_TONE,
@@ -16,7 +17,7 @@ import {
 // #32 — one access review campaign: sources, entries with flags, and the Decide dialog (mockup 08).
 
 type Detail = CampaignT & {
-  sources: Source[];
+  sources: (Source & { connector_ref?: string | null })[]; // [1.6.0 #85] register:<application id>
   document: { id: string; title: string; version_id: string | null; version_label: string | null } | null;
 };
 type FilterKey = "PENDING" | "FLAGGED" | "UNMATCHED" | "TO_ACTION" | "ALL";
@@ -48,6 +49,7 @@ export default function Campaign() {
   const [deciding, setDeciding] = useState<Entry | null>(null);
   const [actioning, setActioning] = useState<Entry | null>(null);
   const [importing, setImporting] = useState(false);
+  const [fromRegister, setFromRegister] = useState(false); // [1.6.0 #85]
   const [editing, setEditing] = useState(false);
   const [notice, setNotice] = useState("");
   const [err, setErr] = useState("");
@@ -107,6 +109,7 @@ export default function Campaign() {
   const closed = c.status === "PENDING_ACTIONS" || c.status === "COMPLETED";
   const decided = c.counts.total - c.counts.pending;
   const rows = entries.data ?? [];
+  const registerSources = new Set(c.sources.filter((s) => s.connector_ref?.startsWith("register:")).map((s) => s.id)); // [1.6.0 #85]
   const sub = [
     c.started_at ? `Started ${fmtDay(c.started_at)}` : "Not started",
     c.due_at ? `due ${fmtDay(c.due_at)}` : null,
@@ -137,6 +140,10 @@ export default function Campaign() {
           {canImport && (
             <button className="btn disabled:cursor-not-allowed disabled:opacity-50" data-testid="ar-import" onClick={() => setImporting(true)}>
               <Upload size={15} /> Import CSV</button>
+          )}
+          {canImport && can("access_register", "view") && ( /* [1.6.0 #85] */
+            <button className="btn" data-testid="ar-from-register" onClick={() => setFromRegister(true)}>
+              From the access register</button>
           )}
           {canEdit && c.status === "DRAFT" && (
             <button className="btn btn-primary disabled:cursor-not-allowed disabled:opacity-50" data-testid="ar-start" disabled={act.isPending || !c.counts.total}
@@ -181,7 +188,7 @@ export default function Campaign() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              <Pill tone="ok">CSV</Pill>
+              {s.connector_ref?.startsWith("register:") ? <Pill tone="info">Register</Pill> : <Pill tone="ok">CSV</Pill>}
               {canEdit && c.status === "DRAFT" && (
                 <button aria-label={`Remove ${s.name}`} data-testid="ar-remove-source"
                   className="grid h-8 w-8 place-items-center rounded-md border border-bd text-txt2 hover:bg-canvas"
@@ -245,7 +252,8 @@ export default function Campaign() {
                 <div className="break-all font-medium">{accountLabel(e)}</div>
                 <div className={cn("text-caption", e.person_name ? "text-txt2" : "text-bad")}>
                   {e.person_name ?? "No matching person"}</div>
-                <div className="text-caption text-txt3">{e.source_name}</div>
+                <div className="text-caption text-txt3">{e.source_name}
+                  {registerSources.has(e.source_id) && <span className="ml-1" data-testid="ar-register-badge"><Pill tone="info">register</Pill></span>}</div>
               </Td>
               <Td className="whitespace-nowrap text-caption text-txt2">
                 {e.account_type === "SERVICE_ACCOUNT" ? "Service account" : "User"}</Td>
@@ -358,6 +366,11 @@ export default function Campaign() {
       {importing && (
         <ImportModal campaignId={id} onClose={() => setImporting(false)}
           onDone={(n) => { setImporting(false); refresh(); setNotice(`Imported ${n} account(s).`); }} />
+      )}
+      {fromRegister && ( /* [1.6.0 #85] */
+        <FromRegisterModal campaignId={c.id} existingRefs={c.sources.map((s) => s.connector_ref ?? "")}
+          onClose={() => setFromRegister(false)}
+          onDone={(n) => { setFromRegister(false); refresh(); setNotice(`Added ${n} account(s) from the access register.`); }} />
       )}
       {editing && <CampaignModal campaign={c} onClose={() => setEditing(false)} onSaved={() => setEditing(false)} />}
     </>

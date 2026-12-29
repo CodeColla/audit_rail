@@ -44,8 +44,13 @@ const ROUTES: Record<string, (id: string) => string> = {
   // [1.5.0 #35]
   vendor_questionnaire: (id) => `/third-parties/questionnaires/${id}`,
   // [1.6.0 #85]
+  application: (id) => `/access-register/apps/${id}`,
   // [1.6.0 #86]
+  scope_profile: () => "/scope",
+  soa_proposal: (id) => `/scope/proposals/${id}`,
   // [1.6.0 #91]
+  calendar_event: (id) => `/tasks?tab=calendar${id ? `&event=${id}` : ""}`,
+  calendar_occurrence: (id) => `/tasks?tab=calendar${id ? `&occurrence=${id}` : ""}`,
 };
 
 export function notificationLink(n: Pick<NotificationRow, "entity_type" | "entity_id">): string | null {
