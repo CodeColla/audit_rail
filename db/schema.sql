@@ -4804,7 +4804,101 @@ END $$;
 ALTER TABLE vuln_severity_rules FORCE ROW LEVEL SECURITY;
 
 
--- ══ 1.6.0 #92 ══ (reserved)
+-- ══ 1.6.0 #92 ══ CUSTOM FLEET / OSQUERY CHECKS — Admin-authored policies on the bundled Fleet
+-- Mirrored in db/migrations/92-custom-fleet-checks.sql. If you change one, change the other.
+-- A custom check owns exactly one control_tests row (test_key 'custom_fleet.<slug>'). The API
+-- pushes it to the BUNDLED Fleet as the global policy "AuditRail custom · <slug>" — a prefix the
+-- pack sync's "AuditRail · " clean-up never matches — and maps its per-host results back as
+-- host_check_results.check_key 'custom.<slug>'. A deleted check stays as a tombstone (always
+-- disabled) so the control test's runs and evidence keep their history.
+CREATE TABLE custom_host_checks (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    slug               text NOT NULL CHECK (slug ~ '^[a-z0-9_]{3,48}$'),
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    description        text,
+    resolution         text,
+    platforms          text[] NOT NULL
+                       CHECK (cardinality(platforms) > 0
+                              AND platforms <@ ARRAY['linux', 'windows', 'darwin']::text[]),
+    severity           text NOT NULL DEFAULT 'MEDIUM'
+                       CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')),
+    query              text NOT NULL
+                       CHECK (length(btrim(query)) > 0 AND octet_length(query) <= 8192),
+    template_key       text,
+    template_params    jsonb NOT NULL DEFAULT '{}'::jsonb
+                       CHECK (jsonb_typeof(template_params) = 'object'),
+    enabled            boolean NOT NULL DEFAULT true,
+    control_test_id    text NOT NULL,
+    fleet_policy_id    bigint,                 -- the bundled Fleet's id, once pushed
+    fleet_synced_at    iso_ts,                 -- NULL = a change is waiting for the next push
+    fleet_sync_error   text,
+    deleted_at         iso_ts,
+    deleted_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, slug),
+    UNIQUE (control_test_id),
+    CONSTRAINT chc_deleted_is_disabled CHECK (deleted_at IS NULL OR NOT enabled),
+    CONSTRAINT chc_control_test_fk FOREIGN KEY (control_test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX ix_custom_host_checks_live ON custom_host_checks (tenant_id, enabled)
+    WHERE deleted_at IS NULL;
+CREATE TRIGGER trg_custom_host_checks_updated BEFORE UPDATE ON custom_host_checks
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Append-only: exactly what SQL ran on hosts, for which systems, who changed it and when.
+-- changed_by_user_id is NO ACTION on purpose: SET NULL is an UPDATE, which deny_update refuses.
+CREATE TABLE custom_host_check_versions (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    check_id           text NOT NULL,
+    seq                bigserial NOT NULL,
+    query              text NOT NULL,
+    query_sha256       text NOT NULL CHECK (query_sha256 ~ '^[0-9a-f]{64}$'),
+    platforms          text[] NOT NULL,
+    template_key       text,
+    template_params    jsonb,
+    changed_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT chcv_check_fk FOREIGN KEY (check_id, tenant_id)
+        REFERENCES custom_host_checks (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_chcv_check ON custom_host_check_versions (check_id, seq);
+CREATE TRIGGER trg_chcv_immutable BEFORE UPDATE ON custom_host_check_versions
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- The evidence a passing control-test run wrote (#92 writes it for custom checks only).
+CREATE TABLE control_test_evidence (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    run_id      text NOT NULL,
+    evidence_id text NOT NULL,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (run_id, evidence_id),
+    CONSTRAINT ctev_run_fk FOREIGN KEY (run_id, tenant_id)
+        REFERENCES control_test_runs (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctev_evidence_fk FOREIGN KEY (evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_ctev_evidence ON control_test_evidence (evidence_id);
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already has
+-- app_rw in step with what 92 asserts (the bigserial's sequence included).
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON custom_host_checks, custom_host_check_versions,
+              control_test_evidence TO app_rw;
+        GRANT USAGE, SELECT ON SEQUENCE custom_host_check_versions_seq_seq TO app_rw;
+    END IF;
+END $$;
+ALTER TABLE custom_host_checks FORCE ROW LEVEL SECURITY;
+ALTER TABLE custom_host_check_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE control_test_evidence FORCE ROW LEVEL SECURITY;
 
 
 -- =====================================================================================

@@ -39,6 +39,7 @@ export type TestException = {
 
 export type ControlTestDetail = ControlTest & {
   catalog: { parameters: Param[]; default_control_codes: string[]; default_interval_minutes: number } | null;
+  custom: CustomCheck | null;
   exceptions: TestException[];
   findings: { id: string; reference: string | null; title: string; status: string; due_at: string | null;
     opened_at: string; resolved_at: string | null }[];
@@ -83,3 +84,59 @@ export function refLink(r: FailingRef): string | null {
   if (r.kind === "connector_object" && r.connector_id) return `/admin/integrations/${r.connector_id}`;
   return null;
 }
+
+// ── #92 custom Fleet / osquery checks ───────────────────────────────────────────────────
+
+export type Platform = "linux" | "windows" | "darwin";
+export type CustomSeverity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
+export type FleetStatus = "SYNCED" | "PENDING" | "ERROR" | "REMOVAL_PENDING" | "OFF";
+
+export type CustomCheck = {
+  id: string; slug: string; name: string; description: string | null; resolution: string | null;
+  platforms: Platform[]; severity: CustomSeverity; query: string; query_sha256: string;
+  template_key: string | null; template_params: Record<string, unknown>; enabled: boolean;
+  control_test_id: string; test_key: string; check_key: string; fleet_name: string;
+  fleet_policy_id: number | null; fleet_synced_at: string | null; fleet_sync_error: string | null;
+  fleet_status: FleetStatus; deleted_at: string | null; created_at: string; updated_at: string;
+  interval_minutes: number; owner_person_id: string | null; auto_create_finding: boolean;
+  last_result: TestResult | null; last_run_at: string | null; pass_semantics: string;
+  hosts?: CustomHostResult[]; versions?: number;
+};
+
+export type CustomHostResult = {
+  host_id: string; hostname: string | null; platform: string | null; os_version: string | null;
+  result: "PASS" | "FAIL" | "UNKNOWN" | "NOT_APPLICABLE"; checked_at: string; first_failed_at: string | null;
+  connector_id: string; host_status: string;
+};
+
+export type CustomVersion = {
+  id: string; version: number; query: string; query_sha256: string; platforms: Platform[];
+  template_key: string | null; template_params: Record<string, unknown> | null;
+  changed_by_name: string | null; created_at: string;
+};
+
+export type TemplateParam = {
+  name: string; label: string; kind: "int" | "text" | "choice"; default: unknown;
+  minimum: number | null; maximum: number | null; choices: { value: string; label: string }[];
+  pattern: string | null; help: string;
+};
+export type CheckTemplate = { key: string; name: string; description: string; severity: CustomSeverity; params: TemplateParam[] };
+export type TemplatesOut = {
+  templates: CheckTemplate[]; pass_semantics: string; max_query_bytes: number;
+  platforms: { value: Platform; label: string }[]; severities: CustomSeverity[];
+};
+export type ValidateOut = {
+  ok: boolean; problems: string[]; query: string | null; sha256: string | null; tables?: string[];
+  platforms?: Platform[]; name?: string; description?: string; resolution?: string; severity?: CustomSeverity;
+};
+
+export const PLATFORM_LABEL: Record<Platform, string> = { linux: "Linux", windows: "Windows", darwin: "macOS" };
+export const SEVERITY_TONE: Record<CustomSeverity, string> = { CRITICAL: "bad", HIGH: "bad", MEDIUM: "warn", LOW: "na" };
+export const FLEET_STATUS: Record<FleetStatus, { label: string; tone: string; help: string }> = {
+  SYNCED: { label: "In Fleet", tone: "ok", help: "The bundled Fleet runs this policy on every matching host, about hourly." },
+  PENDING: { label: "Push pending", tone: "warn", help: "Goes to the bundled Fleet with the next sync (every 15 minutes), or use Push now." },
+  ERROR: { label: "Push failed", tone: "bad", help: "The bundled Fleet refused the last push; see the message." },
+  REMOVAL_PENDING: { label: "Removal pending", tone: "warn", help: "Disabled: it is removed from Fleet with the next sync." },
+  OFF: { label: "Not in Fleet", tone: "na", help: "Disabled: not pushed to Fleet." },
+};
+export const isCustomTest = (t: { test_key: string }) => t.test_key.startsWith("custom_fleet.");

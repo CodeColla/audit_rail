@@ -50,6 +50,7 @@ MIGRATIONS_160: list[str] = [
     # [1.6.0 #95]
     "95-vapt-context-severity.sql",
     # [1.6.0 #92]
+    "92-custom-fleet-checks.sql",
 ]
 
 # 1.5.0 tables whose existing rows must survive the upgrade. Only the columns the table had in
@@ -74,6 +75,7 @@ ROWS_MAY_BE_ADDED = {"lookup_values"}
 INTENDED_ADDITIONS: list[tuple[str, str]] = [
     ("role_permissions", "module = 'access_register'"),             # [1.6.0 #85]
     ("lookup_values", "kind = 'application_category'"),             # [1.6.0 #85]
+    ("role_permissions", "module = 'control_tests' AND action IN ('add', 'delete')"),  # [1.6.0 #92]
 ]
 
 NOW = "2026-12-01T00:00:00Z"

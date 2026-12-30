@@ -85,10 +85,13 @@ MODULES: dict[str, tuple[str, ...]] = {
     # scan, and set the SLA policy. Active scanning needs written authorisation, so APPROVE is
     # an admin act (EDITOR_EXCLUDED).
     "vulnerabilities": CRUD + (APPROVE,),
-    # [1.4.0 #37] Automated control tests. The catalogue is code, so there is no ADD or DELETE.
-    # EDIT = settings, control links and "Run now"; APPROVE = grant or revoke an exception,
-    # which silences a failing control's alerts and findings: an admin act (EDITOR_EXCLUDED).
-    "control_tests": (VIEW, EDIT, APPROVE),                         # [1.6.0 #92 actions]
+    # [1.4.0 #37] Automated control tests. The catalogue is code; ADD and DELETE are for custom
+    # Fleet / osquery checks (#92): ADD = author a check or change its query (it runs on every
+    # enrolled host), DELETE = delete one. EDIT = settings, control links, enable/disable, name
+    # and text, "Run now" and a Fleet push; APPROVE = grant or revoke an exception, which
+    # silences a failing control's alerts and findings. ADD, DELETE and APPROVE are admin acts
+    # (EDITOR_EXCLUDED); an auditor gets ADD through a custom role.
+    "control_tests": (VIEW, ADD, EDIT, DELETE, APPROVE),            # [1.6.0 #92 actions]
     # [1.5.0 #34]
     # Privacy registers (RoPA, DPIA, rights requests). Its own module, not `data`: rights requests
     # hold requester PII that inventory holders should not get by default. APPROVE = sign off
@@ -137,6 +140,7 @@ EDITOR_EXCLUDED = {
     # [1.5.0 #34]
     ("privacy", APPROVE),
     # [1.6.0 #92]
+    ("control_tests", ADD), ("control_tests", DELETE),
 }
 
 

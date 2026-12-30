@@ -49,6 +49,7 @@ export type ServerSummary = {
 export type Check = {
   check_key: string; check_name: string; result: CheckResult; checked_at: string;
   first_failed_at: string | null; detail: { resolution?: string | null } | null;
+  severity?: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW" | null;          // [1.6.0 #92] custom checks only
 };
 
 export type HostCve = { cve: string; cvss_score: number | null; cve_published: string | null; software: string[] };

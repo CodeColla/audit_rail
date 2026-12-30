@@ -36,6 +36,7 @@ from api.core.logging import logger
 from api.core.permissions import require
 from api.core.util import StrictModel, now_iso, today_iso
 from api.domain import host_kinds
+from api.domain.custom_checks import CHECK_KEY_PREFIX as CUSTOM_CHECK_PREFIX
 from api.domain import servers as srv
 from api.integrations import engine as sync_engine
 from api.integrations.base import ConnectorError
@@ -50,7 +51,8 @@ _OPEN_VULN = ("OPEN", "IN_PROGRESS", "FIXED_PENDING_RETEST")
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 CATEGORY_LABEL = {"CIS": "CIS-lite hardening", "PATCH": "OS & patching", "AV": "Antivirus",
                   "USERS": "Users & admins", "FIM": "File integrity", "PORTS": "Listening ports",
-                  "LOGINS": "Logins", "MONITORING": "Monitoring", "OTHER": "Other"}
+                  "LOGINS": "Logins", "MONITORING": "Monitoring", "OTHER": "Other",
+                  "CUSTOM": "Custom"}                               # [1.6.0 #92]
 
 
 def _safe(what: str):
@@ -712,9 +714,12 @@ def server_detail(host_id: str, user: Principal = Depends(require("servers", "vi
     checks = _checks_by_host(conn, user.tenant_id, [host_id]).get(host_id, [])
     groups: dict[str, list] = {}
     for ch in checks:
-        groups.setdefault(ch["category"], []).append(
-            {k: ch[k] for k in ("check_key", "check_name", "result", "checked_at",
-                                "first_failed_at", "detail")})
+        # [1.6.0 #92] custom checks (check_key custom.<slug>) get their own group, with severity
+        custom = ch["check_key"].startswith(CUSTOM_CHECK_PREFIX)
+        groups.setdefault("CUSTOM" if custom else ch["category"], []).append(
+            {**{k: ch[k] for k in ("check_key", "check_name", "result", "checked_at",
+                                   "first_failed_at", "detail")},
+             "severity": (ch["detail"] or {}).get("severity") if custom else None})
     reports = {}
     for r in conn.execute(select(co.c.payload, co.c.last_changed_at, co.c.last_seen_at).where(
             co.c.tenant_id == user.tenant_id, co.c.connector_id == host["connector_id"],
