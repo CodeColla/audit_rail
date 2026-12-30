@@ -287,8 +287,8 @@ their 8443 URL until they are reinstalled.
 `landingpage/` is a separate, standalone site — the public marketing page, not the product.
 It builds and serves the same way as the UI (`node build -> nginx:alpine`), but simpler:
 
-- **No runtime config, no `entrypoint.sh`.** The one external reference the page makes — the
-  sign-up CTA's URL — is an absolute, cross-origin link (`VITE_SIGNUP_URL`), baked into the
+- **No runtime config, no `entrypoint.sh`.** The address every demo, contact and licence CTA
+  opens an email to, `VITE_SALES_EMAIL`, is baked into the
   bundle at **build** time via `landingpage/.env.example`. Changing it means rebuilding the
   image with `service_ctl.sh build 4`, not restarting the container.
 - **No shared network.** Unlike the UI, this page has no backend to reach by container name,
