@@ -161,7 +161,8 @@ def finding_detail(finding_id: str, user: Principal = Depends(require("audits", 
             .order_by(fa.c.raised_at)).mappings()]
         v, vf = t("vulnerabilities"), t("vulnerability_findings")
         out["vulnerabilities"] = [dict(r) for r in conn.execute(
-            select(v.c.id, v.c.title, v.c.severity, v.c.status, v.c.host, v.c.ip_address, v.c.port)
+            select(v.c.id, v.c.title, v.c.severity, v.c.status, v.c.host, v.c.ip_address, v.c.port,
+                   v.c.scanner_severity, v.c.severity_source, v.c.severity_reason)   # #95
             .join(vf, and_(vf.c.vulnerability_id == v.c.id, vf.c.tenant_id == v.c.tenant_id))
             .where(vf.c.finding_id == finding_id, vf.c.tenant_id == tid)).mappings()]
         ct, ctf = t("control_tests"), t("control_test_findings")

@@ -11,6 +11,9 @@ import Dashboard from "./pages/admin/Dashboard";
 import Controls from "./pages/controls/Controls";
 import Frameworks from "./pages/controls/Frameworks";
 import Soa from "./pages/controls/Soa";
+import ScopeProfile from "./pages/scope/ScopeProfile";            // 1.6.0 #86
+import ProposalReview from "./pages/scope/ProposalReview";        // 1.6.0 #86
+import ScopeOnboarding from "./pages/scope/ScopeOnboarding";      // 1.6.0 #86
 import Mappings from "./pages/documents/Mappings";
 import ControlDetail from "./pages/controls/ControlDetail";
 import Registers from "./pages/registers/Registers";
@@ -34,6 +37,7 @@ import Audits from "./pages/audits/Audits";
 import AnswerLibrary from "./pages/audits/AnswerLibrary";
 import AccessReviews from "./pages/accessreviews/AccessReviews";
 import AccessReviewCampaign from "./pages/accessreviews/Campaign";
+import AccessRegister, { PersonAccess } from "./pages/accessreviews/AccessRegister"; // [1.6.0 #85]
 import Import from "./pages/documents/Import";
 import Workspace from "./pages/audits/Workspace";
 import Evidence from "./pages/admin/Evidence";
@@ -128,10 +132,18 @@ export default function App() {
         <Route path="/training" element={<Training />} />
         <Route path="/access-reviews" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviews /></RequireCan>} />
         <Route path="/access-reviews/:id" element={<RequireCan module="access_reviews" what="access reviews"><AccessReviewCampaign /></RequireCan>} />
+        {/* [1.6.0 #85 routes] */}
+        <Route path="/access-register" element={<RequireCan module="access_register" what="the access register"><AccessRegister /></RequireCan>} />
+        <Route path="/access-register/apps/:appId" element={<RequireCan module="access_register" what="the access register"><AccessRegister /></RequireCan>} />
+        <Route path="/access-register/people/:personId" element={<RequireCan module="access_register" what="the access register"><PersonAccess /></RequireCan>} />
         <Route path="/controls" element={<Controls />} />
         <Route path="/frameworks" element={<Frameworks />} />
         <Route path="/frameworks/:id" element={<Frameworks />} />
         <Route path="/frameworks/:id/soa" element={<RequireCan module="soa" what="the Statement of Applicability"><Soa /></RequireCan>} />
+        {/* [1.6.0 #86 routes] */}
+        <Route path="/scope" element={<RequireCan module="soa" what="the scope profile"><ScopeProfile /></RequireCan>} />
+        <Route path="/scope/proposals/:id" element={<RequireCan module="soa" what="the scope profile"><ProposalReview /></RequireCan>} />
+        <Route path="/onboarding/scope" element={<RequireCan module="soa" what="the scope profile"><ScopeOnboarding /></RequireCan>} />
         {/* P4-S3: the five registers are top-level modules with deep-linkable rows.
             /registers redirects to /risks so old links still work. */}
         <Route path="/registers" element={<Registers />} />

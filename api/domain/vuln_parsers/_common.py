@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import defusedxml
 from defusedxml import ElementTree as DET
 
-from api.domain.vulnerabilities import SEVERITIES, VulnItem
+from api.domain.vulnerabilities import SEVERITIES, VulnItem, strip_nul
 
 #: Decompressed size cap for a .gz/.zip upload, so a small compressed bomb cannot exhaust memory.
 MAX_EXPANDED_BYTES = 200 * 1024 * 1024
@@ -80,13 +80,17 @@ def parse_xml(data: bytes):
 
 def parse_json(data: bytes):
     try:
-        return json.loads(data.decode("utf-8-sig"))
+        return strip_nul(json.loads(data.decode("utf-8-sig")))
     except (UnicodeDecodeError, json.JSONDecodeError) as e:
         raise ParseError(f"not valid JSON: {e.__class__.__name__}") from None
 
 
-def parse_jsonl(data: bytes) -> list[dict]:
-    """JSON Lines, or a JSON array of objects (nuclei's -json-export writes an array)."""
+def parse_jsonl(data: bytes, *, truncated: bool = False) -> list[dict]:
+    """JSON Lines, or a JSON array of objects (nuclei's -json-export writes an array).
+
+    `truncated`: the producer cut the output at a size limit (the bundled runner does at
+    RESULT_LIMIT), so the last line may be a fragment. It is dropped instead of failing the
+    whole file; a bad line anywhere else is still an error."""
     try:
         text = data.decode("utf-8-sig").strip()
     except UnicodeDecodeError:
@@ -99,16 +103,19 @@ def parse_jsonl(data: bytes) -> list[dict]:
             raise ParseError("expected a JSON array of results")
         return [r for r in rows if isinstance(r, dict)]
     out = []
-    for n, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    for n, line in enumerate(lines, 1):
         line = line.strip()
         if not line:
             continue
         try:
             row = json.loads(line)
         except json.JSONDecodeError:
+            if truncated and n == len(lines):
+                break
             raise ParseError(f"line {n} is not valid JSON") from None
         if isinstance(row, dict):
-            out.append(row)
+            out.append(strip_nul(row))
     return out
 
 

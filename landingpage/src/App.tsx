@@ -4,7 +4,7 @@ import { TrustedBy } from "./components/TrustedBy";
 import { FeatureGrid } from "./components/FeatureGrid";
 import { Frameworks } from "./components/Frameworks";
 import { HowItWorks } from "./components/HowItWorks";
-import { Pricing } from "./components/Pricing";
+import { DeploymentLicensing } from "./components/DeploymentLicensing";
 import { CTASection } from "./components/CTASection";
 import { Footer } from "./components/Footer";
 
@@ -18,7 +18,7 @@ export default function App() {
         <FeatureGrid />
         <Frameworks />
         <HowItWorks />
-        <Pricing />
+        <DeploymentLicensing />
         <CTASection />
       </main>
       <Footer />

@@ -4,8 +4,8 @@
 #     docker build -f _docker/dockerfile/audit-rail-landing.Dockerfile -t audit-rail-landing .
 #
 # Simpler than the UI image: no entrypoint.sh, no runtime config. This page has no backend
-# dependency — VITE_SIGNUP_URL is baked into the bundle at BUILD time (see
-# landingpage/src/lib/env.ts) because it's an absolute, cross-origin URL, not an nginx upstream
+# dependency — VITE_SALES_EMAIL is baked into the bundle at BUILD time (see
+# landingpage/src/lib/env.ts) as the address for mailto: CTAs, not an nginx upstream
 # the way the UI's API_URL is. Changing it means rebuilding this image.
 
 # Stage 1: Build

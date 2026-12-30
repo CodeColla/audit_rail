@@ -5,12 +5,27 @@ state, admins, listening ports, antivirus status, file hashes and host CVEs. The
 **osquery**, managed by a **Fleet** server that AuditRail runs for you, headless, next to the API.
 Your users only ever see AuditRail's screens. Nothing in this stack calls the internet.
 
+Since 1.6.0 (#96) agents report in **through the main site on 443 by default**: the customer's
+nginx already sends every `/api/*` request to `audit-rail-api`, and every agent path starts with
+`/api`, so the API relays agent traffic to Fleet itself. No nginx change, no firewall change.
+
+```mermaid
+flowchart LR
+  A["Fleet agent (orbit + osqueryd)"] -- "HTTPS :443, site's normal cert" --> NX["Customer nginx (unchanged)"]
+  NX -- "/api/* (existing route)" --> API["audit-rail-api"]
+  API -- "agent relay: /api/osquery/*, /api/v1/osquery/*, /api/fleet/orbit/*, HEAD device ping" --> F["audit-rail-fleet :8080 (internal)"]
+  API -- "Fleet REST sync" --> F
+```
+
+The dedicated gateway stays available for air-gapped or LAN-only installs ("Dedicated agent
+port" in Add server):
+
 ```
 your servers                          the AuditRail host
 ────────────                          ──────────────────────────────────────────────────────
-auditrail-agent  ── TLS :8443 ──▶  audit-rail-agent-gateway (nginx)   ← the ONLY published port
+auditrail-agent  ── TLS :8443 ──▶  audit-rail-agent-gateway (nginx)   ← the profile's ONLY published port
 (orbit+osqueryd)                       │  forwards /api/osquery/*, /api/v1/osquery/*,
-                                       │  /api/fleet/orbit/* — 403 for everything else
+                                       │  /api/fleet/orbit/*, HEAD device ping — 403 for the rest
                                        ▼
                                     audit-rail-fleet ── audit-rail-fleet-mysql, -redis
                                        ▲   (no ports; internal networks only)
@@ -19,13 +34,26 @@ auditrail-agent  ── TLS :8443 ──▶  audit-rail-agent-gateway (nginx)   
                                                         internal CA · fleetctl package
 ```
 
+Both transports let through exactly the same requests, from one list
+(`api/domain/agent_paths.py`, mirrored in `_docker/agent/gateway.nginx.conf`; a test compares
+the two): the three agent prefixes above with GET, POST or HEAD, plus fleetd's device ping
+`HEAD /api/latest/fleet/device/<token>/ping`.
+
 * **Off by default.** Every service is in the Compose profile `agent`. Without it nothing here
   starts and AuditRail behaves exactly as before.
 * **No Fleet UI.** Fleet cannot switch its web UI off, so it is made unreachable instead: Fleet
-  publishes no port, and the gateway answers 403 to `/`, `/api/v1/fleet/*`, `/api/latest/*`,
-  `/assets`, `/device`, Fleet Desktop paths and anything else that is not an agent endpoint.
-  Requests whose raw path contains `..`, `//`, a backslash or `%2e`/`%2f`/`%5c` are refused
-  before routing.
+  publishes no port, and neither the relay nor the gateway passes `/`, `/api/v1/fleet/*`, the
+  rest of `/api/latest/*`, `/assets`, `/device`, Fleet Desktop paths or anything else that is
+  not an agent endpoint (the gateway answers 403; the relay has no route for them, so 404).
+  Requests whose raw path or query contains `..`, `//`, a backslash or `%2e`/`%2f`/`%5c` are
+  refused (403) before routing.
+* **The relay** (`AGENT_RELAY_ENABLED`, on whenever `FLEET_INTERNAL_URL` is set) needs no
+  AuditRail login: Fleet authenticates agents by the enrol secret and node key, and an
+  AuditRail token or cookie is stripped before anything reaches Fleet. It streams bodies both
+  ways (16 MiB limit, like the gateway), allows 64 relayed requests at once (then 503 with
+  `Retry-After: 5`, which agents retry), never touches the AuditRail database, and logs one
+  DEBUG line per request with no body, query string or device token. uvicorn's access log
+  skips these paths. `AGENT_RELAY_ENABLED=false` turns it off: every relay path then answers 404.
 * **Offline.** Packages are built by `fleetctl package --disable-updates` from orbit/osqueryd
   copies baked into the builder image, so a target server never auto-updates and never calls
   `updates.fleetdm.com`. Fleet's vulnerability-feed download is disabled; analytics are turned
@@ -63,7 +91,12 @@ FLEET_INTERNAL_URL=http://audit-rail-fleet:8080
 AGENT_BUILDER_URL=http://audit-rail-agent-builder:8090
 AGENT_PUBLIC_URL=https://auditrail.corp.lan     # how your servers reach AuditRail, over HTTPS
 AGENT_PORT=8443                                 # same as AGENT_PORT in agent.env
+# AGENT_RELAY_ENABLED=true                      # the 443 relay (default); false = 8443 only
 ```
+
+For the main-site (443) transport, `AGENT_PUBLIC_URL` (else `PUBLIC_BASE_URL`) must be the site
+at the **root** of its host, `https://audit.example.com` with no path: agents add `/api/...` to
+it. Add server says what to change if it is not.
 
 Finally, in AuditRail: **Integrations → Fleet (osquery) → Enable bundled Fleet**. Enter the LAN
 hostname(s) or IP(s) your servers will use to reach this host (for example
@@ -81,11 +114,33 @@ If a step fails, fix the cause and press **Enable** again: it resumes where it s
 
 | From | To | Port | Why |
 |---|---|---|---|
-| each server | the AuditRail host | `AGENT_PORT` (8443/tcp) | the agent reporting in |
-| each server | the AuditRail host | 443/tcp (your UI) | only while installing, for the one-liner |
+| each server | the AuditRail site | 443/tcp (your UI) | the agent reporting in through the main site (default), and the install one-liner |
+| each server | the AuditRail host | `AGENT_PORT` (8443/tcp) | **only** for packages built with "Dedicated agent port (8443)" |
 
 Nothing else, in either direction. The agent needs no inbound port on the server and no
-internet access. On the AuditRail host allow inbound `AGENT_PORT` from your server subnets only.
+internet access. With the default you open nothing new: servers reach the same HTTPS address
+people do. Open inbound `AGENT_PORT` on the AuditRail host (from your server subnets only) only
+if you use the dedicated-port option.
+
+**Existing hosts keep their 8443 URL.** The address is baked into each package, so agents
+installed from a 1.4.0–1.5.0 package keep reporting to 8443 until they are reinstalled. To move
+a host to 443, build a new "Through the main site" package and install it on that host.
+
+**Scale.** Every check-in passes through the API. That is fine for dozens to low hundreds of
+devices; revisit at ~100+ devices (separate path/domain or the dedicated gateway).
+
+**What a package trusts.**
+
+| Option | `--fleet-certificate` | Use when |
+|---|---|---|
+| Through the main site (default) | none: the CA bundle **shipped inside the agent** | the site's certificate comes from a public CA |
+| Through the main site + custom CA | the uploaded company CA | the site's certificate comes from an internal company CA |
+| Dedicated agent port | AuditRail's internal agent CA | the 8443 gateway (its certificate is from that CA) |
+
+The agent does **not** use the Windows or macOS certificate store, so a company CA that
+Windows trusts through group policy still has to be uploaded ("Use a custom CA certificate…" in
+Add server, PEM, CA certificates only, ≤ 32 KB; shown by its SHA-256 fingerprint). Packages
+already built keep the CA they were built with.
 
 ## 3. Install the agent
 
@@ -120,8 +175,20 @@ installing it, and every URL in it points at your AuditRail server.
 | macOS | `sudo installer -pkg auditrail-agent-pkg-<ver>.pkg -target /` |
 
 The server appears in Security → Servers within a few minutes. Policies are evaluated about once
-an hour; inventories (users, ports, file hashes, ...) are collected daily, and AuditRail takes
-its end-of-day snapshot on the connection's sync schedule (daily by default, minimum one hour).
+an hour; inventories (users, ports, file hashes, ...) are collected daily. AuditRail syncs with
+the bundled Fleet **every 15 minutes** (since 1.6.0, #97; it was daily), which refreshes online
+status and the latest policy and report results. It does not make the checks themselves run
+every 15 minutes: Fleet still evaluates policies about hourly and report queries daily. An
+external Fleet syncs daily by default and can be set to as often as every 15 minutes. Evidence
+snapshots are only written when the data changed, so the shorter interval does not multiply them.
+
+Servers are tagged **Server** or **Workstation** from what Fleet reports: macOS is a workstation,
+Windows is a server only when its OS name says "Server", and Linux is a server unless a laptop or
+desktop chassis is known. Correct a host in its drawer (**Type**); the tag survives every sync,
+and "(auto: …)" puts it back. **Create & link asset** in the drawer, or in the table's Asset
+column, files the host in the asset register (virtual asset, hostname, first IPv4, OS and
+hardware serial in the description) and links it; when an asset with that hostname already
+exists, AuditRail offers to link that one instead.
 
 Good to know:
 
@@ -214,5 +281,55 @@ and `agent_tuf` are caches and can be dropped.
 | "Enable bundled Fleet" is missing in Integrations | `FLEET_INTERNAL_URL` / `AGENT_BUILDER_URL` set in api.env? More than one organisation and `AGENT_BOUND_TENANT_ID` unset? |
 | A package stays "Building" | `docker logs audit-rail-agent-builder`; an `.msi` takes a few minutes |
 | "One-liner unavailable" | `AGENT_PUBLIC_URL` must be an `https://` URL the API can reach |
-| An agent never appears | from the server: `curl -k https://<host>:8443/api/fleet/orbit/ping -I` should say 200; on Linux `journalctl -u orbit` |
-| Gateway logs show 403s | expected for anything that is not an agent endpoint — including Fleet Desktop's device ping |
+| An agent never appears (main site) | from the server: `curl -I https://<site>/api/fleet/orbit/ping` should say 200 (404 = relay off or `FLEET_INTERNAL_URL` unset; 502/504 = the API cannot reach Fleet); certificate errors = the site's CA is not public, upload it as a custom CA; on Linux `journalctl -u orbit` |
+| An agent never appears (8443) | from the server: `curl -k https://<host>:8443/api/fleet/orbit/ping -I` should say 200; on Linux `journalctl -u orbit` |
+| Large `log` posts get 413 through the main site | the customer nginx's `client_max_body_size` is below osquery's batch; raise it there, or lower `logger_tls_max_lines` in Fleet's agent options |
+| Relay answers 503 | more than 64 agent requests at once; agents retry after 5 s. Sustained, see the scale note in §2 |
+| 403s from the gateway or the relay | expected for anything that is not an agent endpoint. The device ping is let through as `HEAD /api/latest/fleet/device/<token>/ping` only; a GET to it, or any other device/desktop path, is still 403 |
+
+## 10. Custom checks (1.6.0, #92)
+
+An Admin can add their own host checks under **Compliance → Control tests → New custom check**,
+either from a template (Windows lockout threshold, Linux faillock, a service running, a registry
+value, a file not world-writable, a package installed or absent, a kernel parameter) or as their
+own osquery SQL. Each one is a control test like the built-in ones: linked controls, an owner,
+exceptions, a finding when it fails and evidence when it passes.
+
+**What runs on the hosts.** AuditRail pushes each enabled check to the **bundled** Fleet as one
+global policy named `AuditRail custom · <slug>`, limited to the operating systems ticked for it.
+Fleet then has every matching agent run that SQL with osquery, about hourly, exactly like the
+built-in `AuditRail · …` policies. **A host passes when the query returns at least one row**;
+zero rows is a fail. Results come back with the normal sync (every 15 minutes) as hardening
+checks `custom.<slug>`, shown in the server drawer under **Custom** with the check's severity.
+
+* Only the bundled Fleet. An external Fleet is read-only to AuditRail and never gets a custom
+  policy; with no bundled Fleet a custom check is Skipped.
+* A change to the SQL or the systems is pushed with the next sync, or at once with **Push now**
+  on the test's page. The old results are cleared, because they belong to the old SQL.
+* Disabling or deleting a check removes its policy from Fleet and clears its host results.
+  Delete keeps the control test (disabled) with its runs, its evidence and the query history.
+* Every version of the SQL that ever went to hosts is kept, read-only, under **History**. The
+  activity log records the query's SHA-256, never the query text.
+* The pack sync and the custom sync never touch each other's policies: the pack clean-up only
+  retires `AuditRail · …` names and the custom one only `AuditRail custom · …` names. A policy
+  of your own in Fleet, under any other name, is left alone by both.
+
+**Guardrails** (checked when the check is saved, and again on every change):
+
+* Authoring or changing the SQL or the systems needs **Control tests → Add**, which only the
+  Admin role has by default. An Editor can rename, re-link, enable/disable and push, but not
+  change what runs. Deleting needs **Control tests → Delete** (Admin).
+* One read-only statement: it must start with `SELECT` or `WITH`; one trailing `;` at most; at
+  most 8 KB. `INSERT`, `UPDATE`, `DELETE`, `REPLACE`, `CREATE`, `DROP`, `ALTER`, `ATTACH`,
+  `DETACH`, `PRAGMA` and `VACUUM` are refused anywhere outside a string or a comment, as are
+  `load_extension()`, `readfile()`, `writefile()` and `fts3_tokenizer()`.
+* Only osquery's **core tables**. Extension and ATC tables are refused, and so are the tables
+  that reach the network or pull files off the host: `curl`, `curl_certificate`, `carves`, the
+  cloud-metadata tables and `prometheus_metrics`. `yara` with `sigurl` is refused (rules must be
+  local). `file` and `hash` with a whole-drive glob (`/%`, `C:\%`) are refused: they would walk
+  every file on every host.
+* A heavy query can still load every host. Keep queries narrow (an exact `path`, a `name =`),
+  and rely on Fleet's own per-query timeout as the last line.
+
+If a core table you need is refused, it is missing from the allow-list in
+`api/domain/osquery_guard.py`; that list follows osquery 5.x.

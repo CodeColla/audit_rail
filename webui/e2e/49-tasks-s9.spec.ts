@@ -160,7 +160,10 @@ test.describe("calendar", () => {
     await page.getByRole("button", { name: "Create task" }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
 
-    await page.getByRole("button", { name: "calendar", exact: true }).click();
+    // 1.6.0 #91: the tab is now "Cyber calendar". Its agenda lists the whole month, so a busy
+    // 1st (other specs' tasks) can't hide this one behind a month cell's "+N more".
+    await page.getByRole("button", { name: "Cyber calendar", exact: true }).click();
+    await page.getByRole("group", { name: "Calendar view" }).getByRole("button", { name: "agenda" }).click();
     await expect(page.getByText(title)).toBeVisible();
   });
 });

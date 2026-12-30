@@ -1,5 +1,6 @@
 """nuclei JSONL (`-jsonl`, or the `-json-export` array) → VulnItems. Severity is
-`info.severity`; CVE and CVSS come from `info.classification`."""
+`info.severity`; CVE and CVSS come from `info.classification`; `info.tags` becomes `rule_tags`
+(#95), which the severity rules match on (e.g. `default-login`)."""
 
 from __future__ import annotations
 
@@ -45,11 +46,21 @@ def _one(row: dict) -> VulnItem | None:
         protocol=(row.get("type") or "").lower() or None,
         url=url if url and urlsplit(url).scheme in ("http", "https") else None,
         description=(desc or "").strip() or None, remediation=info.get("remediation"),
-        raw_excerpt=excerpt(row.get("request") or row.get("curl-command") or matched))
+        raw_excerpt=excerpt(row.get("request") or row.get("curl-command") or matched),
+        rule_tags=_tags(info.get("tags")))
 
 
-def parse(data: bytes, *, include_info: bool = True) -> ParseResult:
-    rows = parse_jsonl(data)
+def _tags(raw) -> list[str]:
+    """`info.tags` is a comma-separated string in templates and most exports, a list in some."""
+    if isinstance(raw, str):
+        raw = raw.split(",")
+    if not isinstance(raw, list):
+        return []
+    return sorted({str(x).strip().lower() for x in raw if isinstance(x, (str, int)) and str(x).strip()})
+
+
+def parse(data: bytes, *, include_info: bool = True, truncated: bool = False) -> ParseResult:
+    rows = parse_jsonl(data, truncated=truncated)
     if rows and not any(r.get("template-id") or r.get("templateID") or r.get("template_id")
                         for r in rows):
         raise ParseError("not nuclei output: no line has a template-id")

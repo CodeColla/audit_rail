@@ -12,7 +12,9 @@ import { inputCls } from "../../lib/ui";
 
 type Page = {
   kind: string; document_title: string; classification: string; version_label: string;
-  content: string; content_format: "MARKDOWN" | "HTML" | "SHEET";
+  content: string; content_format: "MARKDOWN" | "HTML" | "SHEET" | "DIAGRAM";
+  // #87: a diagram is signed from its exported PNG, served by the token-scoped image route.
+  diagram?: { png_url: string | null; label: string | null };
   consent_text: string; signer_name: string; signer_email: string;
   // #33: an NDA link from a trust page — the visitor has no account and no person record.
   company?: string | null; organisation?: string; requested_document?: string;
@@ -131,6 +133,7 @@ export default function Sign() {
       </div>
 
       <DocBody content={page?.content ?? ""} format={page?.content_format}
+        diagram={{ src: page?.diagram?.png_url, label: page?.diagram?.label }}
         className="card max-h-[52vh] overflow-y-auto p-5" />
 
       <div className="card mt-4 p-5">

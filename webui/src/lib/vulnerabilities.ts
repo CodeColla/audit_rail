@@ -20,11 +20,19 @@ export type Vulnerability = {
   times_seen: number; reopened_count: number; closed_at: string | null; closed_reason: string | null;
   accepted_until: string | null; accept_reason: string | null; decision_note: string | null;
   notes: string | null;
+  /** #95: `severity` is the effective grade (in context); this is the scanner's own. */
+  scanner_severity: Severity; severity_source: SeveritySource; severity_rule_id: string | null;
+  severity_rule_name: string | null; severity_reason: string | null; severity_adjusted_at: string | null;
+  rule_tags: string[];
 };
+
+export type SeveritySource = "SCANNER" | "RULE" | "MANUAL";
 
 export type VulnDetail = Vulnerability & {
   occurrences: { scan_id: string; scan_name: string; scan_source: string; seen_at: string;
-    severity: Severity; cvss_score: number | null; raw_excerpt: string | null }[];
+    severity: Severity; cvss_score: number | null; raw_excerpt: string | null;
+    /** #95: the grade that applied at that scan; null for sightings from before 1.6.0. */
+    adjusted_severity: Severity | null; severity_reason: string | null }[];
   integration_host: { id: string; hostname: string | null; source_type: string; status: string } | null;
   controls: { id: string; code: string; statement: string }[];
   findings: { id: string; reference: string | null; title: string; status: string; due_at: string | null }[];
@@ -47,9 +55,13 @@ export type Scan = {
   progress_pct: number | null; scan_date: string; started_at: string | null; finished_at: string | null;
   report_evidence_id: string | null; tool_versions: Record<string, unknown>;
   counts: { received?: number; distinct?: number; new?: number; seen_again?: number; reopened?: number;
-    closed?: number; by_severity?: Partial<Record<Severity, number>> };
+    closed?: number; adjusted?: number; by_severity?: Partial<Record<Severity, number>>;
+    by_scanner_severity?: Partial<Record<Severity, number>> };
   error: string | null; created_by_name: string | null; created_at: string; schedule_id: string | null;
   covered_hosts: string[];
+  /** #93: a CUSTOM scan's selection, with what the scanner resolved it to. */
+  scope: (VaptScope & { index_version?: string | null; resolved_count?: number | null }) | null;
+  scope_digest: string | null;
 };
 
 export type ScanDetailRow = Scan & {
@@ -62,11 +74,54 @@ export type Target = {
   id: string; name: string; kind: "HOST" | "CIDR" | "URL" | "IMAGE"; value: string;
   asset_id: string | null; asset_name: string | null; enabled: boolean; approved_by_name: string | null;
   approved_at: string; notes: string | null;
+  /** #95: null = inferred from the IP (private ranges INTERNAL, anything else INTERNET). */
+  exposure: Exposure | null;
 };
+
+export type Exposure = "INTERNET" | "DMZ" | "INTERNAL";
+export const EXPOSURES: Exposure[] = ["INTERNET", "DMZ", "INTERNAL"];
+export const EXPOSURE_LABEL: Record<Exposure, string> = { INTERNET: "Internet", DMZ: "DMZ", INTERNAL: "Internal" };
+
+/** #95: an organisation's grading rules. */
+export type RuleAction = "SET" | "RAISE_TO_AT_LEAST" | "LOWER_TO_AT_MOST";
+export const RULE_ACTIONS: RuleAction[] = ["RAISE_TO_AT_LEAST", "LOWER_TO_AT_MOST", "SET"];
+export const RULE_ACTION_LABEL: Record<RuleAction, string> = {
+  RAISE_TO_AT_LEAST: "Raise to at least", LOWER_TO_AT_MOST: "Lower to at most", SET: "Set to",
+};
+export type Criticality = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
+export const CRITICALITIES: Criticality[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
+export type RuleConditions = {
+  ports?: number[]; template_ids?: string[]; tags_any?: string[]; exposure_in?: Exposure[];
+  asset_criticality_in?: Criticality[]; scanner_severity_in?: Severity[];
+  with_rule_ids_on_same_host?: string[];
+};
+export type SeverityRule = {
+  id: string; name: string; description: string | null; enabled: boolean; priority: number;
+  conditions: RuleConditions; action: RuleAction; target_severity: Severity; is_builtin: boolean;
+  builtin_key: string | null; created_at: string; updated_at: string; applied_to_open: number;
+};
+export type RulesAnswer = {
+  rules: SeverityRule[];
+  defaults: { sensitive_ports: Record<string, string>; high_risk_ports: Record<string, string> };
+};
+export type RegradePreview = {
+  open: number; manual_kept: number; changed: number; reasons_changed: number;
+  transitions: Record<string, number>; draft?: boolean; changed_without_draft?: number;
+  items: { id: string; title: string; host: string | null; ip_address: string | null; port: number | null;
+    from: Severity; to: Severity; scanner_severity: Severity; rule_name: string | null; reason: string | null }[];
+};
+
+/** The tooltip on a severity that is not the scanner's: which rule, or the person's reason. */
+export function sevWhy(v: Pick<Vulnerability, "severity_source" | "severity_rule_name" | "severity_reason">): string {
+  if (v.severity_source === "MANUAL") return `Set by hand: ${v.severity_reason ?? ""}`.trim();
+  if (v.severity_source === "RULE") return `Rule: ${v.severity_rule_name ?? "(deleted rule)"}`;
+  return "";
+}
 
 export type Schedule = {
   id: string; name: string; profile: string; frequency: "WEEKLY" | "MONTHLY" | "QUARTERLY";
   next_run_at: string; last_run_at: string | null; enabled: boolean; target_ids: string[];
+  scope: VaptScope | null;
 };
 
 export type SlaPolicy = { severity: Severity; days: number | null; default: number | null; overridden: boolean };
@@ -76,6 +131,38 @@ export type VaptStatus = {
   health: { status: string; versions?: Record<string, string | null> } | null; health_error: string | null;
   profiles: { key: string; description: string }[];
 };
+
+/** #93: a CUSTOM selection. Templates carrying any tag or in any category (limited to the
+ *  severities, if any; severities alone mean every template of those severities), plus each
+ *  template picked by id. The scanner checks it against its own template index. */
+export type VaptScope = {
+  tags: string[]; severities: NucleiSeverity[]; categories: string[]; template_ids: string[];
+};
+export type NucleiSeverity = "info" | "low" | "medium" | "high" | "critical";
+export const NUCLEI_SEVERITIES: NucleiSeverity[] = ["critical", "high", "medium", "low", "info"];
+export const EMPTY_SCOPE: VaptScope = { tags: [], severities: [], categories: [], template_ids: [] };
+export type NucleiTemplate = {
+  id: string; name: string; severity: NucleiSeverity; tags: string[]; category: string;
+  protocols: string[]; description: string;
+};
+export type TemplatePage = { index_version: string; total: number; offset: number; limit: number; items: NucleiTemplate[] };
+export type TemplateFacets = {
+  index_version: string; total: number; tags: { tag: string; count: number }[];
+  categories: { category: string; count: number }[]; severities: { severity: NucleiSeverity; count: number }[];
+  excluded: { reason: string; count: number }[]; unsafe_tags: string[];
+};
+export type ScopeResolution = { selection: VaptScope; resolved: number; network: boolean; index_version: string };
+/** Above this many templates a custom scan is close to FULL; the picker says so. */
+export const CUSTOM_LARGE = 500;
+export const scopeEmpty = (s: VaptScope) =>
+  !s.tags.length && !s.severities.length && !s.categories.length && !s.template_ids.length;
+export function scopeSummary(s: VaptScope | null | undefined): string {
+  if (!s) return "";
+  const n = (k: number, one: string, many: string) => (k ? `${k} ${k === 1 ? one : many}` : "");
+  return [n(s.template_ids.length, "template", "templates"), n(s.tags.length, "tag", "tags"),
+    n(s.categories.length, "category", "categories"),
+    s.severities.length ? `severity ${s.severities.join("/")}` : ""].filter(Boolean).join(", ");
+}
 
 export const SEVERITIES: Severity[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO"];
 export const SEV_LABEL: Record<Severity, string> = {
@@ -112,6 +199,7 @@ export const SCAN_TONE: Record<ScanStatus, string> = {
 
 export const PROFILE_LABEL: Record<string, string> = {
   PORTS: "Ports", TLS_WEB: "TLS & web", FULL: "Full (non-intrusive)", CONTAINER_IMAGE: "Container image",
+  CUSTOM: "Custom (handpicked templates)",
 };
 
 export const SOURCE_LABEL: Record<string, string> = {

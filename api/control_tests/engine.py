@@ -35,11 +35,11 @@ from __future__ import annotations
 import datetime as dt
 import uuid
 
-from sqlalchemy import and_, func, insert, or_, select, update
+from sqlalchemy import and_, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
-from api.control_tests import catalog, sources
+from api.control_tests import catalog, custom, sources
 from api.control_tests.base import (MAX_REFS, CannotEvaluate, EvalContext, NotApplicable, Outcome)
 from api.core import activity, webhooks
 from api.core.database import engine, t, tenant_scope
@@ -118,6 +118,13 @@ def active_exceptions(conn, tenant_id: str, now: str) -> dict[str, dict]:
 
 def _evaluate(conn, tenant_id: str, row: dict, now: str) -> tuple[str, Outcome, list[str]]:
     """(result, outcome, source connector ids). Never raises."""
+    if custom.is_custom(row):                                       # [1.6.0 #92]
+        try:
+            with conn.begin_nested():
+                return custom.evaluate(conn, tenant_id, row, now)
+        except Exception as e:  # noqa: BLE001 — a broken evaluation is an ERROR run, never a crash
+            logger.error(f"custom control test {row['test_key']} raised for tenant {tenant_id}: {e!r}")
+            return "ERROR", Outcome("ERROR", "The test could not be evaluated — see the server log."), []
     d = catalog.get(row["test_key"])
     if d is None:
         return "SKIP", Outcome("SKIP", "This test is no longer part of AuditRail's catalogue."), []
@@ -215,13 +222,16 @@ def run_test_in(conn, tenant_id: str, row: dict, *, triggered_by: str = "SCHEDUL
            "suppressed_by_exception_id": exc["id"] if suppressed else None}
     controls = linked_controls(conn, tenant_id, row["id"])
     effect = {"run": run, "alerted": False, "notified": [], "finding_id": None,
-              "finding_created": False, "finding_resolved": False}
+              "finding_created": False, "finding_resolved": False, "evidence_id": None}
 
     if result == "FAIL" and not suppressed:
         fid, created = _open_finding(conn, tenant_id, row, controls, run, now)
         effect.update(finding_id=fid, finding_created=created)
     elif result == "PASS":
         effect["finding_resolved"] = _resolve_finding(conn, tenant_id, row["id"], now)
+        if custom.is_custom(row):                                   # [1.6.0 #92] evidence on PASS
+            effect["evidence_id"] = custom.write_pass_evidence(conn, tenant_id, row, run, prev,
+                                                               controls, now)
 
     if is_drift or new_failure:
         effect["alerted"] = True
@@ -396,27 +406,24 @@ def due_tests(conn, tenant_id: str, now: str) -> list[dict]:
         .order_by(ct.c.next_run_at.nulls_first(), ct.c.test_key)).mappings()]
 
 
-def run_due_for(tenant_id: str, now: str | None = None) -> dict:
-    """One organisation's scheduled pass: seed the catalogue, then run every due test, each in
-    its own transaction so one failure cannot undo the others. Never raises. Writes ONE
-    activity entry for the pass (the hash chain locks per tenant), not one per test."""
-    now = now or now_iso()
-    out = {"ran": 0, "pass": 0, "fail": 0, "error": 0, "skip": 0, "drift": 0, "alerts": 0,
-           "findings": 0}
-    try:
-        with tenant_scope(tenant_id), engine.begin() as conn:
-            ensure_catalog(conn, tenant_id, now)
-            due = [r["id"] for r in due_tests(conn, tenant_id, now)]
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"control tests: listing due tests failed for tenant {tenant_id}: {e!r}")
-        return out
-    for tid in due:
+def _counts() -> dict:
+    return {"ran": 0, "pass": 0, "fail": 0, "error": 0, "skip": 0, "drift": 0, "alerts": 0,
+            "findings": 0}
+
+
+def run_each(tenant_id: str, test_ids: list[str], *, triggered_by: str,
+             now: str | None = None) -> dict:
+    """Run these tests one after another, each in its own transaction so one failure cannot
+    undo the others; a test that is gone or disabled by now is skipped. Never raises. Counts
+    by result, drift, alerts and findings opened."""
+    out = _counts()
+    for tid in test_ids:
         try:
             with tenant_scope(tenant_id), engine.begin() as conn:
                 row = get_test(conn, tenant_id, tid)
                 if row is None or not row["enabled"]:
                     continue
-                eff = run_test_in(conn, tenant_id, row, triggered_by="SCHEDULED", now=now)
+                eff = run_test_in(conn, tenant_id, row, triggered_by=triggered_by, now=now)
         except Exception as e:  # noqa: BLE001 — the next test still runs
             logger.error(f"control test {tid} failed to run for tenant {tenant_id}: {e!r}")
             continue
@@ -425,6 +432,91 @@ def run_due_for(tenant_id: str, now: str | None = None) -> dict:
         out["drift"] += int(eff["run"]["is_drift"])
         out["alerts"] += int(eff["alerted"])
         out["findings"] += int(eff["finding_created"])
+    return out
+
+
+# ── Run all (#97) ───────────────────────────────────────────────────────────────────────
+
+def enabled_test_ids(conn, tenant_id: str) -> list[str]:
+    """Every enabled test of the organisation, whatever defines it (the catalogue today, custom
+    checks with #92), in a stable order."""
+    ct = t("control_tests")
+    return list(conn.execute(select(ct.c.id).where(
+        ct.c.tenant_id == tenant_id, ct.c.enabled.is_(True))
+        .order_by(ct.c.source_type, ct.c.test_key, ct.c.id)).scalars())
+
+
+def _run_all_key(tenant_id: str) -> str:
+    return f"ct-run-all:{tenant_id}"
+
+
+def try_lock_run_all(tenant_id: str):
+    """One "Run all" in flight per organisation, across API workers: a session-level advisory
+    lock on a connection of its own, held until `unlock_run_all`. Returns that connection, or
+    None when another run-all holds the lock."""
+    lock = engine.connect()
+    try:
+        got = lock.execute(text("SELECT pg_try_advisory_lock(hashtext(:k))"),
+                           {"k": _run_all_key(tenant_id)}).scalar()
+        # Session-level: the lock outlives this commit, and the connection is not left idle in
+        # a transaction for the length of the run.
+        lock.commit()
+    except Exception:
+        lock.close()
+        raise
+    if not got:
+        lock.close()
+        return None
+    return lock
+
+
+def unlock_run_all(lock, tenant_id: str) -> None:
+    try:
+        lock.execute(text("SELECT pg_advisory_unlock(hashtext(:k))"), {"k": _run_all_key(tenant_id)})
+        lock.commit()
+    except Exception:
+        # The pool's reset on return does not drop session locks, so a connection whose unlock
+        # failed must not go back to it: invalidating ends the session, and the lock with it.
+        lock.invalidate()
+        raise
+    finally:
+        lock.close()
+
+
+def run_all(tenant_id: str, test_ids: list[str], *, lock, actor_user_id: str | None) -> dict:
+    """The BackgroundTasks body of POST /control-tests/run-all: run `test_ids` as MANUAL runs,
+    write ONE activity entry with the counts, then release the lock. Never raises."""
+    out = _counts()
+    try:
+        out = run_each(tenant_id, test_ids, triggered_by="MANUAL")
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"control tests: run all failed for tenant {tenant_id}: {e!r}")
+    finally:
+        try:
+            unlock_run_all(lock, tenant_id)
+        except Exception as e:  # noqa: BLE001
+            logger.error(f"control tests: releasing the run-all lock failed for tenant {tenant_id}: {e!r}")
+    try:
+        activity.log(tenant_id=tenant_id, actor_user_id=actor_user_id, action="control_test.run_all",
+                     entity_type="control_test", detail={"queued": len(test_ids), **out})
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"control tests: logging the run-all failed for tenant {tenant_id}: {e!r}")
+    return out
+
+
+def run_due_for(tenant_id: str, now: str | None = None) -> dict:
+    """One organisation's scheduled pass: seed the catalogue, then run every due test, each in
+    its own transaction so one failure cannot undo the others. Never raises. Writes ONE
+    activity entry for the pass (the hash chain locks per tenant), not one per test."""
+    now = now or now_iso()
+    try:
+        with tenant_scope(tenant_id), engine.begin() as conn:
+            ensure_catalog(conn, tenant_id, now)
+            due = [r["id"] for r in due_tests(conn, tenant_id, now)]
+    except Exception as e:  # noqa: BLE001
+        logger.error(f"control tests: listing due tests failed for tenant {tenant_id}: {e!r}")
+        return _counts()
+    out = run_each(tenant_id, due, triggered_by="SCHEDULED", now=now)
     if out["ran"]:
         activity.log(tenant_id=tenant_id, actor_user_id=None, action="control_test.scheduled_run",
                      entity_type="control_test", detail=out)

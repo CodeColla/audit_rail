@@ -5,9 +5,15 @@ the first list (or the scheduler's first pass), so there is no signup hook and n
 route. Static paths (`/drift`, `/report.pdf`, `/runs.csv`) are declared before `/{test_id}` so
 they are never taken for an id.
 
-  view     list, detail, run history, drift feed, PDF report, runs CSV
-  edit     settings, control links, Run now
+  view     list, detail, run history, drift feed, PDF report, runs CSV; custom checks, their
+           templates and query history (#92)
+  add      author a custom Fleet / osquery check, or change its query or OS list (#92, Admin)
+  edit     settings, control links, Run now, Run all (#97); a custom check's name, text,
+           severity and enabled flag, and pushing it to the bundled Fleet now (#92)
+  delete   delete a custom check (#92, Admin)
   approve  grant or revoke an exception (≤ 90 days) — silences alerts and findings, so Admin only
+
+Custom checks (#92) live under the static `/custom` paths, declared before `/{test_id}` too.
 """
 
 from __future__ import annotations
@@ -18,7 +24,7 @@ import functools
 import io
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response
 from pydantic import Field
 from sqlalchemy import and_, delete, insert, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -29,8 +35,9 @@ from api.core import activity
 from api.core.auth import Principal
 from api.core.database import engine, t
 from api.core.logging import logger
-from api.core.permissions import require
+from api.core.permissions import load_permissions, require
 from api.core.util import StrictModel, add_days, now_iso
+from api.domain import custom_checks, osquery_guard, osquery_templates  # [1.6.0 #92]
 from api.rendering.filenames import attachment
 
 router = APIRouter(prefix="/control-tests", tags=["control-tests"])
@@ -167,6 +174,32 @@ def list_tests(control_id: str | None = Query(None), source_type: str | None = Q
                      result=result, enabled=enabled, drifted_since=since)
 
 
+@router.post("/run-all", status_code=202)
+@_safe("run all control tests")
+def run_all(background: BackgroundTasks,
+            user: Principal = Depends(require("control_tests", "edit"))):
+    """Queue every enabled test to run now, one after another, as MANUAL runs: findings, alerts
+    and drift behave exactly as on schedule. 409 while this organisation's previous Run all is
+    still going. The runs happen after the response (BackgroundTasks); the list shows them."""
+    lock = ct_engine.try_lock_run_all(user.tenant_id)
+    if lock is None:
+        raise HTTPException(409, "Run all is already in progress for this organisation — wait "
+                                 "for it to finish")
+    try:
+        with engine.begin() as conn:
+            ct_engine.ensure_catalog(conn, user.tenant_id)
+            ids = ct_engine.enabled_test_ids(conn, user.tenant_id)
+        if ids:
+            background.add_task(ct_engine.run_all, user.tenant_id, ids, lock=lock,
+                                actor_user_id=user.user_id)
+    except Exception:
+        ct_engine.unlock_run_all(lock, user.tenant_id)
+        raise
+    if not ids:
+        ct_engine.unlock_run_all(lock, user.tenant_id)
+    return {"queued": len(ids)}
+
+
 @router.get("/drift")
 @_safe("control test drift feed")
 def drift_feed(since: str | None = Query(None), limit: int = Query(200, ge=1, le=1000),
@@ -295,6 +328,286 @@ def runs_csv(test_id: str | None = Query(None), since: str | None = Query(None),
                     headers={"Content-Disposition": attachment(f"control-test-runs-{now_iso()[:10]}.csv")})
 
 
+# ── custom Fleet / osquery checks (#92) — static /custom paths, before /{test_id} ────────
+# [1.6.0 #92 routes]
+# A custom check owns one control test (test_key custom_fleet.<slug>). Authoring or changing
+# its SQL needs `add` (Admin by default, Decision 7: it runs on every enrolled host); name,
+# text, links, enable/disable and a Fleet push are `edit`; delete is `delete`. Activity entries
+# carry the query's sha256, never its text.
+
+class CustomCheckIn(StrictModel):
+    name: str | None = Field(None, max_length=200)
+    slug: str | None = Field(None, max_length=48)
+    description: str | None = Field(None, max_length=4000)
+    resolution: str | None = Field(None, max_length=4000)
+    platforms: list[str] | None = Field(None, max_length=3)
+    severity: str | None = Field(None, pattern="^(CRITICAL|HIGH|MEDIUM|LOW)$")
+    query: str | None = Field(None, max_length=20000)
+    template_key: str | None = Field(None, max_length=64)
+    template_params: dict | None = None
+    enabled: bool | None = None
+    control_ids: list[str] | None = None
+    owner_person_id: str | None = None
+    interval_minutes: int | None = Field(None, ge=60, le=MAX_INTERVAL_MINUTES)
+    auto_create_finding: bool | None = None
+    finding_due_days: int | None = Field(None, ge=1, le=365)
+
+
+class CustomValidateIn(StrictModel):
+    query: str | None = Field(None, max_length=20000)
+    template_key: str | None = Field(None, max_length=64)
+    template_params: dict | None = None
+
+
+def _custom_err(e: Exception):
+    if isinstance(e, custom_checks.CustomCheckError):
+        return HTTPException(e.status, e.message)
+    if isinstance(e, osquery_guard.GuardError):
+        return HTTPException(400, "The query is not allowed: " + "; ".join(e.problems))
+    if isinstance(e, osquery_templates.TemplateError):
+        return HTTPException(400, str(e))
+    return None
+
+
+def _render(body) -> tuple[osquery_guard.Checked, dict]:
+    """(guarded query, what the template filled in) for a body that has a template or SQL."""
+    filled: dict = {}
+    if body.template_key:
+        filled = osquery_templates.render(body.template_key, body.template_params)
+        query = filled["query"]
+    else:
+        query = body.query
+    return osquery_guard.check(query), filled
+
+
+def _own_custom(conn, tenant_id: str, check_id: str) -> dict:
+    chk = custom_checks.get(conn, tenant_id, check_id)
+    if chk is None:
+        raise HTTPException(404, "custom check not found")
+    return chk
+
+
+def _custom_out(conn, tenant_id: str, chk: dict, *, hosts: bool = False) -> dict:
+    out = {k: chk[k] for k in ("id", "slug", "name", "description", "resolution", "platforms",
+                               "severity", "query", "template_key", "template_params", "enabled",
+                               "control_test_id", "fleet_policy_id", "fleet_synced_at",
+                               "fleet_sync_error", "deleted_at", "created_at", "updated_at",
+                               "created_by_user_id", "updated_by_user_id", "interval_minutes",
+                               "owner_person_id", "auto_create_finding", "last_result", "last_run_at",
+                               "test_key")}
+    out.update(fleet_name=custom_checks.fleet_name(chk["slug"]), check_key=custom_checks.check_key(chk["slug"]),
+               fleet_status=custom_checks.fleet_status(chk),
+               query_sha256=osquery_guard.sha256(chk["query"]),
+               pass_semantics=osquery_guard.PASS_SEMANTICS)
+    if hosts:
+        out["hosts"] = [{k: r[k] for k in ("host_id", "hostname", "platform", "os_version", "result",
+                                            "checked_at", "first_failed_at", "connector_id", "host_status")}
+                        for r in custom_checks.host_results(conn, tenant_id, chk)]
+        out["versions"] = len(custom_checks.versions(conn, tenant_id, chk["id"]))
+    return out
+
+
+@router.get("/custom/templates")
+@_safe("custom check templates")
+def custom_templates(user: Principal = Depends(require("control_tests", "view"))):
+    return {"templates": [tpl.public() for tpl in osquery_templates.TEMPLATES],
+            "pass_semantics": osquery_guard.PASS_SEMANTICS,
+            "max_query_bytes": osquery_guard.MAX_QUERY_BYTES,
+            "platforms": [{"value": p, "label": custom_checks.PLATFORM_LABEL[p]} for p in custom_checks.PLATFORMS],
+            "severities": list(custom_checks.SEVERITIES)}
+
+
+@router.post("/custom/validate")
+@_safe("validate custom check")
+def custom_validate(body: CustomValidateIn, user: Principal = Depends(require("control_tests", "add"))):
+    """A dry run of the guardrails (and of the template), with nothing stored or pushed."""
+    try:
+        checked, filled = _render(body)
+    except (osquery_guard.GuardError, osquery_templates.TemplateError) as e:
+        problems = e.problems if isinstance(e, osquery_guard.GuardError) else [str(e)]
+        return {"ok": False, "problems": problems, "query": None, "sha256": None}
+    return {"ok": True, "problems": [], "query": checked.query, "sha256": checked.sha256,
+            "tables": checked.tables, "pass_semantics": osquery_guard.PASS_SEMANTICS,
+            **({k: filled[k] for k in ("platforms", "name", "description", "resolution", "severity")}
+               if filled else {})}
+
+
+@router.get("/custom")
+@_safe("list custom checks")
+def custom_list(include_deleted: bool = Query(False),
+                user: Principal = Depends(require("control_tests", "view"))):
+    with engine.connect() as conn:
+        return [_custom_out(conn, user.tenant_id, c)
+                for c in custom_checks.list_checks(conn, user.tenant_id, include_deleted=include_deleted)]
+
+
+@router.post("/custom", status_code=201)
+@_safe("create custom check")
+def custom_create(body: CustomCheckIn, user: Principal = Depends(require("control_tests", "add"))):
+    tid = user.tenant_id
+    try:
+        checked, filled = _render(body)
+        name = (body.name or filled.get("name") or "").strip()
+        if not name:
+            raise HTTPException(400, "give the check a name")
+        data = {"name": name, "slug": body.slug,
+                "description": body.description if body.description is not None else filled.get("description"),
+                "resolution": body.resolution if body.resolution is not None else filled.get("resolution"),
+                "platforms": body.platforms or filled.get("platforms") or [],
+                "severity": body.severity or filled.get("severity") or "MEDIUM", "checked": checked,
+                "template_key": body.template_key or None,
+                "template_params": filled.get("template_params") or {},
+                "enabled": True if body.enabled is None else body.enabled,
+                "control_ids": body.control_ids or [], "owner_person_id": body.owner_person_id,
+                "interval_minutes": body.interval_minutes, "finding_due_days": body.finding_due_days,
+                "auto_create_finding": True if body.auto_create_finding is None else body.auto_create_finding}
+        with engine.begin() as conn:
+            chk = custom_checks.create(conn, tid, user.user_id, data)
+            out = _custom_out(conn, tid, chk)
+    except HTTPException:
+        raise
+    except Exception as e:
+        mapped = _custom_err(e)
+        if mapped is None:
+            raise
+        raise mapped from None
+    activity.log(tenant_id=tid, actor_user_id=user.user_id, action="custom_check.created",
+                 entity_type="custom_check", entity_id=out["id"],
+                 detail={"slug": out["slug"], "control_test_id": out["control_test_id"],
+                         "query_sha256": checked.sha256, "platforms": out["platforms"],
+                         "template_key": out["template_key"], "severity": out["severity"]})
+    return out
+
+
+@router.get("/custom/{check_id}")
+@_safe("custom check detail")
+def custom_detail(check_id: str, user: Principal = Depends(require("control_tests", "view"))):
+    with engine.connect() as conn:
+        return _custom_out(conn, user.tenant_id, _own_custom(conn, user.tenant_id, check_id), hosts=True)
+
+
+@router.patch("/custom/{check_id}")
+@_safe("update custom check")
+def custom_update(check_id: str, body: CustomCheckIn,
+                  user: Principal = Depends(require("control_tests", "edit"))):
+    tid = user.tenant_id
+    sent = body.model_fields_set
+    touches_query = bool(sent & {"query", "template_key", "template_params", "platforms"})
+    if touches_query and ("control_tests", "add") not in load_permissions(user):
+        raise HTTPException(403, "Changing a custom check's query or operating systems needs the "
+                                 "Control tests add permission (Admin by default).")
+    if "slug" in sent:
+        raise HTTPException(400, "a check's identifier cannot change")
+    for k in ("name", "enabled", "severity", "interval_minutes", "auto_create_finding", "finding_due_days"):
+        if k in sent and getattr(body, k) is None:
+            raise HTTPException(400, f"{k} cannot be empty")
+    try:
+        with engine.begin() as conn:
+            chk = _own_custom(conn, tid, check_id)
+            changes = {k: getattr(body, k) for k in sent if k not in ("query", "template_key", "template_params")}
+            if "name" in changes:
+                changes["name"] = changes["name"].strip()
+                if not changes["name"]:
+                    raise HTTPException(400, "give the check a name")
+            if sent & {"query", "template_key", "template_params"}:
+                if "template_key" in sent or "template_params" in sent:
+                    key = body.template_key if "template_key" in sent else chk["template_key"]
+                    params = body.template_params if "template_params" in sent else chk["template_params"]
+                    probe = CustomValidateIn(template_key=key, template_params=params,
+                                             query=body.query if not key else None)
+                else:
+                    probe = CustomValidateIn(query=body.query)
+                checked, filled = _render(probe)
+                changes["checked"] = checked
+                changes["template_key"] = probe.template_key or None
+                changes["template_params"] = filled.get("template_params") or {}
+                if filled and "platforms" not in sent:
+                    changes["platforms"] = filled["platforms"]
+            row, changed, query_changed = custom_checks.update(conn, tid, chk, user.user_id, changes)
+            out = _custom_out(conn, tid, row)
+    except HTTPException:
+        raise
+    except Exception as e:
+        mapped = _custom_err(e)
+        if mapped is None:
+            raise
+        raise mapped from None
+    if changed:
+        activity.log(tenant_id=tid, actor_user_id=user.user_id, action="custom_check.updated",
+                     entity_type="custom_check", entity_id=check_id,
+                     detail={"slug": out["slug"], "changed": changed, "query_changed": query_changed,
+                             "query_sha256": out["query_sha256"]})
+    return out
+
+
+@router.delete("/custom/{check_id}")
+@_safe("delete custom check")
+def custom_delete(check_id: str, user: Principal = Depends(require("control_tests", "delete"))):
+    """Removes the Fleet policy (now when the bundled Fleet answers, else at the next sync) and
+    the host results; the control test, its runs and evidence and the query history stay."""
+    tid = user.tenant_id
+    try:
+        with engine.begin() as conn:
+            chk = _own_custom(conn, tid, check_id)
+            row = custom_checks.soft_delete(conn, tid, chk, user.user_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        mapped = _custom_err(e)
+        if mapped is None:
+            raise
+        raise mapped from None
+    pushed = _try_push(tid)
+    activity.log(tenant_id=tid, actor_user_id=user.user_id, action="custom_check.deleted",
+                 entity_type="custom_check", entity_id=check_id,
+                 detail={"slug": row["slug"], "control_test_id": row["control_test_id"],
+                         "query_sha256": osquery_guard.sha256(row["query"]),
+                         "fleet_policy_id": chk["fleet_policy_id"], "removed_from_fleet": pushed})
+    return {"ok": True, "id": check_id, "removed_from_fleet": pushed}
+
+
+def _try_push(tenant_id: str) -> bool:
+    try:
+        custom_checks.push_now(tenant_id)
+        return True
+    except custom_checks.CustomCheckError as e:
+        logger.info(f"custom checks: push deferred to the next sync for tenant {tenant_id}: {e.message}")
+        return False
+
+
+@router.post("/custom/{check_id}/sync")
+@_safe("push custom check")
+def custom_sync(check_id: str, user: Principal = Depends(require("control_tests", "edit"))):
+    """Push now instead of waiting for the next 15-minute sync. The bundled Fleet only."""
+    tid = user.tenant_id
+    with engine.connect() as conn:
+        _own_custom(conn, tid, check_id)
+    try:
+        outcome = custom_checks.push_now(tid)
+    except custom_checks.CustomCheckError as e:
+        raise HTTPException(e.status, e.message) from None
+    with engine.connect() as conn:
+        out = _custom_out(conn, tid, _own_custom(conn, tid, check_id))
+    activity.log(tenant_id=tid, actor_user_id=user.user_id, action="custom_check.synced",
+                 entity_type="custom_check", entity_id=check_id,
+                 detail={"slug": out["slug"], "query_sha256": out["query_sha256"],
+                         "fleet_policy_id": out["fleet_policy_id"], "fleet_status": out["fleet_status"],
+                         "created": outcome["created"], "updated": outcome["updated"],
+                         "removed": outcome["removed"]})
+    return out
+
+
+@router.get("/custom/{check_id}/versions")
+@_safe("custom check versions")
+def custom_versions(check_id: str, user: Principal = Depends(require("control_tests", "view"))):
+    with engine.connect() as conn:
+        _own_custom(conn, user.tenant_id, check_id)
+        return [{k: v[k] for k in ("id", "version", "seq", "query", "query_sha256", "platforms",
+                                   "template_key", "template_params", "changed_by_user_id",
+                                   "changed_by_name", "created_at")}
+                for v in custom_checks.versions(conn, user.tenant_id, check_id)]
+
+
 # ── one test ────────────────────────────────────────────────────────────────────────────
 
 @router.get("/{test_id}")
@@ -306,6 +619,8 @@ def test_detail(test_id: str, user: Principal = Depends(require("control_tests",
         out = _rows(conn, tid, test_id=test_id)[0]
         d = catalog.get(out["test_key"])
         out["catalog"] = d.public() if d else None
+        chk = custom_checks.by_test(conn, tid, test_id) if custom_checks.is_custom_key(out["test_key"]) else None
+        out["custom"] = _custom_out(conn, tid, chk) if chk else None             # [1.6.0 #92]
         ex, users = t("control_test_exceptions"), t("users")
         rev = users.alias("rev")
         now = now_iso()
@@ -348,6 +663,14 @@ def update_test(test_id: str, body: TestPatch,
     ct, ctc = t("control_tests"), t("control_test_controls")
     with engine.begin() as conn:
         row = _own(conn, tid, test_id)
+        # [1.6.0 #92] a custom check's enabled flag lives on its own row too (it decides what is
+        # in Fleet), so a toggle here goes through custom_checks, and a deleted one stays off.
+        chk = custom_checks.by_test(conn, tid, test_id) if custom_checks.is_custom_key(row["test_key"]) else None
+        if chk is not None and "enabled" in sent and body.enabled is not None:
+            if chk["deleted_at"] and body.enabled:
+                raise HTTPException(409, "this custom check was deleted and cannot be enabled")
+            if not chk["deleted_at"]:
+                custom_checks.update(conn, tid, chk, user.user_id, {"enabled": body.enabled})
         vals: dict = {}
         for k in ("enabled", "interval_minutes", "auto_create_finding", "finding_due_days",
                   "count_error_as_drift"):

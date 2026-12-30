@@ -27,15 +27,18 @@ def _apply(conn):
         conn.execute(sqltext(stmt))
 
 
-# #69 widens evidence_sources.source_type (BUNDLED_VAPT) after 36 has run, so schema.sql is the
-# shape of "36, then 69". A real upgrade runs both; comparing 36 alone would always differ.
+# #69 widens evidence_sources.source_type (BUNDLED_VAPT) after 36 has run, and 1.6.0 #97 adds
+# integration_hosts.host_kind_override, so schema.sql is the shape of "36, then 69, then 97". A
+# real upgrade runs all three; comparing 36 alone would always differ.
 MIG_69 = REPO / "db" / "migrations" / "69-vulnerability-management.sql"
+MIG_97 = REPO / "db" / "migrations" / "97-servers-polish.sql"
 
 
 def _apply_later(conn):
     from _db import split_sql
-    for stmt in split_sql(MIG_69.read_text()):
-        conn.execute(sqltext(stmt))
+    for mig in (MIG_69, MIG_97):
+        for stmt in split_sql(mig.read_text()):
+            conn.execute(sqltext(stmt))
 
 
 def _shape(c) -> dict:
@@ -148,7 +151,9 @@ def test_migration_refuses_to_run_as_the_app_role(app_client):
 
 def test_boot_sentinel_names_the_migration_for_every_table(app_client):
     from api.main import _REQUIRED_COLUMNS
-    hints = {tbl: h for tbl, _col, h in _REQUIRED_COLUMNS if tbl in TABLES}
+    # integration_hosts.host_kind_override is 1.6.0 #97's column, named by its own migration.
+    hints = {tbl: h for tbl, col, h in _REQUIRED_COLUMNS if tbl in TABLES
+             and (tbl, col) != ("integration_hosts", "host_kind_override")}
     assert set(hints) == set(TABLES)
     assert all("36-integrations.sql" in h for h in hints.values())
 

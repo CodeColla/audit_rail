@@ -19,6 +19,7 @@ AuditRail's own hosts (it knows them; the API does not).
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import ipaddress
 import json
 import re
@@ -31,6 +32,7 @@ from api.core.config import settings
 from api.core.database import engine, t, tenant_scope
 from api.core.logging import logger
 from api.core.util import add_days, add_months, now_iso
+from api.domain import vapt_scope
 from api.domain import vulnerabilities as vm
 from api.integrations import vapt_runner as runner
 
@@ -41,6 +43,9 @@ PROFILES = {
             "(assessment only, never exploitation).",
     "CONTAINER_IMAGE": "Trivy scan of a container image by reference (registry reachable from "
                        "the scanner), using its offline vulnerability database.",
+    "CUSTOM": "Nuclei templates you handpick by tag, category, severity or id (ports first only "
+              "when a network template is picked). Code, headless and intrusive, DoS, fuzzing "
+              "and brute-force templates are never available.",
 }
 TARGET_KINDS = ("HOST", "CIDR", "URL", "IMAGE")
 FREQUENCIES = ("WEEKLY", "MONTHLY", "QUARTERLY")
@@ -146,13 +151,26 @@ def allowed_targets(conn, tenant_id: str, target_ids: list[str]) -> list[dict]:
 # ── lifecycle ───────────────────────────────────────────────────────────────────────────
 
 def queue_scan(conn, *, tenant_id: str, name: str, profile: str, targets: list[dict],
-               user_id: str | None, schedule_id: str | None = None) -> str:
+               user_id: str | None, schedule_id: str | None = None,
+               scope: dict | None = None) -> str:
     check_profile_targets(profile, targets)
+    # [1.6.0 #93] a CUSTOM scan's scope is its selection, so close_not_detected only compares
+    # runs of the same selection.
+    digest = None
+    if profile == "CUSTOM":
+        try:
+            scope = vapt_scope.normalise(scope)
+        except vapt_scope.ScopeError as e:
+            raise TargetError(str(e)) from None
+        digest = vapt_scope.digest(scope)
+    elif scope:
+        raise TargetError("a template selection is only used by the custom profile")
     scan_id = vm.create_scan(
         conn, tenant_id=tenant_id, name=name, source="BUNDLED_VAPT", status="QUEUED",
-        profile=profile, schedule_id=schedule_id, scope_key=f"vapt:{profile}",
+        profile=profile, schedule_id=schedule_id,
+        scope_key=vapt_scope.scope_key(digest) if digest else f"vapt:{profile}",
         covered_hosts=[covered_by(x["kind"], x["value"]) for x in targets],
-        created_by_user_id=user_id)
+        created_by_user_id=user_id, scope=scope if digest else None, scope_digest=digest)
     for x in targets:
         conn.execute(insert(t("vuln_scan_scope")).values(
             tenant_id=tenant_id, scan_id=scan_id, target_id=x["id"]))
@@ -160,10 +178,13 @@ def queue_scan(conn, *, tenant_id: str, name: str, profile: str, targets: list[d
 
 
 def _job(scan: dict, targets: list[dict]) -> dict:
-    return {"label": scan["id"], "profile": scan["profile"],
-            "targets": [{"kind": x["kind"], "value": x["value"]} for x in targets],
-            # The runner applies these itself; sent so the job record shows what was asked for.
-            "rate_limits": {"nuclei": {"rl": 50, "c": 10}, "naabu": {"rate": 500}}}
+    job = {"label": scan["id"], "profile": scan["profile"],
+           "targets": [{"kind": x["kind"], "value": x["value"]} for x in targets],
+           # The runner applies these itself; sent so the job record shows what was asked for.
+           "rate_limits": {"nuclei": {"rl": 50, "c": 10}, "naabu": {"rate": 500}}}
+    if scan["profile"] == "CUSTOM":                                   # [1.6.0 #93]
+        job["scope"] = vapt_scope.selection(scan.get("scope") or {})
+    return job
 
 
 def _set(tenant_id: str, scan_id: str, **values) -> None:
@@ -173,11 +194,17 @@ def _set(tenant_id: str, scan_id: str, **values) -> None:
                      .values(updated_at=now_iso(), **values))
 
 
-def _fail(tenant_id: str, scan_id: str, message: str, *, log: bool = True) -> None:
+def _fail(tenant_id: str, scan_id: str, message: str, *, log: bool = True,
+          exception: BaseException | None = None) -> None:
     _set(tenant_id, scan_id, status="FAILED", error=message[:1000], finished_at=now_iso())
     if log:
+        detail = {"error": message[:300]}
+        if exception is not None:
+            # The class only, never str(e) (api/CLAUDE.md): enough to tell a DataError from
+            # a ParseError in the activity log without leaking SQL or payload text.
+            detail["exception"] = f"{type(exception).__module__}.{type(exception).__qualname__}"
         activity.log(tenant_id=tenant_id, actor_user_id=None, action="vulnerability.scan_failed",
-                     entity_type="vuln_scan", entity_id=scan_id, detail={"error": message[:300]})
+                     entity_type="vuln_scan", entity_id=scan_id, detail=detail)
 
 
 def _load(tenant_id: str, scan_id: str):
@@ -222,8 +249,15 @@ def submit(tenant_id: str, scan_id: str) -> str:
         if (out or {}).get("status") == "REJECTED":
             _fail(tenant_id, scan_id, f"the scanner refused the targets: {out.get('error') or 'deny-list'}")
             return "FAILED"
+        extra = {}
+        resolved = (out or {}).get("scope")
+        if scan["profile"] == "CUSTOM" and isinstance(resolved, dict):     # [1.6.0 #93]
+            # What the selection meant in the scanner's own template index, for the record.
+            extra["scope"] = {**(scan.get("scope") or {}),
+                              "index_version": resolved.get("index_version"),
+                              "resolved_count": resolved.get("resolved")}
         _set(tenant_id, scan_id, status="RUNNING", runner_job_id=job_id, connector_id=connector_id,
-             started_at=now_iso(), progress_pct=0)
+             started_at=now_iso(), progress_pct=0, **extra)
         return "RUNNING"
     except Exception as e:                                             # noqa: BLE001
         logger.error(f"vapt submit failed for scan {scan_id} (tenant {tenant_id}): {e!r}")
@@ -294,21 +328,32 @@ def poll(tenant_id: str, scan_id: str) -> str:
     except Exception as e:                                             # noqa: BLE001
         logger.error(f"vapt poll failed for scan {scan_id} (tenant {tenant_id}): {e!r}")
         try:
-            _fail(tenant_id, scan_id, "internal error while collecting the results")
+            _fail(tenant_id, scan_id, "internal error while collecting the results", exception=e)
         except Exception:                                              # noqa: BLE001
             pass
         return "FAILED"
+
+
+def truncated_tools(results: dict) -> list[str]:
+    """Tools whose output the runner cut at its size limit (`"truncated": {"nuclei": true}`)."""
+    flags = (results or {}).get("truncated") or {}
+    return sorted(k for k, v in flags.items() if v) if isinstance(flags, dict) else []
 
 
 def parse_results(results: dict):
     """Runner results → (items, scanned hosts). ParseError propagates."""
     from api.domain.vuln_parsers import naabu, nuclei, trivy
     tools = (results or {}).get("tools") or {}
+    cut = truncated_tools(results)
     items, scanned = [], set()
     for name, parser in (("naabu", naabu.parse), ("nuclei", nuclei.parse), ("trivy", trivy.parse)):
         raw = tools.get(name)
         if not raw:
             continue
+        # Only the JSONL tools can lose a partial last line and keep the rest; the runner
+        # parses Trivy's single JSON report itself, so a cut one never gets this far.
+        if name in cut and name != "trivy":
+            parser = functools.partial(parser, truncated=True)
         # Trivy writes one report per image, so a multi-image job sends a list of them.
         for one in (raw if name == "trivy" and isinstance(raw, list) else [raw]):
             if isinstance(one, (dict, list)):
@@ -330,6 +375,7 @@ def finish(tenant_id: str, scan_id: str, results: dict) -> vm.IngestResult | Non
     except ParseError as e:
         _fail(tenant_id, scan_id, f"the scanner's output could not be read: {e}")
         return None
+    cut = truncated_tools(results)
     s = t("vuln_scans")
     saved: list[str] = []
     try:
@@ -341,11 +387,20 @@ def finish(tenant_id: str, scan_id: str, results: dict) -> vm.IngestResult | Non
             covered = set(scan["covered_hosts"] or [])
             covered |= {h for h in scanned if vm.host_in_scope(h, scan["covered_hosts"] or [])}
             conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id).values(
-                covered_hosts=sorted(covered), tool_versions=(results or {}).get("versions") or {}))
-            res = vm.ingest(conn, tenant_id=tenant_id, scan_id=scan_id, items=items)
+                covered_hosts=vm.strip_nul(sorted(covered)),
+                tool_versions=vm.strip_nul((results or {}).get("versions") or {})))
+            # A truncated scan lost findings with the cut output, so not seeing one proves
+            # nothing: closing it as NOT_DETECTED_ON_RESCAN would be wrong.
+            res = vm.ingest(conn, tenant_id=tenant_id, scan_id=scan_id, items=items,
+                            close_missing=not cut)
             now = now_iso()
-            conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id).values(
-                status="COMPLETED", progress_pct=100, finished_at=now, error=None))
+            done = {"status": "COMPLETED", "progress_pct": 100, "finished_at": now, "error": None}
+            if cut:
+                stored = conn.execute(select(s.c.counts).where(
+                    s.c.id == scan_id, s.c.tenant_id == tenant_id)).scalar() or {}
+                done["counts"] = {**stored, "truncated": cut}
+            conn.execute(update(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id)
+                         .values(**done))
             scan = dict(conn.execute(select(s).where(s.c.id == scan_id, s.c.tenant_id == tenant_id)
                                      ).mappings().one())
             pdf = vuln_reports.scan_report_pdf(conn, tenant_id, scan)
@@ -367,7 +422,8 @@ def finish(tenant_id: str, scan_id: str, results: dict) -> vm.IngestResult | Non
         raise
     activity.log(tenant_id=tenant_id, actor_user_id=None, action="vulnerability.scan_completed",
                  entity_type="vuln_scan", entity_id=scan_id,
-                 detail={"profile": scan["profile"], **res.counts()})
+                 detail={"profile": scan["profile"], **res.counts(),
+                         **({"truncated": cut} if cut else {})})
     return res
 
 
@@ -427,7 +483,7 @@ def run_due_schedules_for(conn, tenant_id: str, now: str | None = None) -> list[
             queued.append(queue_scan(conn, tenant_id=tenant_id,
                                      name=f"{d['name']} · {now[:10]}", profile=d["profile"],
                                      targets=targets, user_id=d["created_by_user_id"],
-                                     schedule_id=d["id"]))
+                                     schedule_id=d["id"], scope=d.get("scope")))
         except TargetError as e:
             logger.warning(f"schedule {d['id']} (tenant {tenant_id}) skipped: {e}")
     return queued

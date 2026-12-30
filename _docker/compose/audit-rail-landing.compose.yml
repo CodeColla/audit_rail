@@ -4,8 +4,8 @@
 #   # or directly:
 #   docker compose -f _docker/compose/audit-rail-landing.compose.yml up -d
 #
-# No shared network: unlike the UI, this page has no backend dependency (its only external
-# reference is an absolute VITE_SIGNUP_URL, baked in at build time and resolved by the
+# No shared network: unlike the UI, this page has no backend dependency (its CTAs open
+# mailto: links to VITE_SALES_EMAIL, baked in at build time and resolved by the
 # browser, not the container), so joining the api/ui's `audit-rail` network would be a
 # coupling with no purpose.
 services:

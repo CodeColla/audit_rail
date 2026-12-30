@@ -404,11 +404,14 @@ def render_docx(*, title: str, body_html: str, classification: str, version_labe
                 org: str = render.DEFAULT_ORG, status: str = "DRAFT",
                 content_format: str = "MARKDOWN",
                 logo: bytes | None = None, logo_mime: str | None = None,
-                image_resolver=None) -> bytes:
+                image_resolver=None, diagram: dict | None = None) -> bytes:
     """Render one document version as a .docx. Always on the fly; nothing is persisted."""
     # pre-S4 versions hold markdown; convert so they export as headings rather than "# x"
     html = body_html or ""
-    if content_format == "SHEET":
+    if content_format == "DIAGRAM":
+        # #87: the scene JSON cannot be drawn here; the exported PNG stands for it.
+        html = render.diagram_body_html(diagram)
+    elif content_format == "SHEET":
         # The one conversion a spreadsheet needs — from here it's an HTML <table>, which
         # _Walker._table() (below) already knows how to turn into a Word table.
         html = render.sheet_json_to_html(html)

@@ -60,6 +60,9 @@ def _text_version(conn, doc: dict) -> dict | None:
 
 
 def _as_html(content: str, fmt: str) -> str:
+    if fmt == "DIAGRAM":
+        # #87: a scene has no HTML projection here; the picture lives in its snapshot.
+        return "<p><em>A diagram — open it to see the canvas.</em></p>"
     if fmt == "SHEET":
         return sanitize_document_html(render.sheet_json_to_html(content))
     if fmt == "HTML":
@@ -227,7 +230,7 @@ def use_template(template_id: str, body: UseIn | None = None,
         title = (body.title or "").strip() or tpl["title"]
         fmt = ver["content_format"] if ver else "HTML"
         content = ver["content"] if ver else ""
-        if fmt != "SHEET":
+        if fmt not in ("SHEET", "DIAGRAM"):
             org = conn.execute(select(t("tenants").c.name).where(
                 t("tenants").c.id == user.tenant_id)).scalar() or ""
             content = content.replace(catalogue.ORG_PLACEHOLDER,
@@ -237,7 +240,8 @@ def use_template(template_id: str, body: UseIn | None = None,
         doc_id, ver_id, now = str(uuid.uuid4()), str(uuid.uuid4()), now_iso()
         conn.execute(insert(d).values(
             id=doc_id, tenant_id=user.tenant_id, title=title, description=tpl["description"],
-            document_type="POLICY", classification=tpl["classification"] or "INTERNAL",
+            document_type="DIAGRAM" if fmt == "DIAGRAM" else "POLICY",
+            classification=tpl["classification"] or "INTERNAL",
             write_mode="AUTHORED", owner_person_id=owner, review_cadence_months=12,
             status="ACTIVE", created_from_document_id=tpl["id"], created_at=now, updated_at=now))
         conn.execute(insert(dv).values(

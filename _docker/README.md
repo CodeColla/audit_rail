@@ -45,7 +45,7 @@ each one you bring up only what belongs there.
 | 2  | ui        | SPA served by nginx | 8080 |
 | 3  | postgres  | **Local dev database only** | 5434 |
 | 4  | landing   | Static marketing site served by nginx | 8081 |
-| 5  | agent     | Optional bundled headless Fleet + osquery and the offline `auditrail-agent` gateway, compose profile `agent`, never part of `all` — [AGENT.md](AGENT.md) | 8443 (`AGENT_PORT`) |
+| 5  | agent     | Optional bundled headless Fleet + osquery and the offline `auditrail-agent` gateway, compose profile `agent`, never part of `all` — [AGENT.md](AGENT.md). Agents report in through the API on the site's own 443 by default (1.6.0) | none new; 8443 (`AGENT_PORT`) only for the dedicated-port option |
 | 6  | vapt      | Optional bundled vulnerability scanner (Nuclei, naabu, Trivy), compose profile `vapt`, never part of `all` — [VAPT.md](VAPT.md) | internal only |
 
 ```bash
@@ -255,13 +255,40 @@ HSTS behind it.
 
 **`E2E_TEST_HOOKS` must stay unset.** At `1` it mounts test-only routes under `/api/e2e/*`.
 
+**The UI image carries the diagram canvas (1.6.0, #87), so it is about 21 MB bigger.** The
+Excalidraw canvas is built into the image: about 8 MB of JavaScript and CSS, loaded only when
+a diagram is opened, and about 13 MB of fonts under `/excalidraw-assets/` (most of that is the
+CJK fallback). Nothing is fetched from a CDN at runtime, so the canvas works on an air-gapped host.
+The fonts are copied in by `webui/vite.config.ts` during `npm run build`, so nothing changes in
+the Dockerfile. `index.html` now also sends a `Content-Security-Policy-Report-Only` header
+(`connect-src 'self'`), which only logs any third-party request in the browser console. If
+your own nginx sets a CSP, allow `blob:` and `data:` for `img-src` and `font-src`, or the canvas
+cannot export or draw text.
+
+## Server agents (profile `agent`)
+
+Since 1.6.0 (#96) the API carries agent traffic itself: the customer's nginx already sends
+`/api/*` to `audit-rail-api`, and the API streams the osquery/orbit paths
+(`/api/osquery/*`, `/api/v1/osquery/*`, `/api/fleet/orbit/*`, and the HEAD-only device ping) to
+`FLEET_INTERNAL_URL` on the internal network. So the default "Through the main site (443)"
+package needs **no nginx change and no firewall rule**. The 8443 gateway is still started by the
+profile for "Dedicated agent port" packages and for hosts installed before 1.6.0, which keep
+their 8443 URL until they are reinstalled.
+
+- `AGENT_RELAY_ENABLED` in `env/api.env` (default `true`; effective only when
+  `FLEET_INTERNAL_URL` is set). `false` = every relay path answers 404 and only 8443 works.
+- `AGENT_PUBLIC_URL` (else `PUBLIC_BASE_URL`) must be the site at the root of its host for 443
+  packages: `https://audit.example.com`, no path.
+- Every check-in passes through the API's single worker; revisit at ~100+ devices (a separate
+  path/domain, or the dedicated gateway). Details: [AGENT.md](AGENT.md).
+
 ## The landing page
 
 `landingpage/` is a separate, standalone site — the public marketing page, not the product.
 It builds and serves the same way as the UI (`node build -> nginx:alpine`), but simpler:
 
-- **No runtime config, no `entrypoint.sh`.** The one external reference the page makes — the
-  sign-up CTA's URL — is an absolute, cross-origin link (`VITE_SIGNUP_URL`), baked into the
+- **No runtime config, no `entrypoint.sh`.** The address every demo, contact and licence CTA
+  opens an email to, `VITE_SALES_EMAIL`, is baked into the
   bundle at **build** time via `landingpage/.env.example`. Changing it means rebuilding the
   image with `service_ctl.sh build 4`, not restarting the container.
 - **No shared network.** Unlike the UI, this page has no backend to reach by container name,

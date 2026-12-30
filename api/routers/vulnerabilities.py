@@ -9,6 +9,10 @@
     editing the allow-list, accepting a risk, marking a false positive and setting the SLA policy
     are `vulnerabilities.approve` (an Admin act).
   • One activity_log entry per import, scan or user action — never one per finding.
+  • Severity in context (#95): `severity` is the effective grade, `scanner_severity` the scanner's.
+    The grading rules (`/severity-rules`) are read with `view` and changed with `approve`; a rule
+    change regrades nothing until someone with `approve` previews and runs `POST /regrade`. A
+    person can override one finding's grade (`PATCH /{id}` severity, with a reason) or reset it.
 
 Static paths are declared before `/{vuln_id}` so "summary", "export.csv", "scans", … are never
 taken for an id. Every query filters on the caller's tenant even though RLS would too.
@@ -37,7 +41,9 @@ from api.core.logging import logger
 from api.core.permissions import MODULE_LABELS, load_permissions, require
 from api.core.util import IsoDate, StrictModel, add_days, iso_or_none, now_iso
 from api.domain import vapt
+from api.domain import vapt_scope
 from api.domain import vuln_reports as reports
+from api.domain import vuln_severity as vsev
 from api.domain import vulnerabilities as vm
 from api.integrations import crypto
 from api.integrations import vapt_runner as runner
@@ -132,11 +138,14 @@ def _split(value: str | None) -> list[str]:
 def _list_stmt(tenant_id: str, *, severity=None, status=None, asset_id=None, host=None,
                owner_person_id=None, source=None, overdue=False, sla=None, cve=None, q=None,
                scan_id=None):
-    v, ppl, a = t("vulnerabilities"), t("people"), t("assets")
-    stmt = (select(v, ppl.c.full_name.label("owner_name"), a.c.name.label("asset_name"))
+    v, ppl, a, rl = t("vulnerabilities"), t("people"), t("assets"), t("vuln_severity_rules")
+    stmt = (select(v, ppl.c.full_name.label("owner_name"), a.c.name.label("asset_name"),
+                   rl.c.name.label("severity_rule_name"))
             .select_from(v.outerjoin(ppl, and_(ppl.c.id == v.c.owner_person_id,
                                                ppl.c.tenant_id == v.c.tenant_id))
-                         .outerjoin(a, and_(a.c.id == v.c.asset_id, a.c.tenant_id == v.c.tenant_id)))
+                         .outerjoin(a, and_(a.c.id == v.c.asset_id, a.c.tenant_id == v.c.tenant_id))
+                         .outerjoin(rl, and_(rl.c.id == v.c.severity_rule_id,
+                                             rl.c.tenant_id == v.c.tenant_id)))
             .where(v.c.tenant_id == tenant_id))
     sev = _split(severity)
     if sev:
@@ -365,6 +374,7 @@ class TargetIn(StrictModel):
     asset_id: str | None = None
     notes: str | None = None
     authorised: bool = False
+    exposure: str | None = None         # #95: INTERNET | DMZ | INTERNAL; None = infer from the IP
 
 
 class TargetPatch(StrictModel):
@@ -372,6 +382,17 @@ class TargetPatch(StrictModel):
     enabled: bool | None = None
     asset_id: str | None = None
     notes: str | None = None
+    exposure: str | None = None
+
+
+def _exposure(value: str | None) -> str | None:
+    if value is None or not str(value).strip():
+        return None
+    e = str(value).strip().upper()
+    if e not in vsev.EXPOSURES:
+        raise HTTPException(400, f"exposure must be one of {', '.join(vsev.EXPOSURES)}, or empty "
+                                 "to infer it from the IP address")
+    return e
 
 
 def _target(conn, tenant_id: str, target_id: str) -> dict:
@@ -405,6 +426,7 @@ def create_target(body: TargetIn, user: Principal = Depends(require("vulnerabili
         value = vapt.normalise_target(body.kind, body.value)
     except vapt.TargetError as e:
         raise HTTPException(400, str(e))
+    exposure = _exposure(body.exposure)
     tid, now = str(uuid.uuid4()), now_iso()
     try:
         with engine.begin() as conn:
@@ -413,13 +435,13 @@ def create_target(body: TargetIn, user: Principal = Depends(require("vulnerabili
                 id=tid, tenant_id=user.tenant_id, name=body.name.strip(), kind=body.kind.upper(),
                 value=value, asset_id=body.asset_id, enabled=True,
                 approved_by_user_id=user.user_id, approved_at=now, notes=body.notes,
-                created_at=now, updated_at=now))
+                exposure=exposure, created_at=now, updated_at=now))
     except IntegrityError:
         raise HTTPException(409, f"{value} is already on the allow-list")
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="vulnerability.target_approved", entity_type="vuln_scan_target",
                  entity_id=tid, detail={"kind": body.kind.upper(), "value": value,
-                                        "authorised_confirmed": True})
+                                        "exposure": exposure, "authorised_confirmed": True})
     return {"id": tid, "value": value}
 
 
@@ -434,6 +456,8 @@ def update_target(target_id: str, body: TargetPatch,
         raise HTTPException(400, "enabled must be true or false")
     if "name" in vals and not (vals["name"] or "").strip():
         raise HTTPException(400, "name cannot be empty")
+    if "exposure" in vals:
+        vals["exposure"] = _exposure(vals["exposure"])
     vt = t("vuln_scan_targets")
     with engine.begin() as conn:
         _target(conn, user.tenant_id, target_id)
@@ -459,6 +483,51 @@ def delete_target(target_id: str, user: Principal = Depends(require("vulnerabili
     return {"ok": True}
 
 
+# ------------------------------------------------------------------ custom scope (#93)
+
+class ScopeIn(StrictModel):
+    """A CUSTOM selection. Shaped here; checked against the scanner's template index by the
+    runner (`_check_scope`), which alone knows which ids, tags and categories exist."""
+    tags: list[str] = Field(default_factory=list, max_length=vapt_scope.MAX_GROUPS)
+    severities: list[str] = Field(default_factory=list, max_length=len(vapt_scope.SEVERITIES))
+    categories: list[str] = Field(default_factory=list, max_length=vapt_scope.MAX_GROUPS)
+    template_ids: list[str] = Field(default_factory=list, max_length=vapt_scope.MAX_IDS)
+
+
+def _runner_token(user: Principal) -> str:
+    with engine.connect() as conn:
+        try:
+            _cid, token = runner.token_for(conn, user.tenant_id)
+        except runner.RunnerUnavailable as e:
+            raise HTTPException(409, str(e))
+    return token
+
+
+def _check_scope(user: Principal, profile: str, scope: ScopeIn | None) -> tuple[dict | None, dict | None]:
+    """(canonical selection, the runner's resolution) for CUSTOM; (None, None) otherwise.
+    Call with NO transaction open: it asks the runner."""
+    if profile != "CUSTOM":
+        if scope is not None:
+            raise HTTPException(400, "a template selection is only used by the custom profile")
+        return None, None
+    if scope is None:
+        raise HTTPException(400, "the custom profile needs a template selection")
+    try:
+        sel = vapt_scope.normalise(scope.model_dump())
+    except vapt_scope.ScopeError as e:
+        raise HTTPException(400, str(e))
+    if not runner.configured():
+        raise HTTPException(409, "the bundled scanner is not installed on this server")
+    token = _runner_token(user)
+    try:
+        resolved = runner.resolve_scope(token, sel)
+    except runner.ScopeRefused as e:
+        raise HTTPException(400, str(e))
+    except runner.RunnerUnavailable as e:
+        raise HTTPException(502, str(e))
+    return sel, resolved
+
+
 # ------------------------------------------------------------------ schedules
 
 class ScheduleIn(StrictModel):
@@ -468,6 +537,7 @@ class ScheduleIn(StrictModel):
     next_run_at: IsoDate = None
     target_ids: list[str] = Field(default_factory=list)
     enabled: bool = True
+    scope: ScopeIn | None = None             # [1.6.0 #93] CUSTOM only
 
 
 class SchedulePatch(StrictModel):
@@ -476,6 +546,7 @@ class SchedulePatch(StrictModel):
     next_run_at: IsoDate = None
     target_ids: list[str] | None = None
     enabled: bool | None = None
+    scope: ScopeIn | None = None             # [1.6.0 #93] CUSTOM schedules only
 
 
 def _schedule(conn, tenant_id: str, schedule_id: str) -> dict:
@@ -500,16 +571,18 @@ def _set_schedule_targets(conn, tenant_id: str, schedule_id: str, profile: str, 
 
 
 def _create_schedule(conn, user: Principal, *, name, profile, frequency, next_run_at, target_ids,
-                     enabled=True) -> str:
+                     enabled=True, scope: dict | None = None) -> str:
     if frequency not in vapt.FREQUENCIES:
         raise HTTPException(400, f"frequency must be one of {', '.join(vapt.FREQUENCIES)}")
     if profile not in vapt.PROFILES:
         raise HTTPException(400, f"profile must be one of {', '.join(vapt.PROFILES)}")
+    if (profile == "CUSTOM") != (scope is not None):
+        raise HTTPException(400, "a template selection goes with the custom profile, and only it")
     sid = str(uuid.uuid4())
     conn.execute(insert(t("vuln_scan_schedules")).values(
         id=sid, tenant_id=user.tenant_id, name=name.strip(), profile=profile, frequency=frequency,
         next_run_at=next_run_at or vapt.next_run(now_iso(), frequency), enabled=enabled,
-        created_by_user_id=user.user_id))
+        created_by_user_id=user.user_id, **({"scope": scope} if scope is not None else {})))
     _set_schedule_targets(conn, user.tenant_id, sid, profile, target_ids)
     return sid
 
@@ -530,14 +603,18 @@ def list_schedules(user: Principal = Depends(require("vulnerabilities", "view"))
 @router.post("/schedules", status_code=201)
 @_safe("create scan schedule")
 def create_schedule(body: ScheduleIn, user: Principal = Depends(require("vulnerabilities", "approve"))):
+    if body.profile not in vapt.PROFILES:
+        raise HTTPException(400, f"profile must be one of {', '.join(vapt.PROFILES)}")
+    sel, _resolved = _check_scope(user, body.profile, body.scope)
     with engine.begin() as conn:
         sid = _create_schedule(conn, user, name=body.name, profile=body.profile,
                                frequency=body.frequency, next_run_at=body.next_run_at,
-                               target_ids=body.target_ids, enabled=body.enabled)
+                               target_ids=body.target_ids, enabled=body.enabled, scope=sel)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="vulnerability.schedule_created", entity_type="vuln_scan_schedule",
                  entity_id=sid, detail={"profile": body.profile, "frequency": body.frequency,
-                                        "targets": len(body.target_ids)})
+                                        "targets": len(body.target_ids),
+                                        **({"scope": vapt_scope.summary(sel)} if sel else {})})
     return {"id": sid}
 
 
@@ -549,6 +626,13 @@ def update_schedule(schedule_id: str, body: SchedulePatch,
     if not vals:
         raise HTTPException(400, "nothing to update")
     sch = t("vuln_scan_schedules")
+    if "scope" in vals:                                              # [1.6.0 #93]
+        with engine.connect() as conn:
+            profile = _schedule(conn, user.tenant_id, schedule_id)["profile"]
+        if profile != "CUSTOM" or body.scope is None:
+            raise HTTPException(400, "only a custom schedule has a template selection, and it "
+                                     "cannot be removed")
+        vals["scope"], _resolved = _check_scope(user, profile, body.scope)
     with engine.begin() as conn:
         row = _schedule(conn, user.tenant_id, schedule_id)
         ids = vals.pop("target_ids", None)
@@ -562,6 +646,8 @@ def update_schedule(schedule_id: str, body: SchedulePatch,
                          .values(**vals))
         if ids is not None:
             _set_schedule_targets(conn, user.tenant_id, schedule_id, row["profile"], ids)
+    if "scope" in vals:
+        vals["scope"] = vapt_scope.summary(vals["scope"])
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="vulnerability.schedule_updated", entity_type="vuln_scan_schedule",
                  entity_id=schedule_id, detail={**vals, **({"targets": len(ids)} if ids is not None else {})})
@@ -607,6 +693,54 @@ def vapt_status(user: Principal = Depends(require("vulnerabilities", "view"))):
     except runner.RunnerUnavailable as e:
         out["health_error"] = str(e)
     return out
+
+
+def _templates_answer(user: Principal, key: tuple, call):
+    """A runner catalogue call, through the shared cache. Only for organisations with bundled
+    scanning enabled, even when the answer is already cached."""
+    if not runner.configured():
+        raise HTTPException(409, "the bundled scanner is not installed on this server")
+    token = _runner_token(user)
+    try:
+        return vapt_scope.cached(key, lambda: call(token))
+    except runner.ScopeRefused as e:
+        raise HTTPException(400, str(e))
+    except runner.RunnerUnavailable as e:
+        raise HTTPException(502, str(e))
+
+
+@router.get("/vapt/templates")
+@_safe("vapt templates")
+def vapt_templates(q: str | None = Query(None, max_length=100),
+                   tags: str | None = Query(None, max_length=2000),
+                   severity: str | None = Query(None, max_length=100),
+                   category: str | None = Query(None, max_length=2000),
+                   ids: str | None = Query(None, max_length=8000),
+                   offset: int = Query(0, ge=0, le=100000), limit: int = Query(50, ge=1, le=200),
+                   user: Principal = Depends(require("vulnerabilities", "view"))):
+    """The templates a CUSTOM scan may select (never code, headless or unsafe-tagged ones),
+    searched and paged by the runner from its built-in index."""
+    params = {k: v for k, v in (("q", q), ("tags", tags), ("severity", severity),
+                                ("category", category), ("ids", ids)) if v}
+    params.update(offset=offset, limit=limit)
+    return _templates_answer(user, ("list", tuple(sorted(params.items()))),
+                             lambda token: runner.templates(token, params))
+
+
+@router.get("/vapt/templates/facets")
+@_safe("vapt template facets")
+def vapt_template_facets(user: Principal = Depends(require("vulnerabilities", "view"))):
+    return _templates_answer(user, ("facets",), runner.template_facets)
+
+
+@router.post("/vapt/templates/resolve")
+@_safe("vapt resolve scope")
+def vapt_resolve_scope(body: ScopeIn, user: Principal = Depends(require("vulnerabilities", "view"))):
+    """How many templates a selection runs (the picker's count), or 400 naming what the
+    scanner refuses. Nothing is stored."""
+    sel, resolved = _check_scope(user, "CUSTOM", body)
+    return {"selection": sel, "resolved": resolved.get("resolved"),
+            "network": bool(resolved.get("network")), "index_version": resolved.get("index_version")}
 
 
 @router.post("/vapt/enable", status_code=201)
@@ -663,6 +797,7 @@ class ScanIn(StrictModel):
     run_now: bool = True
     frequency: str | None = None             # set to also (or only) schedule it
     next_run_at: IsoDate = None
+    scope: ScopeIn | None = None             # [1.6.0 #93] CUSTOM only
 
 
 def _scan_row(conn, tenant_id: str, scan_id: str) -> dict:
@@ -712,6 +847,7 @@ def start_scan(body: ScanIn, background: BackgroundTasks,
         raise HTTPException(400, "choose Run now, a schedule, or both")
     if not runner.configured():
         raise HTTPException(409, "the bundled scanner is not installed on this server")
+    sel, resolved = _check_scope(user, body.profile, body.scope)       # before the transaction
     scan_id = schedule_id = None
     with engine.begin() as conn:
         try:
@@ -725,11 +861,12 @@ def start_scan(body: ScanIn, background: BackgroundTasks,
             raise HTTPException(409, str(e))
         if body.run_now:
             scan_id = vapt.queue_scan(conn, tenant_id=user.tenant_id, name=body.name.strip(),
-                                      profile=body.profile, targets=targets, user_id=user.user_id)
+                                      profile=body.profile, targets=targets, user_id=user.user_id,
+                                      scope=sel)
         if body.frequency:
             schedule_id = _create_schedule(conn, user, name=body.name, profile=body.profile,
                                            frequency=body.frequency, next_run_at=body.next_run_at,
-                                           target_ids=body.target_ids)
+                                           target_ids=body.target_ids, scope=sel)
     if scan_id:
         background.add_task(vapt.submit, user.tenant_id, scan_id)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
@@ -737,8 +874,10 @@ def start_scan(body: ScanIn, background: BackgroundTasks,
                  entity_type="vuln_scan" if scan_id else "vuln_scan_schedule",
                  entity_id=scan_id or schedule_id,
                  detail={"profile": body.profile, "targets": [x["value"] for x in targets],
-                         "schedule_id": schedule_id})
-    return {"scan_id": scan_id, "schedule_id": schedule_id, "status": "QUEUED" if scan_id else None}
+                         "schedule_id": schedule_id,
+                         **({"scope": vapt_scope.summary(sel)} if sel else {})})
+    return {"scan_id": scan_id, "schedule_id": schedule_id, "status": "QUEUED" if scan_id else None,
+            **({"resolved": resolved.get("resolved")} if resolved else {})}
 
 
 @router.get("/scans/{scan_id}")
@@ -916,6 +1055,255 @@ def bulk_assign(body: BulkAssign, user: Principal = Depends(require("vulnerabili
     return {"updated": n}
 
 
+# ------------------------------------------------------------------ severity rules (#95)
+
+class RuleConditions(StrictModel):
+    """Every non-empty condition must hold; within one list any value will do, except
+    `with_rule_ids_on_same_host`, which needs all of them on the same host (a rule id such as
+    `ssh-password-auth`, or `port:22` for any finding on that port)."""
+    ports: list[int] = Field(default_factory=list, max_length=200)
+    template_ids: list[str] = Field(default_factory=list, max_length=200)
+    tags_any: list[str] = Field(default_factory=list, max_length=100)
+    exposure_in: list[str] = Field(default_factory=list, max_length=3)
+    asset_criticality_in: list[str] = Field(default_factory=list, max_length=4)
+    scanner_severity_in: list[str] = Field(default_factory=list, max_length=5)
+    with_rule_ids_on_same_host: list[str] = Field(default_factory=list, max_length=20)
+
+
+class RuleIn(StrictModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=2000)
+    enabled: bool = True
+    priority: int = Field(100, ge=0, le=10000)
+    conditions: RuleConditions
+    action: str
+    target_severity: str
+
+
+class RulePatch(StrictModel):
+    name: str | None = Field(None, min_length=1, max_length=200)
+    description: str | None = Field(None, max_length=2000)
+    enabled: bool | None = None
+    priority: int | None = Field(None, ge=0, le=10000)
+    conditions: RuleConditions | None = None
+    action: str | None = None
+    target_severity: str | None = None
+
+
+class PreviewIn(StrictModel):
+    """No rule: what "Re-grade" would do with the stored rules. A rule (with `rule_id` when it
+    edits an existing one): what the rules would do with that draft in place."""
+    rule: RuleIn | None = None
+    rule_id: str | None = None
+
+
+#: What a built-in allows: switch it off or move it in the order. Its logic is the shipped
+#: default; to grade differently, add a custom rule (or duplicate the built-in and disable it).
+BUILTIN_EDITABLE = {"enabled", "priority"}
+
+
+def _words(values: list[str], allowed: tuple[str, ...], what: str) -> list[str]:
+    out = sorted({str(x).strip().upper() for x in values if str(x).strip()},
+                 key=lambda x: allowed.index(x) if x in allowed else 99)
+    bad = [x for x in out if x not in allowed]
+    if bad:
+        raise HTTPException(400, f"{what} must be among {', '.join(allowed)}")
+    return out
+
+
+def _ids(values: list[str], what: str) -> list[str]:
+    out = sorted({str(x).strip().lower() for x in values if str(x).strip()})
+    if any(len(x) > 200 for x in out):
+        raise HTTPException(400, f"{what}: each value is at most 200 characters")
+    return out
+
+
+def _conditions(c: RuleConditions) -> dict:
+    if any(not 0 <= p <= 65535 for p in c.ports):
+        raise HTTPException(400, "ports must be between 0 and 65535")
+    out = {"ports": sorted(set(c.ports)),
+           "template_ids": _ids(c.template_ids, "template ids"),
+           "tags_any": _ids(c.tags_any, "tags"),
+           "exposure_in": _words(c.exposure_in, vsev.EXPOSURES, "exposure"),
+           "asset_criticality_in": _words(c.asset_criticality_in, vsev.CRITICALITIES,
+                                          "asset criticality"),
+           "scanner_severity_in": _words(c.scanner_severity_in, vm.SEVERITIES, "scanner severity"),
+           "with_rule_ids_on_same_host": _ids(c.with_rule_ids_on_same_host, "correlated rule ids")}
+    out = {k: v_ for k, v_ in out.items() if v_}
+    if not out:
+        raise HTTPException(400, "a rule needs at least one condition (port, template id, tag, "
+                                 "exposure, asset criticality, scanner severity or a correlated "
+                                 "finding): an empty rule would regrade everything")
+    return out
+
+
+def _action(action: str, target: str) -> tuple[str, str]:
+    a, tg = (action or "").strip().upper(), (target or "").strip().upper()
+    if a not in vsev.ACTIONS:
+        raise HTTPException(400, f"action must be one of {', '.join(vsev.ACTIONS)}")
+    if tg not in vm.SEVERITIES:
+        raise HTTPException(400, f"target_severity must be one of {', '.join(vm.SEVERITIES)}")
+    return a, tg
+
+
+def _rule(conn, tenant_id: str, rule_id: str) -> dict:
+    r = t("vuln_severity_rules")
+    row = conn.execute(select(r).where(r.c.id == rule_id, r.c.tenant_id == tenant_id)
+                       ).mappings().first()
+    if row is None:
+        raise HTTPException(404, "severity rule not found")
+    return dict(row)
+
+
+def _rule_out(row: dict, counts: dict[str, int]) -> dict:
+    keep = ("id", "name", "description", "enabled", "priority", "conditions", "action",
+            "target_severity", "is_builtin", "builtin_key", "created_at", "updated_at")
+    return {**{k: row[k] for k in keep}, "applied_to_open": counts.get(row["id"], 0)}
+
+
+def _list_rules(conn, tenant_id: str) -> list[dict]:
+    vsev.ensure_builtins(conn, tenant_id)
+    r, v = t("vuln_severity_rules"), t("vulnerabilities")
+    counts = dict(conn.execute(select(v.c.severity_rule_id, func.count()).where(
+        v.c.tenant_id == tenant_id, v.c.status.in_(vm.OPEN_STATUSES),
+        v.c.severity_rule_id.isnot(None)).group_by(v.c.severity_rule_id)).all())
+    rows = conn.execute(select(r).where(r.c.tenant_id == tenant_id)
+                        .order_by(r.c.priority, r.c.created_at, r.c.id)).mappings().all()
+    return [_rule_out(dict(x), counts) for x in rows]
+
+
+def _rule_audit(row: dict) -> dict:
+    return {k: row[k] for k in ("name", "enabled", "priority", "conditions", "action",
+                                "target_severity")}
+
+
+@router.get("/severity-rules")
+@_safe("list severity rules")
+def list_severity_rules(user: Principal = Depends(require("vulnerabilities", "view"))):
+    # engine.begin(), not get_conn: the first read seeds the built-ins for this organisation.
+    with engine.begin() as conn:
+        return {"rules": _list_rules(conn, user.tenant_id),
+                "defaults": {"sensitive_ports": vsev.SENSITIVE_PORTS,
+                             "high_risk_ports": vsev.HIGH_RISK_PORTS}}
+
+
+@router.post("/severity-rules", status_code=201)
+@_safe("create severity rule")
+def create_severity_rule(body: RuleIn, user: Principal = Depends(require("vulnerabilities", "approve"))):
+    cond = _conditions(body.conditions)
+    action, target = _action(body.action, body.target_severity)
+    rid, now = str(uuid.uuid4()), now_iso()
+    row = {"name": body.name.strip(), "description": (body.description or "").strip() or None,
+           "enabled": body.enabled, "priority": body.priority, "conditions": cond,
+           "action": action, "target_severity": target}
+    if not row["name"]:
+        raise HTTPException(400, "name cannot be empty")
+    with engine.begin() as conn:
+        vsev.ensure_builtins(conn, user.tenant_id)
+        conn.execute(insert(t("vuln_severity_rules")).values(
+            id=rid, tenant_id=user.tenant_id, **row, is_builtin=False, builtin_key=None,
+            created_by_user_id=user.user_id, updated_by_user_id=user.user_id,
+            created_at=now, updated_at=now))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="vulnerability.severity_rule_created", entity_type="vuln_severity_rule",
+                 entity_id=rid, detail={"after": _rule_audit(row)})
+    return {"id": rid}
+
+
+@router.post("/severity-rules/preview")
+@_safe("preview severity rules")
+def preview_severity_rules(body: PreviewIn | None = None,
+                           user: Principal = Depends(require("vulnerabilities", "view"))):
+    body = body or PreviewIn()
+    with engine.begin() as conn:
+        stored = vsev.load_rules(conn, user.tenant_id)
+        if body.rule_id:
+            _rule(conn, user.tenant_id, body.rule_id)
+        out = vsev.regrade(conn, user.tenant_id, apply=False, rules=stored)
+        if body.rule is None:
+            return {**out, "draft": False}
+        action, target = _action(body.rule.action, body.rule.target_severity)
+        draft = vsev.Rule(id=body.rule_id or "draft", name=body.rule.name.strip() or "Draft rule",
+                          priority=body.rule.priority, conditions=_conditions(body.rule.conditions),
+                          action=action, target_severity=target, enabled=body.rule.enabled,
+                          created_at="~")
+        rules = [r for r in stored if r.id != body.rule_id] + [draft]
+        with_draft = vsev.regrade(conn, user.tenant_id, apply=False, rules=rules)
+        return {**with_draft, "draft": True, "changed_without_draft": out["changed"]}
+
+
+@router.patch("/severity-rules/{rule_id}")
+@_safe("update severity rule")
+def update_severity_rule(rule_id: str, body: RulePatch,
+                         user: Principal = Depends(require("vulnerabilities", "approve"))):
+    sent = body.model_dump(exclude_unset=True)
+    if not sent:
+        raise HTTPException(400, "nothing to update")
+    r = t("vuln_severity_rules")
+    with engine.begin() as conn:
+        row = _rule(conn, user.tenant_id, rule_id)
+        if row["is_builtin"] and set(sent) - BUILTIN_EDITABLE:
+            raise HTTPException(400, "a built-in rule can only be enabled, disabled or moved in "
+                                     "the order; add a custom rule to grade differently")
+        values: dict = {}
+        if "name" in sent:
+            if not (sent["name"] or "").strip():
+                raise HTTPException(400, "name cannot be empty")
+            values["name"] = sent["name"].strip()
+        if "description" in sent:
+            values["description"] = (sent["description"] or "").strip() or None
+        for k in ("enabled", "priority"):
+            if k in sent:
+                if sent[k] is None:
+                    raise HTTPException(400, f"{k} cannot be empty")
+                values[k] = sent[k]
+        if "conditions" in sent:
+            if body.conditions is None:
+                raise HTTPException(400, "conditions cannot be empty")
+            values["conditions"] = _conditions(body.conditions)
+        if "action" in sent or "target_severity" in sent:
+            values["action"], values["target_severity"] = _action(
+                sent.get("action") or row["action"], sent.get("target_severity") or row["target_severity"])
+        values.update(updated_by_user_id=user.user_id, updated_at=now_iso())
+        conn.execute(update(r).where(r.c.id == rule_id, r.c.tenant_id == user.tenant_id).values(**values))
+        after = _rule(conn, user.tenant_id, rule_id)
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="vulnerability.severity_rule_updated", entity_type="vuln_severity_rule",
+                 entity_id=rule_id, detail={"before": _rule_audit(row), "after": _rule_audit(after),
+                                            "builtin": row["is_builtin"]})
+    return {"ok": True}
+
+
+@router.delete("/severity-rules/{rule_id}")
+@_safe("delete severity rule")
+def delete_severity_rule(rule_id: str, user: Principal = Depends(require("vulnerabilities", "approve"))):
+    r = t("vuln_severity_rules")
+    with engine.begin() as conn:
+        row = _rule(conn, user.tenant_id, rule_id)
+        if row["is_builtin"]:
+            raise HTTPException(409, "a built-in rule cannot be deleted; disable it instead")
+        conn.execute(delete(r).where(r.c.id == rule_id, r.c.tenant_id == user.tenant_id))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="vulnerability.severity_rule_deleted", entity_type="vuln_severity_rule",
+                 entity_id=rule_id, detail={"before": _rule_audit(row)})
+    return {"ok": True}
+
+
+@router.post("/regrade")
+@_safe("regrade vulnerabilities")
+def regrade_vulnerabilities(user: Principal = Depends(require("vulnerabilities", "approve"))):
+    """Apply the current rules to every open finding now (manual grades are kept). The only way
+    a rule change reaches findings a scan has not seen again."""
+    with engine.begin() as conn:
+        out = vsev.regrade(conn, user.tenant_id, apply=True)
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="vulnerability.regraded", entity_type="vulnerability",
+                 detail={"open": out["open"], "changed": out["changed"],
+                         "reasons_changed": out["reasons_changed"],
+                         "manual_kept": out["manual_kept"], "transitions": out["transitions"]})
+    return out
+
+
 # ------------------------------------------------------------------ one vulnerability
 
 @router.get("/{vuln_id}")
@@ -933,6 +1321,7 @@ def vulnerability_detail(vuln_id: str, user: Principal = Depends(require("vulner
         {**dict(r), "cvss_score": None if r["cvss_score"] is None else float(r["cvss_score"])}
         for r in conn.execute(
             select(occ.c.scan_id, occ.c.seen_at, occ.c.severity, occ.c.cvss_score, occ.c.raw_excerpt,
+                   occ.c.adjusted_severity, occ.c.severity_reason,
                    s.c.name.label("scan_name"), s.c.source.label("scan_source"))
             .join(s, and_(s.c.id == occ.c.scan_id, s.c.tenant_id == occ.c.tenant_id))
             .where(occ.c.vulnerability_id == vuln_id, occ.c.tenant_id == tid)
@@ -980,6 +1369,30 @@ class VulnPatch(StrictModel):
     sla_due_at: IsoDate = None
     notes: str | None = None
     asset_id: str | None = None
+    # #95: a person's grade (MANUAL, never overridden by rules or scans) with its reason, or
+    # severity_source "RESET" to hand the finding back to the rules.
+    severity: str | None = None
+    severity_reason: str | None = Field(None, max_length=2000)
+    severity_source: str | None = None
+
+
+def _severity_values(conn, user: Principal, row: dict, sent: dict) -> dict:
+    if "severity_source" in sent:
+        if (sent["severity_source"] or "").upper() != "RESET":
+            raise HTTPException(400, 'severity_source can only be "RESET" (back to the rules)')
+        if sent.get("severity"):
+            raise HTTPException(400, "send either a severity or a reset, not both")
+        g = vsev.regrade_one(conn, user.tenant_id, row)
+        return vsev.grade_values(g)
+    sev = (sent.get("severity") or "").strip().upper()
+    if sev not in vm.SEVERITIES:
+        raise HTTPException(400, f"severity must be one of {', '.join(vm.SEVERITIES)}")
+    reason = (sent.get("severity_reason") or "").strip()
+    if len(reason) < 3:
+        raise HTTPException(400, "say why you are changing the severity (severity_reason), so an "
+                                 "auditor can follow the decision")
+    return {"severity": sev, "severity_source": "MANUAL", "severity_rule_id": None,
+            "severity_reason": reason, "severity_adjusted_at": now_iso()}
 
 
 def _has_retest(conn, tenant_id: str, vuln_id: str) -> bool:
@@ -1021,9 +1434,19 @@ def update_vulnerability(vuln_id: str, body: VulnPatch,
     if not sent:
         raise HTTPException(400, "nothing to update")
     v = t("vulnerabilities")
+    if "severity_reason" in sent and not ({"severity", "severity_source"} & set(sent)):
+        raise HTTPException(400, "severity_reason goes with a severity")
     with engine.begin() as conn:
         row = _get(conn, user.tenant_id, vuln_id, lock=True)
         values: dict = {}
+        effective = row["severity"]
+        if "severity" in sent or "severity_source" in sent:
+            values.update(_severity_values(conn, user, row, sent))
+            effective = values["severity"]
+            if effective != row["severity"] and not row["sla_overridden"] \
+                    and row["status"] in vm.OPEN_STATUSES:
+                days = vm.sla_days(conn, user.tenant_id)
+                values["sla_due_at"] = vm.sla_due(row["first_seen_at"], days[effective])
         if "owner_person_id" in sent:
             _must_exist(conn, "people", user.tenant_id, sent["owner_person_id"], "owner")
             values["owner_person_id"] = sent["owner_person_id"]
@@ -1037,7 +1460,7 @@ def update_vulnerability(vuln_id: str, body: VulnPatch,
                 values.update(sla_due_at=sent["sla_due_at"][:10], sla_overridden=True)
             else:                                       # back to the policy
                 days = vm.sla_days(conn, user.tenant_id)
-                values.update(sla_due_at=vm.sla_due(row["first_seen_at"], days[row["severity"]]),
+                values.update(sla_due_at=vm.sla_due(row["first_seen_at"], days[effective]),
                               sla_overridden=False)
         if "status" in sent:
             if sent["status"] is None:
@@ -1048,8 +1471,11 @@ def update_vulnerability(vuln_id: str, body: VulnPatch,
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="vulnerability.updated", entity_type="vulnerability", entity_id=vuln_id,
                  detail={k: v_ for k, v_ in values.items() if k in (
-                     "owner_person_id", "status", "sla_due_at", "asset_id", "closed_reason")}
-                 | ({"from_status": row["status"]} if "status" in values else {}))
+                     "owner_person_id", "status", "sla_due_at", "asset_id", "closed_reason",
+                     "severity", "severity_source", "severity_reason")}
+                 | ({"from_status": row["status"]} if "status" in values else {})
+                 | ({"from_severity": row["severity"], "from_severity_source": row["severity_source"],
+                     "scanner_severity": row["scanner_severity"]} if "severity" in values else {}))
     return {"ok": True}
 
 
@@ -1281,9 +1707,16 @@ def _where(row: dict) -> str:
     return w or "—"
 
 
-def _summary_text(row: dict) -> str:
+def _summary_text(row: dict, rule_name: str | None = None) -> str:
     bits = [f"{row['severity']} vulnerability on {_where(row)}"
             + (f" (CVSS {float(row['cvss_score']):.1f})" if row["cvss_score"] is not None else "") + "."]
+    # #95: the grade in context, the scanner's own, and what changed it.
+    if row.get("severity_source") == "MANUAL":
+        bits.append(f"Severity {row['severity']} set by hand (scanner: {row['scanner_severity']}). "
+                    f"Reason: {row['severity_reason']}")
+    elif row.get("severity_source") == "RULE":
+        bits.append(f"Severity {row['severity']} in context (scanner: {row['scanner_severity']}); "
+                    f"rule: {rule_name or 'deleted rule'}. {row['severity_reason'] or ''}".rstrip())
     if row["cve_ids"]:
         bits.append("CVE: " + ", ".join(row["cve_ids"]) + ".")
     if row["description"]:
@@ -1296,6 +1729,14 @@ class FindingFromVuln(StrictModel):
     control_id: str | None = None
     owner_person_id: str | None = None
     kind: str | None = None
+
+
+def _rule_name(conn, tenant_id: str, row: dict) -> str | None:
+    if not row.get("severity_rule_id"):
+        return None
+    r = t("vuln_severity_rules")
+    return conn.execute(select(r.c.name).where(r.c.id == row["severity_rule_id"],
+                                               r.c.tenant_id == tenant_id)).scalar()
 
 
 def _next_finding_ref(conn, tenant_id: str) -> str:
@@ -1332,7 +1773,8 @@ def raise_finding(vuln_id: str, body: FindingFromVuln | None = None,
                     conn.execute(insert(f).values(
                         id=fid, tenant_id=user.tenant_id, reference=ref,
                         title=(body.title or "").strip() or f"Vulnerability: {row['title']}"[:300],
-                        description=_summary_text(row), recommendation=row["remediation"],
+                        description=_summary_text(row, _rule_name(conn, user.tenant_id, row)),
+                        recommendation=row["remediation"],
                         kind=body.kind, risk_rating=FINDING_RATING[row["severity"]],
                         control_id=control_id,
                         owner_person_id=body.owner_person_id or row["owner_person_id"],
@@ -1369,7 +1811,7 @@ def create_risk(vuln_id: str, body: RiskFromVuln | None = None,
         conn.execute(insert(rk).values(
             id=rid, tenant_id=user.tenant_id,
             title=(body.title or "").strip() or f"Exploitable vulnerability: {row['title']}"[:300],
-            description=_summary_text(row), category=body.category,
+            description=_summary_text(row, _rule_name(conn, user.tenant_id, row)), category=body.category,
             owner_person_id=body.owner_person_id or row["owner_person_id"],
             inherent_likelihood=lk, inherent_impact=im, treatment="PENDING", status="OPEN",
             note=f"Raised from the vulnerability register ({row['rule_source']}).",

@@ -925,8 +925,10 @@ CREATE TABLE documents (
     title                 text NOT NULL,
     description           text,
     document_type         text NOT NULL DEFAULT 'POLICY'
+                              -- [1.6.0 #87 widens]
                               CHECK (document_type IN ('GOVERNANCE', 'POLICY', 'PROCEDURE', 'PLAN',
-                                                       'REGISTER', 'RECORD', 'REPORT', 'TEMPLATE', 'SOA')),
+                                                       'REGISTER', 'RECORD', 'REPORT', 'TEMPLATE', 'SOA',
+                                                       'DIAGRAM')),
     -- P7-S5: was CHECKed to ('PUBLIC','INTERNAL','CONFIDENTIAL','SECRET'), same as
     -- data_items.classification below still is. Deliberately widened to a free-text,
     -- admin-editable vocabulary (lookup_values kind='document_classification',
@@ -980,7 +982,8 @@ CREATE TABLE document_versions (
                               -- P5-S2: SHEET holds a JSON grid (see api/render.py
                               -- sheet_json_to_html), not markup — never sanitised as HTML,
                               -- same as MARKDOWN is deliberately left raw.
-                              CHECK (content_format IN ('MARKDOWN', 'HTML', 'SHEET')),
+                              -- [1.6.0 #87 widens]
+                              CHECK (content_format IN ('MARKDOWN', 'HTML', 'SHEET', 'DIAGRAM')),
     content_sha256        text GENERATED ALWAYS AS (sha256_hex(content)) STORED,
     changelog             text,
     status                text NOT NULL DEFAULT 'DRAFT'
@@ -2815,6 +2818,11 @@ CREATE TABLE integration_hosts (
     asset_id      text,
     created_at    iso_ts NOT NULL DEFAULT now_iso(),
     updated_at    iso_ts NOT NULL DEFAULT now_iso(),
+    -- [1.6.0 #97 columns]
+    -- [1.6.0 #97] a person's Server / Workstation tag; every sync rewrites host_kind, never this.
+    host_kind_override text
+                  CHECK (host_kind_override IS NULL OR host_kind_override IN
+                         ('SERVER', 'WORKSTATION', 'NETWORK_DEVICE', 'CONTAINER_HOST', 'OTHER')),
     UNIQUE (id, tenant_id),
     UNIQUE (connector_id, external_id),
     FOREIGN KEY (connector_id, tenant_id) REFERENCES connectors (id, tenant_id) ON DELETE CASCADE,
@@ -2925,6 +2933,9 @@ CREATE TABLE vuln_scan_targets (
     notes               text,
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    -- [1.6.0 #95 columns] where the target sits; NULL = inferred from the IP (RFC 1918 etc. ->
+    -- INTERNAL, anything else -> INTERNET). Set it for NAT'd public services scanned from inside.
+    exposure            text CHECK (exposure IS NULL OR exposure IN ('INTERNET', 'DMZ', 'INTERNAL')),
     UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, kind, value),
     CONSTRAINT vst_asset_fk FOREIGN KEY (asset_id, tenant_id)
@@ -2935,7 +2946,10 @@ CREATE TABLE vuln_scan_schedules (
     id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
     tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
     name               text NOT NULL CHECK (length(btrim(name)) > 0),
-    profile            text NOT NULL CHECK (profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
+    profile            text NOT NULL CHECK (profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE', 'CUSTOM')),
+    -- [1.6.0 #93 profile + scope] CUSTOM added above; the selection a CUSTOM schedule queues.
+    scope              jsonb,
+    CONSTRAINT vsched_custom_has_scope CHECK (profile <> 'CUSTOM' OR scope IS NOT NULL),
     frequency          text NOT NULL CHECK (frequency IN ('WEEKLY', 'MONTHLY', 'QUARTERLY')),
     next_run_at        iso_ts NOT NULL,
     last_run_at        iso_ts,
@@ -2969,7 +2983,14 @@ CREATE TABLE vuln_scans (
                            'IMPORT_NMAP', 'IMPORT_NUCLEI', 'IMPORT_NAABU', 'IMPORT_TRIVY',
                            'IMPORT_SARIF', 'IMPORT_CSV', 'IMPORT_JSON',
                            'NESSUS_API', 'OPENVAS_API', 'FLEET')),
-    profile            text CHECK (profile IS NULL OR profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE')),
+    profile            text CHECK (profile IS NULL OR profile IN ('PORTS', 'TLS_WEB', 'FULL', 'CONTAINER_IMAGE', 'CUSTOM')),
+    -- [1.6.0 #93 profile + scope] CUSTOM added above. scope: the selection as submitted, plus
+    -- the index version and resolved template count the scanner reported. scope_digest:
+    -- sha256 of the canonical selection; scope_key is vapt:CUSTOM:<its first 16 hex>.
+    scope              jsonb,
+    scope_digest       text,
+    CONSTRAINT vscan_custom_has_scope
+        CHECK (profile <> 'CUSTOM' OR (scope IS NOT NULL AND scope_digest IS NOT NULL)),
     connector_id       text,
     schedule_id        text,
     status             text NOT NULL DEFAULT 'QUEUED'
@@ -3054,6 +3075,16 @@ CREATE TABLE vulnerabilities (
     notes               text,
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    -- [1.6.0 #95 columns] `severity` above is the EFFECTIVE grade (what SLA, dashboards, control
+    -- tests, findings and exports read); scanner_severity is the scanner's own, never changed by a
+    -- rule or a person. severity_rule_id's FK (vuln_sev_rule_fk) is added in the 1.6.0 #95 section.
+    scanner_severity    text NOT NULL CHECK (scanner_severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    severity_source     text NOT NULL DEFAULT 'SCANNER' CHECK (severity_source IN ('SCANNER', 'RULE', 'MANUAL')),
+    severity_rule_id    text,
+    severity_reason     text,
+    severity_adjusted_at iso_ts,
+    rule_tags           text[] NOT NULL DEFAULT '{}',    -- Nuclei info.tags
+    CONSTRAINT vuln_manual_has_reason CHECK (severity_source <> 'MANUAL' OR severity_reason IS NOT NULL),
     UNIQUE (id, tenant_id),
     UNIQUE (tenant_id, fingerprint),
     CONSTRAINT vuln_accepted_has_terms
@@ -3078,6 +3109,11 @@ CREATE TABLE vulnerability_occurrences (
     severity         text NOT NULL CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
     cvss_score       numeric(3,1) CHECK (cvss_score IS NULL OR cvss_score BETWEEN 0 AND 10),
     raw_excerpt      text CHECK (raw_excerpt IS NULL OR length(raw_excerpt) <= 4096),
+    -- [1.6.0 #95 columns] the grade that applied at this scan (scan evidence); `severity` above
+    -- stays the scanner's. NULL on sightings recorded before 1.6.0.
+    adjusted_severity text CHECK (adjusted_severity IS NULL OR adjusted_severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    severity_rule_id text,
+    severity_reason  text,
     PRIMARY KEY (vulnerability_id, scan_id),
     CONSTRAINT vocc_vuln_fk FOREIGN KEY (vulnerability_id, tenant_id)
         REFERENCES vulnerabilities (id, tenant_id) ON DELETE CASCADE,
@@ -3239,6 +3275,13 @@ CREATE TABLE agent_enrollments (
     created_at          iso_ts NOT NULL DEFAULT now_iso(),
     updated_at          iso_ts NOT NULL DEFAULT now_iso(),
     revoked_at          iso_ts,
+    -- [1.6.0 #96 columns]
+    transport           text NOT NULL DEFAULT 'AGENT_PORT'        -- [1.6.0 #96]
+                        CHECK (transport IN ('MAIN_SITE', 'AGENT_PORT')),   -- [1.6.0 #96]
+    fleet_url           text,                                    -- [1.6.0 #96] the URL baked in
+    ca_mode             text NOT NULL DEFAULT 'INTERNAL'          -- [1.6.0 #96]
+                        CHECK (ca_mode IN ('INTERNAL', 'SYSTEM', 'CUSTOM')),  -- [1.6.0 #96]
+    ca_sha256           text,                                    -- [1.6.0 #96] NULL for SYSTEM
     UNIQUE (id, tenant_id),
     CONSTRAINT agent_enrollments_ready_has_package
         CHECK (status <> 'READY' OR (package_file_id IS NOT NULL AND package_sha256 IS NOT NULL)),
@@ -4072,6 +4115,790 @@ DO $$ DECLARE r text; BEGIN
     EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
   END LOOP;
 END $$;
+
+
+-- ══ 1.6.0 #96 ══ AGENT RELAY TRANSPORT
+-- No new table: transport, fleet_url, ca_mode and ca_sha256 are added in place in
+-- agent_enrollments (the lines tagged [1.6.0 #96]). Mirrored in
+-- db/migrations/96-agent-relay-transport.sql. If you change one, change the other.
+
+
+-- ══ 1.6.0 #91 ══ CYBER CALENDAR — custom "other" events ═══════════════════════════════════
+-- Mirrored in db/migrations/91-cyber-calendar-events.sql. If you change one, change the other.
+-- The Cyber Calendar (/tasks?tab=calendar) merges task runs, CAPAs, the compliance calendar and
+-- other modules' dates in Python (api/routers/cyber_calendar.py); this table only holds what has
+-- no home anywhere else: org events, change freezes, holidays, board meetings. calendar_activities
+-- and calendar_occurrences are untouched. All-day events store dates (YYYY-MM-DD), timed ones
+-- local date-times (YYYY-MM-DDTHH:MM); the API keeps both ends in the same shape so the text
+-- comparison in ce_ends_after_start holds. Category is lookup kind 'calendar_event_category'.
+-- RLS policy from the loop at the end of this file; FORCE and grants are set here (no SECURITY
+-- DEFINER function reads it).
+-- =====================================================================================
+
+CREATE TABLE calendar_events (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    title              text NOT NULL CHECK (length(btrim(title)) > 0),
+    description        text,
+    category           text NOT NULL DEFAULT 'Other',   -- lookup_values kind 'calendar_event_category'
+    starts_on          iso_ts NOT NULL,
+    ends_on            iso_ts NOT NULL,
+    all_day            boolean NOT NULL DEFAULT true,
+    owner_person_id    text,
+    visibility         text NOT NULL DEFAULT 'ORG' CHECK (visibility IN ('ORG')),
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT ce_ends_after_start CHECK (ends_on >= starts_on),
+    CONSTRAINT ce_all_day_is_dates CHECK (NOT all_day OR (length(starts_on) = 10 AND length(ends_on) = 10)),
+    CONSTRAINT ce_owner_fk FOREIGN KEY (owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (owner_person_id)
+);
+CREATE INDEX ix_calendar_events_range ON calendar_events (tenant_id, starts_on, ends_on);
+CREATE INDEX ix_calendar_events_owner ON calendar_events (owner_person_id);
+CREATE TRIGGER trg_calendar_events_updated BEFORE UPDATE ON calendar_events
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already has
+-- app_rw in step with what 91 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON calendar_events TO app_rw;
+    END IF;
+END $$;
+ALTER TABLE calendar_events FORCE ROW LEVEL SECURITY;
+
+
+-- ══ 1.6.0 #86 ══ (reserved)
+-- =====================================================================================
+-- ══ 1.6.0 #86 ══ ISMS SCOPE & SoA PROFILE — questionnaire, premises, rules, SoA proposals
+-- Mirrored in db/migrations/86-isms-scope-profile.sql. If you change one, change the other.
+-- Scope profile (answers + premises) -> facts -> applicability rules keyed by clause ref and
+-- control code -> a reviewable proposal -> applied by a person to applicability_statements and
+-- controls.applicability. No existing table is altered: frameworks, SoA rows and controls change
+-- only when a proposal item is accepted and applied. One profile per tenant; question keys and
+-- fact vocabulary live in api/domain/scope_catalog.py, built-in rules in api/domain/scope_rules.py.
+-- FORCE is safe: no SECURITY DEFINER function reads these tables. If one ever does, FORCE must
+-- come off that table (see the note at the RLS section below).
+-- RLS policies come from the loop at the end of this file; FORCE and grants are set here.
+-- =====================================================================================
+
+CREATE TABLE scope_profiles (
+    id                   text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id            text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    -- keyed by api/domain/scope_catalog.py question keys, so questions evolve without DDL
+    answers              jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(answers) = 'object'),
+    -- derived from answers + premises on every save (scope_catalog.derive_facts), for querying
+    facts                text[] NOT NULL DEFAULT '{}',
+    scope_statement      text,
+    exclusions_note      text,
+    status               text NOT NULL DEFAULT 'NOT_STARTED'
+                         CHECK (status IN ('NOT_STARTED', 'DRAFT', 'CONFIRMED')),
+    skipped_at           iso_ts,
+    confirmed_at         iso_ts,
+    confirmed_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    preset_key           text,
+    updated_by_user_id   text REFERENCES users(id) ON DELETE SET NULL,
+    created_at           iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at           iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (tenant_id),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT sp_confirmed_shape CHECK (status <> 'CONFIRMED' OR confirmed_at IS NOT NULL)
+);
+
+-- Per-site scoping: an excluded site must say why (it is printed in the exported SoA).
+CREATE TABLE scope_premises (
+    id               text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id        text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    profile_id       text NOT NULL,
+    name             text NOT NULL CHECK (length(btrim(name)) > 0),
+    city             text,
+    country          text CHECK (country ~ '^[A-Z]{2}$'),
+    kind             text NOT NULL DEFAULT 'OFFICE'
+                     CHECK (kind IN ('OFFICE', 'PLANT', 'DATA_CENTRE', 'WAREHOUSE', 'BRANCH',
+                                     'REMOTE_HUB', 'OTHER')),
+    headcount        integer CHECK (headcount >= 0),
+    in_isms_scope    boolean NOT NULL DEFAULT true,
+    it_operations    boolean NOT NULL DEFAULT false,
+    exclusion_reason text,
+    sort_order       integer NOT NULL DEFAULT 0,
+    created_at       iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at       iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT spr_excluded_needs_reason
+        CHECK (in_isms_scope OR length(btrim(coalesce(exclusion_reason, ''))) > 0),
+    CONSTRAINT spr_profile_fk FOREIGN KEY (profile_id, tenant_id)
+        REFERENCES scope_profiles (id, tenant_id) ON DELETE CASCADE
+);
+
+-- The in-module audit history: one snapshot per save, append-only (deny_update below). It is
+-- here rather than only in activity_log because GET /activity needs reports.view, which an SoA
+-- holder may not have. changed_by is RESTRICT, not SET NULL: a SET NULL is an UPDATE, which
+-- the trigger refuses, and the API never deletes users.
+CREATE TABLE scope_profile_revisions (
+    seq                bigserial PRIMARY KEY,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    profile_id         text NOT NULL,
+    revision_no        integer NOT NULL CHECK (revision_no > 0),
+    answers            jsonb NOT NULL,
+    premises           jsonb NOT NULL DEFAULT '[]'::jsonb,
+    facts              text[] NOT NULL DEFAULT '{}',
+    scope_statement    text,
+    exclusions_note    text,
+    status             text NOT NULL,
+    changed_by_user_id text REFERENCES users(id) ON DELETE RESTRICT,
+    change_note        text,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (seq, tenant_id),
+    UNIQUE (profile_id, revision_no),
+    CONSTRAINT spv_profile_fk FOREIGN KEY (profile_id, tenant_id)
+        REFERENCES scope_profiles (id, tenant_id) ON DELETE CASCADE
+);
+
+-- "Clause / control X needs these facts". Keyed by clause ref and control code, not by id:
+-- frameworks and the control library are per-tenant copies matched by code (control_library.F).
+-- Built-ins come from api/domain/scope_rules.py, seeded lazily; they can be disabled, not deleted.
+CREATE TABLE scope_applicability_rules (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    target_kind        text NOT NULL CHECK (target_kind IN ('CLAUSE', 'CONTROL')),
+    framework_code     text,
+    target_ref         text NOT NULL CHECK (length(btrim(target_ref)) > 0),
+    -- {"any": [fact, ...], "all": [...], "none": [...]}, validated in scope_rules.validate_condition
+    condition          jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(condition) = 'object'),
+    na_justification   text NOT NULL CHECK (length(btrim(na_justification)) > 0),
+    enabled            boolean NOT NULL DEFAULT true,
+    source             text NOT NULL DEFAULT 'CUSTOM' CHECK (source IN ('BUILTIN', 'CUSTOM')),
+    builtin_key        text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT sar_framework_iff_clause CHECK ((target_kind = 'CLAUSE') = (framework_code IS NOT NULL)),
+    CONSTRAINT sar_builtin_has_key CHECK ((source = 'BUILTIN') = (builtin_key IS NOT NULL))
+);
+
+-- A reviewable proposal for one framework's SoA (its clauses) plus the control library.
+-- Nothing in applicability_statements or controls changes until a person applies it.
+CREATE TABLE soa_proposals (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    soa_id              text NOT NULL,
+    profile_revision_id bigint NOT NULL,
+    status              text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'APPLIED', 'DISCARDED')),
+    summary             jsonb NOT NULL DEFAULT '{}'::jsonb,
+    created_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    applied_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    applied_at          iso_ts,
+    discarded_at        iso_ts,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT sop_applied_shape CHECK (status <> 'APPLIED' OR applied_at IS NOT NULL),
+    CONSTRAINT sop_soa_fk FOREIGN KEY (soa_id, tenant_id)
+        REFERENCES statements_of_applicability (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT sop_revision_fk FOREIGN KEY (profile_revision_id, tenant_id)
+        REFERENCES scope_profile_revisions (seq, tenant_id) ON DELETE RESTRICT
+);
+
+-- One row per clause or control a rule speaks about. current_* is the state when the proposal
+-- was made; current_set_by_human marks a person's decision, which stays PENDING (a "conflict")
+-- until someone accepts the change explicitly. Apply never touches PENDING or REJECTED items.
+CREATE TABLE soa_proposal_items (
+    id                     text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id              text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    proposal_id            text NOT NULL,
+    target_kind            text NOT NULL CHECK (target_kind IN ('CLAUSE', 'CONTROL')),
+    clause_id              text,
+    control_id             text,
+    rule_id                text,
+    proposed_applicable    boolean NOT NULL,
+    proposed_justification text,
+    current_applicable     boolean NOT NULL,
+    current_justification  text,
+    current_set_by_human   boolean NOT NULL DEFAULT false,
+    decision               text NOT NULL DEFAULT 'PENDING'
+                           CHECK (decision IN ('PENDING', 'ACCEPTED', 'REJECTED')),
+    decided_by_user_id     text REFERENCES users(id) ON DELETE SET NULL,
+    decided_at             iso_ts,
+    UNIQUE (id, tenant_id),
+    CONSTRAINT spi_one_target UNIQUE NULLS NOT DISTINCT (proposal_id, target_kind, clause_id, control_id),
+    CONSTRAINT spi_target_shape CHECK (
+        (target_kind = 'CLAUSE' AND clause_id IS NOT NULL AND control_id IS NULL)
+        OR (target_kind = 'CONTROL' AND control_id IS NOT NULL AND clause_id IS NULL)),
+    CONSTRAINT spi_na_needs_reason CHECK (proposed_applicable OR proposed_justification IS NOT NULL),
+    CONSTRAINT spi_proposal_fk FOREIGN KEY (proposal_id, tenant_id)
+        REFERENCES soa_proposals (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT spi_clause_fk FOREIGN KEY (clause_id, tenant_id)
+        REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT spi_control_fk FOREIGN KEY (control_id, tenant_id)
+        REFERENCES controls (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT spi_rule_fk FOREIGN KEY (rule_id, tenant_id)
+        REFERENCES scope_applicability_rules (id, tenant_id) ON DELETE SET NULL (rule_id)
+);
+
+-- Sector presets a tenant saved or imported. Three built-in presets live in scope_catalog.py.
+-- They reach other organisations only as an exported JSON file: RLS keeps rows to one tenant.
+CREATE TABLE scope_presets (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    description        text,
+    answers            jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(answers) = 'object'),
+    premises           jsonb NOT NULL DEFAULT '[]'::jsonb CHECK (jsonb_typeof(premises) = 'array'),
+    scope_statement    text,
+    exclusions_note    text,
+    rule_overrides     jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(rule_overrides) = 'object'),
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, name)
+);
+
+CREATE INDEX ix_scope_premises_profile ON scope_premises (profile_id, sort_order);
+CREATE UNIQUE INDEX uq_sar_target ON scope_applicability_rules
+    (tenant_id, target_kind, coalesce(framework_code, ''), target_ref, builtin_key);
+CREATE UNIQUE INDEX uq_sop_open_per_soa ON soa_proposals (soa_id) WHERE status = 'OPEN';
+CREATE INDEX ix_sop_tenant ON soa_proposals (tenant_id, created_at DESC);
+CREATE INDEX ix_spi_clause ON soa_proposal_items (clause_id) WHERE clause_id IS NOT NULL;
+CREATE INDEX ix_spi_control ON soa_proposal_items (control_id) WHERE control_id IS NOT NULL;
+CREATE INDEX ix_spi_rule ON soa_proposal_items (rule_id) WHERE rule_id IS NOT NULL;
+
+CREATE TRIGGER trg_scope_profiles_updated BEFORE UPDATE ON scope_profiles
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_scope_premises_updated BEFORE UPDATE ON scope_premises
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_sar_updated BEFORE UPDATE ON scope_applicability_rules
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_sop_updated BEFORE UPDATE ON soa_proposals
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_scope_presets_updated BEFORE UPDATE ON scope_presets
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: revisions cascade from their profile (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_spv_append_only BEFORE UPDATE ON scope_profile_revisions
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 86 asserts. scope_profile_revisions owns the one sequence.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON scope_profiles, scope_premises,
+              scope_profile_revisions, scope_applicability_rules, soa_proposals,
+              soa_proposal_items, scope_presets TO app_rw;
+        GRANT USAGE, SELECT ON SEQUENCE scope_profile_revisions_seq_seq TO app_rw;
+    END IF;
+END $$;
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['scope_profiles', 'scope_premises', 'scope_profile_revisions',
+      'scope_applicability_rules', 'soa_proposals', 'soa_proposal_items', 'scope_presets']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
+-- ══ 1.6.0 #85 ══ (reserved)
+
+-- ══ 1.6.0 #85 ══ EMPLOYEE ACCESS REGISTER — applications, access grants, history, review links
+-- Mirrored in db/migrations/85-access-register.sql. If you change one, change the other.
+-- A standing record of who has access to which application, kept between access reviews. A
+-- campaign can be built from it (an access_review_sources row with connector_ref
+-- 'register:<application id>' and no file), and a REVOKE decided on such an entry moves the
+-- grant to PENDING_REVOKE, then REVOKED once actioned (Decision 8, 29 Dec 2026). The existing
+-- access_review_* tables are not altered: the entry -> grant link is the side table
+-- application_access_review_links. No SECURITY DEFINER function reads these tables, so FORCE is safe.
+-- RLS policies come from the loop at the end of this file; FORCE and grants are set here.
+-- =====================================================================================
+
+CREATE TABLE applications (
+    id                        text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id                 text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name                      text NOT NULL CHECK (length(btrim(name)) > 0),
+    description               text,
+    category                  text,                 -- lookup kind application_category (free text)
+    asset_id                  text,
+    third_party_id            text,
+    business_owner_person_id  text,
+    technical_owner_person_id text,
+    criticality               text NOT NULL DEFAULT 'MEDIUM'
+                              CHECK (criticality IN ('LOW', 'MEDIUM', 'HIGH', 'CRITICAL')),
+    auth_method               text CHECK (auth_method IN ('SSO', 'LDAP_AD', 'LOCAL', 'OTHER')),
+    -- Role names that count as privileged on this system: a grant holding one is shown as such
+    -- even when its privilege_level was left STANDARD.
+    privileged_roles          text[] NOT NULL DEFAULT '{}',
+    status                    text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'RETIRED')),
+    review_frequency_months   integer CHECK (review_frequency_months BETWEEN 1 AND 60),
+    -- A review held outside AuditRail. Campaigns built from the register count on their own.
+    last_reviewed_at          iso_ts,
+    created_by_user_id        text REFERENCES users(id) ON DELETE SET NULL,
+    created_at                iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at                iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT app_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE SET NULL (asset_id),
+    CONSTRAINT app_tp_fk FOREIGN KEY (third_party_id, tenant_id)
+        REFERENCES third_parties (id, tenant_id) ON DELETE SET NULL (third_party_id),
+    CONSTRAINT app_business_owner_fk FOREIGN KEY (business_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (business_owner_person_id),
+    CONSTRAINT app_technical_owner_fk FOREIGN KEY (technical_owner_person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (technical_owner_person_id)
+);
+
+-- One account on one application. person_id NULL = orphaned, or a service / shared account.
+-- RESTRICT from applications: an application with any access history is retired, not deleted.
+CREATE TABLE application_access_grants (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    application_id     text NOT NULL,
+    person_id          text,
+    account_name       text NOT NULL CHECK (length(btrim(account_name)) > 0),
+    email              text,
+    role               text,
+    privilege_level    text NOT NULL DEFAULT 'STANDARD'
+                       CHECK (privilege_level IN ('STANDARD', 'PRIVILEGED', 'ADMIN')),
+    access_type        text NOT NULL DEFAULT 'USER'
+                       CHECK (access_type IN ('USER', 'SERVICE_ACCOUNT', 'SHARED', 'TEMPORARY')),
+    mfa_status         text NOT NULL DEFAULT 'UNKNOWN' CHECK (mfa_status IN ('ENABLED', 'DISABLED', 'UNKNOWN')),
+    last_login         iso_ts,
+    granted_at         iso_ts,
+    expires_at         iso_ts,
+    revoked_at         iso_ts,
+    status             text NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'PENDING_REVOKE', 'REVOKED')),
+    source             text NOT NULL DEFAULT 'MANUAL' CHECK (source IN ('MANUAL', 'IMPORT', 'ACCESS_REVIEW')),
+    notes              text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT aag_revoked_has_date CHECK (status <> 'REVOKED' OR revoked_at IS NOT NULL),
+    CONSTRAINT aag_application_fk FOREIGN KEY (application_id, tenant_id)
+        REFERENCES applications (id, tenant_id) ON DELETE RESTRICT,
+    CONSTRAINT aag_person_fk FOREIGN KEY (person_id, tenant_id)
+        REFERENCES people (id, tenant_id) ON DELETE SET NULL (person_id)
+);
+
+-- Append-only (deny_update below); DELETE stays allowed so a grant's deletion cascades. kind
+-- EXPIRY_NOTIFIED is the daily job's dedupe mark (field_changes holds the expiry it rang for).
+-- The entry FK is NO ACTION, not SET NULL: SET NULL is an UPDATE, which deny_update refuses, and
+-- an entry that carries an event (decided, so its campaign started) can never be deleted anyway.
+CREATE TABLE application_access_events (
+    id                     text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id              text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    grant_id               text NOT NULL,
+    kind                   text NOT NULL
+                           CHECK (kind IN ('CREATED', 'UPDATED', 'STATUS', 'EXPIRY_NOTIFIED')),
+    from_status            text,
+    to_status              text,
+    field_changes          jsonb NOT NULL DEFAULT '{}'::jsonb,
+    actor_user_id          text REFERENCES users(id) ON DELETE SET NULL,
+    access_review_entry_id text,
+    reason                 text,
+    -- Insertion order: created_at is second-resolution (the access_review_decisions rule).
+    seq                    bigserial NOT NULL,
+    created_at             iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT aae_grant_fk FOREIGN KEY (grant_id, tenant_id)
+        REFERENCES application_access_grants (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT aae_entry_fk FOREIGN KEY (access_review_entry_id, tenant_id)
+        REFERENCES access_review_entries (id, tenant_id)
+);
+
+-- Which register grant an access-review entry was built from. Entries without a row here came
+-- from a CSV / xlsx upload and behave exactly as before.
+CREATE TABLE application_access_review_links (
+    entry_id   text PRIMARY KEY,
+    tenant_id  text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    grant_id   text NOT NULL,
+    created_at iso_ts NOT NULL DEFAULT now_iso(),
+    CONSTRAINT aarl_entry_fk FOREIGN KEY (entry_id, tenant_id)
+        REFERENCES access_review_entries (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT aarl_grant_fk FOREIGN KEY (grant_id, tenant_id)
+        REFERENCES application_access_grants (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX uq_applications_name ON applications (tenant_id, lower(name));
+CREATE UNIQUE INDEX uq_aag_live_account ON application_access_grants (application_id, lower(account_name))
+    WHERE status <> 'REVOKED';
+CREATE INDEX ix_aag_person ON application_access_grants (tenant_id, person_id);
+CREATE INDEX ix_aag_expiring ON application_access_grants (tenant_id, expires_at)
+    WHERE status = 'ACTIVE' AND expires_at IS NOT NULL;
+CREATE INDEX ix_aae_grant ON application_access_events (grant_id, created_at, seq);
+CREATE INDEX ix_aae_entry ON application_access_events (access_review_entry_id);
+CREATE INDEX ix_aarl_grant ON application_access_review_links (grant_id);
+
+CREATE TRIGGER trg_applications_updated BEFORE UPDATE ON applications
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+CREATE TRIGGER trg_aag_updated BEFORE UPDATE ON application_access_grants
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- UPDATE denied, DELETE allowed: events cascade from their grant (the M6 rule, see deny_update()).
+CREATE TRIGGER trg_aae_immutable BEFORE UPDATE ON application_access_events
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- 25 grants on every table and sequence too; this keeps a schema.sql-only build on a cluster
+-- that already has app_rw in step with what 85 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON applications, application_access_grants,
+              application_access_events, application_access_review_links TO app_rw;
+        GRANT USAGE, SELECT ON SEQUENCE application_access_events_seq_seq TO app_rw;
+    END IF;
+END $$;
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['applications', 'application_access_grants',
+      'application_access_events', 'application_access_review_links']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
+-- ══ 1.6.0 #87 ══ (reserved)
+
+-- =====================================================================================
+-- ══ 1.6.0 #87 ══ NETWORK DIAGRAMS — version snapshots and labels, asset and SoA links
+-- Mirrored in db/migrations/87-network-diagrams.sql. If you change one, change the other.
+-- A diagram is a document (document_type and content_format 'DIAGRAM', widened in place above)
+-- whose version content is the Excalidraw scene JSON, so the approval, publish and freeze
+-- machinery applies to it unchanged. The server cannot draw a scene (it has no JS runtime), so
+-- the browser exports PNG + SVG and they are stored here with the content hash they were drawn
+-- from: submit and publish refuse a snapshot of an older scene, so approvers approve exactly the
+-- picture that is frozen. Labels and snapshots are side tables, so the shared
+-- freeze_published_version() is not replaced; each has its own freeze trigger instead.
+-- FORCE is safe: no SECURITY DEFINER function reads these tables.
+-- RLS policies come from the loop at the end of this file; FORCE and grants are set here.
+-- =====================================================================================
+
+-- PNG is a DOC_IMAGE file, so image_resolver embeds it in the PDF and DOCX. SVG is GENERIC and
+-- only ever served as an attachment: it is markup that can carry script.
+CREATE TABLE document_version_snapshots (
+    id                  text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    document_version_id text NOT NULL,
+    format              text NOT NULL CHECK (format IN ('PNG', 'SVG')),
+    file_id             text NOT NULL,
+    sha256              text NOT NULL,
+    width               integer CHECK (width > 0),
+    height              integer CHECK (height > 0),
+    content_sha256      text NOT NULL,
+    created_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    created_at          iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (document_version_id, format),
+    CONSTRAINT dvs_version_fk FOREIGN KEY (document_version_id, tenant_id)
+        REFERENCES document_versions (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT dvs_file_fk FOREIGN KEY (file_id, tenant_id)
+        REFERENCES files (id, tenant_id) ON DELETE RESTRICT
+);
+
+-- "v1.0 — Production LAN 2026": a human name for a version, beside the generated major.minor.
+CREATE TABLE document_version_labels (
+    document_version_id text PRIMARY KEY,
+    tenant_id           text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    label               text NOT NULL CHECK (length(btrim(label)) > 0 AND length(label) <= 80),
+    updated_by_user_id  text REFERENCES users(id) ON DELETE SET NULL,
+    updated_at          iso_ts NOT NULL DEFAULT now_iso(),
+    CONSTRAINT dvl_version_fk FOREIGN KEY (document_version_id, tenant_id)
+        REFERENCES document_versions (id, tenant_id) ON DELETE CASCADE
+);
+
+-- Any document, not only diagrams, can support an asset or an SoA clause. Both sides CASCADE,
+-- so neither a document delete nor an asset delete is blocked by a link.
+CREATE TABLE asset_documents (
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    asset_id           text NOT NULL,
+    document_id        text NOT NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (asset_id, document_id),
+    CONSTRAINT ad_asset_fk FOREIGN KEY (asset_id, tenant_id)
+        REFERENCES assets (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ad_document_fk FOREIGN KEY (document_id, tenant_id)
+        REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE TABLE soa_clause_documents (
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    soa_id             text NOT NULL,
+    clause_id          text NOT NULL,
+    document_id        text NOT NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (soa_id, clause_id, document_id),
+    CONSTRAINT scd_soa_fk FOREIGN KEY (soa_id, tenant_id)
+        REFERENCES statements_of_applicability (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT scd_clause_fk FOREIGN KEY (clause_id, tenant_id)
+        REFERENCES framework_clauses (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT scd_document_fk FOREIGN KEY (document_id, tenant_id)
+        REFERENCES documents (id, tenant_id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_dvs_file ON document_version_snapshots (file_id);
+CREATE INDEX ix_ad_document ON asset_documents (document_id);
+CREATE INDEX ix_scd_document ON soa_clause_documents (document_id);
+
+-- Once a version is PUBLISHED or SUPERSEDED its snapshot and label are part of the signed
+-- record, like its content. Only who-did-it columns may still change (a deleted user's id goes
+-- to NULL). A cascade from deleting the version itself finds no version row and is allowed.
+CREATE FUNCTION dv_snapshot_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = OLD.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'version % is published and immutable; its snapshot cannot be removed',
+                OLD.document_version_id;
+        END IF;
+        IF ROW(NEW.document_version_id, NEW.format, NEW.file_id, NEW.sha256, NEW.width, NEW.height,
+               NEW.content_sha256)
+           IS DISTINCT FROM ROW(OLD.document_version_id, OLD.format, OLD.file_id, OLD.sha256,
+               OLD.width, OLD.height, OLD.content_sha256) THEN
+            RAISE EXCEPTION 'version % is published and immutable; its snapshot cannot change',
+                OLD.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = NEW.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'INSERT' OR NEW.document_version_id IS DISTINCT FROM OLD.document_version_id THEN
+            RAISE EXCEPTION 'version % is published and immutable; its snapshot cannot change',
+                NEW.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE FUNCTION dv_label_freeze() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = OLD.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'DELETE' THEN
+            RAISE EXCEPTION 'version % is published and immutable; its label cannot be removed',
+                OLD.document_version_id;
+        END IF;
+        IF ROW(NEW.document_version_id, NEW.label)
+           IS DISTINCT FROM ROW(OLD.document_version_id, OLD.label) THEN
+            RAISE EXCEPTION 'version % is published and immutable; its label cannot change',
+                OLD.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') AND EXISTS (
+            SELECT 1 FROM document_versions v
+             WHERE v.id = NEW.document_version_id AND v.status IN ('PUBLISHED', 'SUPERSEDED')) THEN
+        IF TG_OP = 'INSERT' OR NEW.document_version_id IS DISTINCT FROM OLD.document_version_id THEN
+            RAISE EXCEPTION 'version % is published and immutable; its label cannot change',
+                NEW.document_version_id;
+        END IF;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER trg_dvs_freeze BEFORE INSERT OR UPDATE OR DELETE ON document_version_snapshots
+    FOR EACH ROW EXECUTE FUNCTION dv_snapshot_freeze();
+CREATE TRIGGER trg_dvl_freeze BEFORE INSERT OR UPDATE OR DELETE ON document_version_labels
+    FOR EACH ROW EXECUTE FUNCTION dv_label_freeze();
+CREATE TRIGGER trg_dvl_updated BEFORE UPDATE ON document_version_labels
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already
+-- has app_rw in step with what 87 asserts. The tables have no sequences (text keys).
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON document_version_snapshots,
+              document_version_labels, asset_documents, soa_clause_documents TO app_rw;
+    END IF;
+END $$;
+
+-- FORCE as well as the loop's ENABLE: no SECURITY DEFINER function reads these tables.
+DO $$ DECLARE r text; BEGIN
+  FOREACH r IN ARRAY ARRAY['document_version_snapshots', 'document_version_labels',
+      'asset_documents', 'soa_clause_documents']
+  LOOP
+    EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY', r);
+  END LOOP;
+END $$;
+
+
+-- ══ 1.6.0 #93 ══ CUSTOM VAPT SCAN SCOPE — handpicked Nuclei templates beside the presets
+-- Mirrored in db/migrations/93-vapt-custom-scope.sql. If you change one, change the other.
+-- No new table: the profile CHECKs gain 'CUSTOM' and vuln_scan_schedules / vuln_scans gain
+-- their scope columns in place, on the lines tagged `-- [1.6.0 #93 profile + scope]`. Both
+-- tables keep the ENABLE + FORCE row-level security and tenant_isolation policy from #69.
+
+
+-- ══ 1.6.0 #97 ══ SERVERS & CONTROL TESTS POLISH — manual host kind, 15-minute bundled Fleet sync
+-- Mirrored in db/migrations/97-servers-polish.sql. If you change one, change the other.
+-- No new table: integration_hosts gains host_kind_override in place, on the line tagged
+-- `-- [1.6.0 #97]`, and keeps the ENABLE + FORCE row-level security and tenant_isolation policy
+-- from #36. The effective kind is coalesce(host_kind_override, host_kind).
+-- The migration's other half is data, not schema: an existing bundled Fleet connector still on
+-- the 1440-minute default moves to 15. A fresh install gets 15 from api/domain/servers.py, so
+-- the connectors.sync_interval_minutes DEFAULT (1440, for every other connector) is unchanged.
+
+
+-- ══ 1.6.0 #95 ══ CONTEXT-AWARE VAPT SEVERITY — auditor-editable grading rules
+-- Mirrored in db/migrations/95-vapt-context-severity.sql. If you change one, change the other.
+-- The engine (api/domain/vuln_severity.py) grades every finding inside vulnerabilities.ingest():
+-- exposure (vuln_scan_targets.exposure, else inferred from the IP), port, rule id, Nuclei tags,
+-- asset criticality and correlated findings on the same host, against these rules in priority
+-- order (the first SET wins, RAISE/LOWER compose, MANUAL is never overridden). Built-in rules
+-- (builtin_key set) are seeded lazily per organisation; they can be disabled or reprioritised,
+-- not deleted. Editing a rule changes no existing grade until an Admin runs "Re-grade".
+-- conditions: {"ports": [int], "template_ids": [str], "tags_any": [str], "exposure_in": [str],
+-- "asset_criticality_in": [str], "scanner_severity_in": [str], "with_rule_ids_on_same_host": [str]}.
+-- RLS policy from the loop at the end of this file; FORCE and grants are set here (no SECURITY
+-- DEFINER function reads it). The in-place columns are on the `-- [1.6.0 #95 columns]` lines.
+-- =====================================================================================
+
+CREATE TABLE vuln_severity_rules (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    description        text,
+    enabled            boolean NOT NULL DEFAULT true,
+    priority           integer NOT NULL DEFAULT 100 CHECK (priority BETWEEN 0 AND 10000),
+    conditions         jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof(conditions) = 'object'),
+    action             text NOT NULL
+                       CHECK (action IN ('SET', 'RAISE_TO_AT_LEAST', 'LOWER_TO_AT_MOST')),
+    target_severity    text NOT NULL
+                       CHECK (target_severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO')),
+    is_builtin         boolean NOT NULL DEFAULT false,
+    builtin_key        text,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, builtin_key),
+    CONSTRAINT vsr_builtin_has_key CHECK (is_builtin = (builtin_key IS NOT NULL))
+);
+CREATE INDEX ix_vuln_severity_rules_order ON vuln_severity_rules (tenant_id, priority);
+CREATE TRIGGER trg_vuln_severity_rules_updated BEFORE UPDATE ON vuln_severity_rules
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- vulnerabilities is created long before this table, so its FK to the rule is added here.
+ALTER TABLE vulnerabilities ADD CONSTRAINT vuln_sev_rule_fk
+    FOREIGN KEY (severity_rule_id, tenant_id)
+    REFERENCES vuln_severity_rules (id, tenant_id) ON DELETE SET NULL (severity_rule_id);
+CREATE INDEX ix_vuln_scanner_severity ON vulnerabilities (tenant_id, scanner_severity);
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already has
+-- app_rw in step with what 95 asserts.
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON vuln_severity_rules TO app_rw;
+    END IF;
+END $$;
+ALTER TABLE vuln_severity_rules FORCE ROW LEVEL SECURITY;
+
+
+-- ══ 1.6.0 #92 ══ CUSTOM FLEET / OSQUERY CHECKS — Admin-authored policies on the bundled Fleet
+-- Mirrored in db/migrations/92-custom-fleet-checks.sql. If you change one, change the other.
+-- A custom check owns exactly one control_tests row (test_key 'custom_fleet.<slug>'). The API
+-- pushes it to the BUNDLED Fleet as the global policy "AuditRail custom · <slug>" — a prefix the
+-- pack sync's "AuditRail · " clean-up never matches — and maps its per-host results back as
+-- host_check_results.check_key 'custom.<slug>'. A deleted check stays as a tombstone (always
+-- disabled) so the control test's runs and evidence keep their history.
+CREATE TABLE custom_host_checks (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    slug               text NOT NULL CHECK (slug ~ '^[a-z0-9_]{3,48}$'),
+    name               text NOT NULL CHECK (length(btrim(name)) > 0),
+    description        text,
+    resolution         text,
+    platforms          text[] NOT NULL
+                       CHECK (cardinality(platforms) > 0
+                              AND platforms <@ ARRAY['linux', 'windows', 'darwin']::text[]),
+    severity           text NOT NULL DEFAULT 'MEDIUM'
+                       CHECK (severity IN ('CRITICAL', 'HIGH', 'MEDIUM', 'LOW')),
+    query              text NOT NULL
+                       CHECK (length(btrim(query)) > 0 AND octet_length(query) <= 8192),
+    template_key       text,
+    template_params    jsonb NOT NULL DEFAULT '{}'::jsonb
+                       CHECK (jsonb_typeof(template_params) = 'object'),
+    enabled            boolean NOT NULL DEFAULT true,
+    control_test_id    text NOT NULL,
+    fleet_policy_id    bigint,                 -- the bundled Fleet's id, once pushed
+    fleet_synced_at    iso_ts,                 -- NULL = a change is waiting for the next push
+    fleet_sync_error   text,
+    deleted_at         iso_ts,
+    deleted_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_user_id text REFERENCES users(id) ON DELETE SET NULL,
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    updated_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    UNIQUE (tenant_id, slug),
+    UNIQUE (control_test_id),
+    CONSTRAINT chc_deleted_is_disabled CHECK (deleted_at IS NULL OR NOT enabled),
+    CONSTRAINT chc_control_test_fk FOREIGN KEY (control_test_id, tenant_id)
+        REFERENCES control_tests (id, tenant_id) ON DELETE RESTRICT
+);
+CREATE INDEX ix_custom_host_checks_live ON custom_host_checks (tenant_id, enabled)
+    WHERE deleted_at IS NULL;
+CREATE TRIGGER trg_custom_host_checks_updated BEFORE UPDATE ON custom_host_checks
+    FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- Append-only: exactly what SQL ran on hosts, for which systems, who changed it and when.
+-- changed_by_user_id is NO ACTION on purpose: SET NULL is an UPDATE, which deny_update refuses.
+CREATE TABLE custom_host_check_versions (
+    id                 text PRIMARY KEY DEFAULT gen_random_uuid()::text,
+    tenant_id          text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    check_id           text NOT NULL,
+    seq                bigserial NOT NULL,
+    query              text NOT NULL,
+    query_sha256       text NOT NULL CHECK (query_sha256 ~ '^[0-9a-f]{64}$'),
+    platforms          text[] NOT NULL,
+    template_key       text,
+    template_params    jsonb,
+    changed_by_user_id text REFERENCES users(id),
+    created_at         iso_ts NOT NULL DEFAULT now_iso(),
+    UNIQUE (id, tenant_id),
+    CONSTRAINT chcv_check_fk FOREIGN KEY (check_id, tenant_id)
+        REFERENCES custom_host_checks (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_chcv_check ON custom_host_check_versions (check_id, seq);
+CREATE TRIGGER trg_chcv_immutable BEFORE UPDATE ON custom_host_check_versions
+    FOR EACH ROW EXECUTE FUNCTION deny_update();
+
+-- The evidence a passing control-test run wrote (#92 writes it for custom checks only).
+CREATE TABLE control_test_evidence (
+    tenant_id   text NOT NULL REFERENCES tenants(id) ON DELETE RESTRICT,
+    run_id      text NOT NULL,
+    evidence_id text NOT NULL,
+    created_at  iso_ts NOT NULL DEFAULT now_iso(),
+    PRIMARY KEY (run_id, evidence_id),
+    CONSTRAINT ctev_run_fk FOREIGN KEY (run_id, tenant_id)
+        REFERENCES control_test_runs (id, tenant_id) ON DELETE CASCADE,
+    CONSTRAINT ctev_evidence_fk FOREIGN KEY (evidence_id, tenant_id)
+        REFERENCES evidence (id, tenant_id) ON DELETE CASCADE
+);
+CREATE INDEX ix_ctev_evidence ON control_test_evidence (evidence_id);
+
+-- 25 grants on every table too; this keeps a schema.sql-only build on a cluster that already has
+-- app_rw in step with what 92 asserts (the bigserial's sequence included).
+DO $$ BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_rw') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON custom_host_checks, custom_host_check_versions,
+              control_test_evidence TO app_rw;
+        GRANT USAGE, SELECT ON SEQUENCE custom_host_check_versions_seq_seq TO app_rw;
+    END IF;
+END $$;
+ALTER TABLE custom_host_checks FORCE ROW LEVEL SECURITY;
+ALTER TABLE custom_host_check_versions FORCE ROW LEVEL SECURITY;
+ALTER TABLE control_test_evidence FORCE ROW LEVEL SECURITY;
 
 
 -- =====================================================================================

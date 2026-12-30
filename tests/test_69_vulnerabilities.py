@@ -25,6 +25,9 @@ from tests.test_rbac import _member_with_role, _signup
 ROOT = Path(__file__).resolve().parent.parent
 FIX = Path(__file__).resolve().parent / "fixtures" / "vuln"
 MIG = ROOT / "db" / "migrations" / "69-vulnerability-management.sql"
+#: 1.6.0 migrations that ALTER these tables, applied after 69 in the shape test.
+LATER_MIGRATIONS = (ROOT / "db" / "migrations" / "93-vapt-custom-scope.sql",
+                    ROOT / "db" / "migrations" / "95-vapt-context-severity.sql")
 TABLES = ("vuln_sla_policies", "vuln_scan_targets", "vuln_scan_schedules", "vuln_schedule_targets",
           "vuln_scans", "vuln_scan_scope", "vulnerabilities", "vulnerability_occurrences",
           "vulnerability_controls", "vulnerability_findings", "vulnerability_risks",
@@ -1091,9 +1094,9 @@ def test_rls_hides_other_tenants_rows_from_the_app_role(app_client, runner):
 
 # ── the hand migration and the boot guard ───────────────────────────────────────────────
 
-def _apply_migration(conn):
+def _apply_migration(conn, path=None):
     from _db import split_sql
-    for stmt in split_sql(MIG.read_text()):
+    for stmt in split_sql((path or MIG).read_text()):
         conn.execute(sqltext(stmt))
 
 
@@ -1162,6 +1165,10 @@ def test_migration_matches_schema_sql_columns(app_client):
             fresh, fresh_cons = shape(c), constraints(c)
             _drop_69(c)
             _apply_migration(c)
+            # The 1.6.0 ALTERs of these tables, in the 1.6.0 order, so the comparison is with
+            # today's schema.sql: #93 (CUSTOM profile + scope), then #95 (severity in context).
+            for later in LATER_MIGRATIONS:
+                _apply_migration(c, later)
             assert shape(c) == fresh
             assert constraints(c) == fresh_cons
         finally:
@@ -1210,7 +1217,8 @@ def test_boot_guard_names_the_migration(app_client):
     assert tables == set(TABLES)
     for (tb, _col), hint in hints.items():
         if tb in TABLES:
-            assert "69-vulnerability-management.sql" in hint
+            # a 1.6.0 column on one of these tables names its own migration instead
+            assert any(m.name in hint for m in (MIG, *LATER_MIGRATIONS)), hint
     with _owner().begin() as c:
         c.execute(sqltext("ALTER TABLE vulnerability_sla_marks RENAME COLUMN notified_at TO na_x"))
     try:

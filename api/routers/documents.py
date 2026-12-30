@@ -30,14 +30,16 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy import delete, func, insert, select, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from api.core import activity, storage, webhooks
 from api.rendering import branding, docx_export, filenames, imagefile, render, xlsx_io
-from api.domain import email_outbox, email_templates, vocabularies
+from api.domain import diagrams, email_outbox, email_templates, vocabularies
 from api.core.auth import Principal
 from api.rendering.html_sanitize import sanitize_document_html
 from api.core.permissions import load_permissions, require
 from api.core.database import engine, get_conn, t
+from api.core.logging import logger
 from api.core.util import (IsoDate, StrictModel, add_months, now_iso, now_plus_days,
                       review_status, today_iso)
 
@@ -220,7 +222,7 @@ def _render_and_store(conn, user: Principal, doc: dict, ver: dict) -> str:
         status="PUBLISHED", content_format=ver["content_format"],
         org=brand["org"], logo_data_uri=brand["logo_data_uri"],
         logo_w=brand["width"], logo_h=brand["height"],
-        image_resolver=image_resolver(conn, user.tenant_id))
+        image_resolver=image_resolver(conn, user.tenant_id), diagram=_diagram(conn, ver))
     key, sha, size = storage.save(user.tenant_id, pdf,
                                   f"{doc['title']}-v{ver['version_label']}.pdf")
     file_id = str(uuid.uuid4())
@@ -274,9 +276,70 @@ def _clean(content: str | None, fmt: str) -> str | None:
 
 
 def _check_format(fmt: str) -> str:
-    if fmt not in ("MARKDOWN", "HTML", "SHEET"):
-        raise HTTPException(400, "content_format must be MARKDOWN, HTML or SHEET")
+    if fmt not in ("MARKDOWN", "HTML", "SHEET", "DIAGRAM"):
+        raise HTTPException(400, "content_format must be MARKDOWN, HTML, SHEET or DIAGRAM")
     return fmt
+
+
+def _validate_diagram(content: str | None, fmt: str) -> str | None:
+    """#87. A DIAGRAM version's content, as it will be stored: `diagrams.normalise_scene` is the
+    gate (size, element and picture caps, no remote URL anywhere). Returns the content unchanged
+    for every other format."""
+    if fmt != "DIAGRAM" or content is None:
+        return content
+    try:
+        return diagrams.normalise_scene(content)
+    except diagrams.DiagramError as e:
+        raise HTTPException(e.status, f"invalid diagram: {e}") from e
+
+
+# ------------------------------------------------------------------ diagrams (#87)
+
+#: Each exported snapshot file. A PNG of a large diagram at 2x scale is a few MB at most.
+MAX_SNAPSHOT_BYTES = 10 * 1024 * 1024
+
+
+def _snapshots(conn, version_ids: list[str]) -> dict[str, dict[str, dict]]:
+    """`version id -> {"PNG": row, "SVG": row}` for the versions that have any."""
+    if not version_ids:
+        return {}
+    s = t("document_version_snapshots")
+    out: dict[str, dict[str, dict]] = {}
+    for r in conn.execute(select(s).where(s.c.document_version_id.in_(version_ids))).mappings():
+        out.setdefault(r["document_version_id"], {})[r["format"]] = dict(r)
+    return out
+
+
+def _labels(conn, version_ids: list[str]) -> dict[str, str]:
+    if not version_ids:
+        return {}
+    lb = t("document_version_labels")
+    return dict(conn.execute(select(lb.c.document_version_id, lb.c.label).where(
+        lb.c.document_version_id.in_(version_ids))).all())
+
+
+def _diagram(conn, ver: dict) -> dict | None:
+    """What `render` needs to draw a DIAGRAM version: its PNG, label and changelog."""
+    if ver["content_format"] != "DIAGRAM":
+        return None
+    png = _snapshots(conn, [ver["id"]]).get(ver["id"], {}).get("PNG")
+    return {"png_file_id": png["file_id"] if png else None,
+            "width": png["width"] if png else None, "height": png["height"] if png else None,
+            "label": _labels(conn, [ver["id"]]).get(ver["id"]), "changelog": ver["changelog"]}
+
+
+def _require_current_snapshot(conn, ver: dict) -> None:
+    """Approvers approve the picture, so a DIAGRAM cannot be submitted or published without an
+    exported snapshot of exactly the scene being approved: the content hash at export time must
+    still be the version's."""
+    if ver["content_format"] != "DIAGRAM":
+        return
+    snaps = _snapshots(conn, [ver["id"]]).get(ver["id"], {})
+    if set(snaps) != {"PNG", "SVG"}:
+        raise HTTPException(409, "export a snapshot of the diagram before submitting it")
+    if any(r["content_sha256"] != ver["content_sha256"] for r in snaps.values()):
+        raise HTTPException(409, "the diagram changed after its snapshot was exported — "
+                                 "re-export the snapshot after your last edit")
 
 
 def _validate_sheet(content: str | None, fmt: str) -> None:
@@ -387,7 +450,7 @@ def document_types(user: Principal = Depends(require("documents", "view"))):
 @router.get("")
 def list_documents(document_type: str | None = Query(None), status: str | None = Query(None),
                    q: str | None = Query(None), include_archived: bool = Query(False),
-                   include_templates: bool = Query(False),
+                   include_templates: bool = Query(False), asset_id: str | None = Query(None),
                    user: Principal = Depends(require("documents", "view")), conn=Depends(get_conn)):
     d, ppl, dv = t("documents"), t("people"), t("document_versions")
     stmt = (select(d, ppl.c.full_name.label("owner_name"))
@@ -405,6 +468,10 @@ def list_documents(document_type: str | None = Query(None), status: str | None =
         stmt = stmt.where(d.c.document_type != "TEMPLATE")
     if q:
         stmt = stmt.where(func.lower(d.c.title).like(f"%{q.lower()}%"))
+    if asset_id:
+        ad = t("asset_documents")       # #87: the documents supporting one asset
+        stmt = stmt.where(d.c.id.in_(select(ad.c.document_id).where(
+            ad.c.asset_id == asset_id, ad.c.tenant_id == user.tenant_id)))
     # issue #13: same count-and-merge shape as evidence.py's _link_counts(). "Audits linked"
     # counts DISTINCT ASSESSMENTS, not distinct response rows — a document cited by three
     # points in the same audit is linked to that ONE audit, not three.
@@ -451,6 +518,12 @@ def create_document(body: DocumentIn, user: Principal = Depends(require("documen
     if body.document_type not in vocabularies.DOCUMENT_TYPES:
         raise HTTPException(400, f"document_type must be one of: "
                                  f"{', '.join(vocabularies.DOCUMENT_TYPES)}")
+    # #87: the Diagram type is the canvas, so the two go together at creation.
+    if (body.document_type == "DIAGRAM") != (fmt == "DIAGRAM"):
+        raise HTTPException(400, "a Diagram document needs content_format DIAGRAM, and only a "
+                                 "Diagram document can have it")
+    content = _validate_diagram(body.content if body.content is not None
+                                else diagrams.empty_scene() if fmt == "DIAGRAM" else None, fmt)
     _check_trust_visibility(user, body.trust_visibility)
     with engine.begin() as conn:
         if conn.execute(select(ppl.c.id).where(
@@ -468,7 +541,7 @@ def create_document(body: DocumentIn, user: Principal = Depends(require("documen
         # every document starts life as a v1.0 DRAFT to author into
         conn.execute(insert(t("document_versions")).values(
             id=ver_id, tenant_id=user.tenant_id, document_id=doc_id, major=1, minor=0,
-            content=_clean(body.content, fmt) or "", content_format=fmt, status="DRAFT",
+            content=_clean(content, fmt) or "", content_format=fmt, status="DRAFT",
             created_by_member_id=_member_id(conn, user.tenant_id, user.user_id),
             created_at=now, updated_at=now))
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
@@ -497,13 +570,30 @@ def document_detail(doc_id: str, user: Principal = Depends(require("documents", 
         # SHEET gets no `editor_html` at all: it isn't markup, it's JSON, and running it
         # through md_to_html would be nonsense the frontend never reads anyway —
         # SheetEditor parses `content` itself via `render.parse_sheet`'s JS-side equivalent.
-        if draft["content_format"] == "SHEET":
+        if draft["content_format"] in ("SHEET", "DIAGRAM"):
             editor_html = None
         elif draft["content_format"] == "HTML":
             editor_html = draft["content"]
         else:
             editor_html = sanitize_document_html(render.md_to_html(draft["content"] or ""))
         draft = {**draft, "editor_html": editor_html}
+    # #87: each version's label, and for a diagram what its snapshot is and whether it still
+    # shows the current content (the UI only asks for a snapshot it knows exists).
+    ids = [v["id"] for v in versions]
+    labels, snaps = _labels(conn, ids), _snapshots(conn, ids)
+
+    def decorate(v: dict) -> dict:
+        png = snaps.get(v["id"], {}).get("PNG")
+        snap = None
+        if png:
+            snap = {"width": png["width"], "height": png["height"],
+                    "created_at": png["created_at"], "has_svg": "SVG" in snaps[v["id"]],
+                    "current": all(r["content_sha256"] == v["content_sha256"]
+                                   for r in snaps[v["id"]].values())}
+        return {**v, "label": labels.get(v["id"]), "snapshot": snap}
+    versions = [decorate(v) for v in versions]
+    if draft:
+        draft = {**decorate(draft), "editor_html": draft["editor_html"]}
     return {**doc, "owner": dict(owner) if owner else None,
             "review_status": review_status(doc["next_review_at"], today_iso()),
             "versions": versions, "open_version": draft, "approval": approval}
@@ -535,7 +625,23 @@ def document_links(doc_id: str, user: Principal = Depends(require("documents", "
                        .join(a, resp.c.assessment_id == a.c.id))
         .where(rd.c.document_id == doc_id, rd.c.tenant_id == user.tenant_id)
         .order_by(a.c.title, q.c.number)).mappings()]
-    return {"controls": linked_controls, "audit_points": linked_audit_points}
+    # #87: assets and SoA clauses this document supports.
+    ad, assets = t("asset_documents"), t("assets")
+    linked_assets = [dict(r) for r in conn.execute(
+        select(assets.c.id, assets.c.name)
+        .join(ad, ad.c.asset_id == assets.c.id)
+        .where(ad.c.document_id == doc_id, ad.c.tenant_id == user.tenant_id)
+        .order_by(assets.c.name)).mappings()]
+    scd, fc, fw = t("soa_clause_documents"), t("framework_clauses"), t("frameworks")
+    linked_clauses = [dict(r) for r in conn.execute(
+        select(fw.c.id.label("framework_id"), fw.c.code.label("framework_code"),
+               fc.c.id.label("clause_id"), fc.c.ref, fc.c.title)
+        .select_from(scd.join(fc, scd.c.clause_id == fc.c.id)
+                        .join(fw, fc.c.framework_id == fw.c.id))
+        .where(scd.c.document_id == doc_id, scd.c.tenant_id == user.tenant_id)
+        .order_by(fw.c.code, fc.c.ref)).mappings()]
+    return {"controls": linked_controls, "audit_points": linked_audit_points,
+            "assets": linked_assets, "soa_clauses": linked_clauses}
 
 
 class DocumentPatch(StrictModel):
@@ -640,6 +746,11 @@ def edit_version(doc_id: str, version_id: str, body: VersionEdit,
         # never-cleaned bytes as HTML. DocBody then renders them through
         # dangerouslySetInnerHTML — including on the unauthenticated signing page.
         fmt = _check_format(vals.get("content_format", v["content_format"]))
+        # #87: a scene is not markup and markup is not a scene, so neither converts.
+        if (fmt == "DIAGRAM") != (v["content_format"] == "DIAGRAM"):
+            raise HTTPException(400, "a diagram's format cannot be changed")
+        if fmt == "DIAGRAM" and "content" in vals:
+            vals["content"] = _validate_diagram(vals["content"], fmt)
         if fmt == "HTML":
             vals["content"] = _clean(vals.get("content", v["content"]), fmt)
         elif "content" in vals:
@@ -683,6 +794,13 @@ def new_version(doc_id: str, body: NewVersion,
             content=base["content"], content_format=base["content_format"], status="DRAFT",
             created_by_member_id=_member_id(conn, user.tenant_id, user.user_id),
             created_at=now, updated_at=now))
+        # #87: the label carries forward to be edited; the snapshot does not, because the new
+        # draft must be exported (and approved) afresh.
+        label = _labels(conn, [base["id"]]).get(base["id"])
+        if label:
+            conn.execute(insert(t("document_version_labels")).values(
+                document_version_id=ver_id, tenant_id=user.tenant_id, label=label,
+                updated_by_user_id=user.user_id, updated_at=now))
     return {"version_id": ver_id, "version_label": f"{major}.{minor}"}
 
 
@@ -760,6 +878,7 @@ def submit_for_approval(doc_id: str, version_id: str, body: SubmitIn,
             raise HTTPException(404, "version not found")
         if v["status"] != "DRAFT":
             raise HTTPException(409, "only a DRAFT can be submitted for approval")
+        _require_current_snapshot(conn, dict(v))
         valid = set(conn.execute(select(ppl.c.id).where(
             ppl.c.tenant_id == user.tenant_id, ppl.c.id.in_(approvers))).scalars())
         missing = [a for a in approvers if a not in valid]
@@ -889,6 +1008,7 @@ def publish(doc_id: str, version_id: str, user: Principal = Depends(require("doc
             raise HTTPException(409, "already published")
         if v["status"] != "PENDING_APPROVAL":
             raise HTTPException(409, "submit the version for approval before publishing")
+        _require_current_snapshot(conn, dict(v))
         appr = _latest_approval(conn, version_id)
         if not appr or appr["status"] != "APPROVED":
             need = appr["threshold_required"] if appr else "?"
@@ -964,7 +1084,8 @@ def render_version(doc_id: str, version_id: str,
                                content_format=v["content_format"],
                                org=brand["org"], logo_data_uri=brand["logo_data_uri"],
                                logo_w=brand["width"], logo_h=brand["height"],
-                               image_resolver=image_resolver(conn, user.tenant_id))
+                               image_resolver=image_resolver(conn, user.tenant_id),
+                               diagram=_diagram(conn, dict(v)))
     return Response(pdf, media_type="application/pdf", headers=headers)
 
 
@@ -991,7 +1112,7 @@ def render_version_docx(doc_id: str, version_id: str,
         classification=doc["classification"], version_label=v["version_label"],
         status=v["status"], content_format=v["content_format"],
         org=brand["org"], logo=brand["logo"], logo_mime=brand["logo_mime"],
-        image_resolver=image_resolver(conn, user.tenant_id))
+        image_resolver=image_resolver(conn, user.tenant_id), diagram=_diagram(conn, dict(v)))
     return Response(data, media_type=DOCX_MIME, headers={
         "Content-Disposition": _disposition(
             disposition, f'{doc["title"][:80]} v{v["version_label"]}.docx')})
@@ -1038,6 +1159,10 @@ def _diff_lines(content: str | None, fmt: str) -> list[str]:
     A correct diff would need to compare serialized HTML per block, not just its rendered
     text; that is a larger redesign than this projection, and out of scope for now.
     """
+    if fmt == "DIAGRAM":
+        # #87: a scene is one long line of JSON too. diff_versions answers a diagram with an
+        # element-level summary; this is only reached when one side is not a diagram.
+        return diagrams.diff_lines(diagrams.scene_diff("", content))
     if fmt == "SHEET":
         # A workbook is one long line of JSON, so a raw splitlines() diff reports "1 added,
         # 1 removed" for every possible edit. Project to one line per non-empty cell.
@@ -1077,6 +1202,13 @@ def diff_versions(doc_id: str, from_version: str = Query(...), to_version: str =
             raise HTTPException(404, "version not found")
         return r
     a, b = load(from_version), load(to_version)
+    if a["content_format"] == "DIAGRAM" and b["content_format"] == "DIAGRAM":
+        # #87: matched by element id, not by line. The UI shows the two snapshots beside it.
+        summary = diagrams.scene_diff(a["content"], b["content"])
+        return {"from": a["version_label"], "to": b["version_label"],
+                "added": len(summary["added"]), "removed": len(summary["removed"]),
+                "moved": len(summary["moved"]), "relabelled": len(summary["relabelled"]),
+                "summary": summary, "diff": diagrams.diff_lines(summary), "diagram": True}
     diff = list(difflib.unified_diff(
         _diff_lines(a["content"], a["content_format"]),
         _diff_lines(b["content"], b["content_format"]),
@@ -1085,6 +1217,198 @@ def diff_versions(doc_id: str, from_version: str = Query(...), to_version: str =
     removed = sum(1 for l in diff if l.startswith("-") and not l.startswith("---"))
     return {"from": a["version_label"], "to": b["version_label"],
             "added": added, "removed": removed, "diff": diff}
+
+
+# ------------------------------------------------------------------ diagrams: snapshots, labels (#87)
+
+def _diagram_version(conn, user: Principal, doc_id: str, version_id: str, *, lock=False) -> dict:
+    dv = t("document_versions")
+    stmt = select(dv).where(dv.c.id == version_id, dv.c.document_id == doc_id,
+                            dv.c.tenant_id == user.tenant_id)
+    v = conn.execute(stmt.with_for_update() if lock else stmt).mappings().first()
+    if v is None:
+        raise HTTPException(404, "version not found")
+    return dict(v)
+
+
+def _store_file(conn, user: Principal, data: bytes, name: str, mime: str, purpose: str) -> tuple[str, str]:
+    key, sha, size = storage.save(user.tenant_id, data, name)
+    file_id = str(uuid.uuid4())
+    conn.execute(insert(t("files")).values(
+        id=file_id, tenant_id=user.tenant_id, storage_key=key, original_name=name,
+        mime_type=mime, size_bytes=size, sha256=sha, purpose=purpose,
+        uploaded_by_member_id=_member_id(conn, user.tenant_id, user.user_id),
+        created_at=now_iso()))
+    return file_id, sha
+
+
+def _looks_like_svg(data: bytes) -> bool:
+    try:
+        head = data[:2000].decode("utf-8").lstrip().lower()
+    except UnicodeDecodeError:
+        return False
+    return head.startswith("<svg") or (head.startswith("<?xml") and "<svg" in head)
+
+
+@router.put("/{doc_id}/versions/{version_id}/snapshot")
+async def put_snapshot(doc_id: str, version_id: str, png: UploadFile = File(...),
+                       svg: UploadFile = File(...),
+                       user: Principal = Depends(require("documents", "edit"))):
+    """Store the PNG + SVG the browser exported from a DRAFT diagram, pinned to the version's
+    current content hash. The server cannot render a scene, so this export is the picture
+    approvers see, the PDF embeds and the signing page shows; submit and publish refuse it once
+    the scene has changed since (`_require_current_snapshot`).
+
+    The PNG must sniff as a PNG and becomes a DOC_IMAGE file (so `image_resolver` can embed it).
+    The SVG is markup that can carry script, so it is stored as GENERIC and only ever served as
+    an attachment. Replaced files stay in the vault, like any image an author removes."""
+    png_data, svg_data = await png.read(), await svg.read()
+    for label, data in (("PNG", png_data), ("SVG", svg_data)):
+        if not data:
+            raise HTTPException(400, f"the {label} snapshot is empty")
+        if len(data) > MAX_SNAPSHOT_BYTES:
+            raise HTTPException(413, f"the {label} snapshot must be under "
+                                     f"{MAX_SNAPSHOT_BYTES // (1024 * 1024)} MB")
+    if imagefile.sniff(png_data) != "image/png":
+        raise HTTPException(400, "the PNG snapshot is not a PNG")
+    if not _looks_like_svg(svg_data):
+        raise HTTPException(400, "the SVG snapshot is not an SVG")
+    dims = imagefile.dimensions(png_data)
+    sn = t("document_version_snapshots")
+    try:
+        with engine.begin() as conn:
+            _require_active(_doc(conn, user, doc_id))
+            v = _diagram_version(conn, user, doc_id, version_id, lock=True)
+            if v["content_format"] != "DIAGRAM":
+                raise HTTPException(400, "only a diagram has a snapshot")
+            if v["status"] != "DRAFT":
+                raise HTTPException(409, "only a DRAFT diagram can be re-exported")
+            png_id, png_sha = _store_file(conn, user, png_data, "diagram.png", "image/png",
+                                          "DOC_IMAGE")
+            svg_id, svg_sha = _store_file(conn, user, svg_data, "diagram.svg", "image/svg+xml",
+                                          "GENERIC")
+            conn.execute(delete(sn).where(sn.c.document_version_id == version_id))
+            now = now_iso()
+            for fmt, fid, sha, w, h in (("PNG", png_id, png_sha, dims.get("width"), dims.get("height")),
+                                        ("SVG", svg_id, svg_sha, None, None)):
+                conn.execute(insert(sn).values(
+                    id=str(uuid.uuid4()), tenant_id=user.tenant_id, document_version_id=version_id,
+                    format=fmt, file_id=fid, sha256=sha, width=w, height=h,
+                    content_sha256=v["content_sha256"], created_by_user_id=user.user_id,
+                    created_at=now))
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"snapshot upload failed for version {version_id}: {e}")
+        raise HTTPException(500, "could not store the snapshot — try again")
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="document.snapshot_exported", entity_type="document_version",
+                 entity_id=version_id,
+                 detail={"content_sha256": v["content_sha256"], "png_file_id": png_id,
+                         "svg_file_id": svg_id, **dims})
+    return {"ok": True, "content_sha256": v["content_sha256"], **dims}
+
+
+@router.get("/{doc_id}/versions/{version_id}/snapshot.{fmt}")
+def get_snapshot(doc_id: str, version_id: str, fmt: str,
+                 user: Principal = Depends(require("documents", "view")), conn=Depends(get_conn)):
+    if fmt not in ("png", "svg"):
+        raise HTTPException(404, "not found")
+    doc = _doc(conn, user, doc_id)
+    v = _diagram_version(conn, user, doc_id, version_id)
+    row = _snapshots(conn, [version_id]).get(version_id, {}).get(fmt.upper())
+    if row is None:
+        raise HTTPException(404, "this version has no snapshot")
+    key = conn.execute(select(t("files").c.storage_key).where(
+        t("files").c.id == row["file_id"], t("files").c.tenant_id == user.tenant_id)).scalar()
+    path = storage.path_for(key) if key else None
+    if path is None or not path.exists():
+        raise HTTPException(410, "snapshot missing from storage")
+    name = f'{doc["title"][:80]} v{v["version_label"]}.{fmt}'
+    if fmt == "png":
+        return FileResponse(path, media_type="image/png", headers={
+            "Content-Disposition": _disposition("inline", name),
+            "X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-cache"})
+    # Never inline: an SVG opened on this origin could run script with the viewer's session.
+    return FileResponse(path, media_type="image/svg+xml", headers={
+        "Content-Disposition": _disposition("attachment", name),
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:",
+        "Cache-Control": "private, no-cache"})
+
+
+class LabelIn(StrictModel):
+    label: str | None = None
+
+
+@router.put("/{doc_id}/versions/{version_id}/label")
+def put_label(doc_id: str, version_id: str, body: LabelIn,
+              user: Principal = Depends(require("documents", "edit"))):
+    """Name a version ("Production LAN 2026"). Editable until the version is published; after
+    that the database refuses (`dv_label_freeze`). An empty label removes it."""
+    label = " ".join((body.label or "").split())
+    if len(label) > 80:
+        raise HTTPException(400, "a version label must be at most 80 characters")
+    lb = t("document_version_labels")
+    with engine.begin() as conn:
+        _require_active(_doc(conn, user, doc_id))
+        v = _diagram_version(conn, user, doc_id, version_id)
+        if v["status"] not in OPEN:
+            raise HTTPException(409, "a published version's label cannot change")
+        if label:
+            vals = {"label": label, "updated_by_user_id": user.user_id, "updated_at": now_iso()}
+            conn.execute(pg_insert(lb).values(
+                document_version_id=version_id, tenant_id=user.tenant_id, **vals
+            ).on_conflict_do_update(index_elements=["document_version_id"], set_=vals))
+        else:
+            conn.execute(delete(lb).where(lb.c.document_version_id == version_id,
+                                          lb.c.tenant_id == user.tenant_id))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="document.version_labelled", entity_type="document_version",
+                 entity_id=version_id, detail={"label": label or None})
+    return {"ok": True, "label": label or None}
+
+
+# ------------------------------------------------------------------ asset links (#87)
+# Any document, not only a diagram, can support an asset. Changing the link is editing the
+# asset's record, so it is gated on assets.edit; the asset drawer reads the list through
+# `GET /documents?asset_id=`.
+
+def _own_asset(conn, user: Principal, asset_id: str) -> None:
+    a = t("assets")
+    if conn.execute(select(a.c.id).where(a.c.id == asset_id,
+                                         a.c.tenant_id == user.tenant_id)).first() is None:
+        raise HTTPException(404, "asset not found")
+
+
+@router.put("/{doc_id}/assets/{asset_id}")
+def link_asset(doc_id: str, asset_id: str, user: Principal = Depends(require("assets", "edit"))):
+    ad = t("asset_documents")
+    with engine.begin() as conn:
+        _doc(conn, user, doc_id)
+        _own_asset(conn, user, asset_id)
+        conn.execute(pg_insert(ad).values(
+            tenant_id=user.tenant_id, asset_id=asset_id, document_id=doc_id,
+            created_by_user_id=user.user_id, created_at=now_iso()).on_conflict_do_nothing())
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="document.asset_linked", entity_type="document", entity_id=doc_id,
+                 detail={"asset_id": asset_id})
+    return {"ok": True}
+
+
+@router.delete("/{doc_id}/assets/{asset_id}")
+def unlink_asset(doc_id: str, asset_id: str,
+                 user: Principal = Depends(require("assets", "edit"))):
+    ad = t("asset_documents")
+    with engine.begin() as conn:
+        _doc(conn, user, doc_id)
+        _own_asset(conn, user, asset_id)
+        conn.execute(delete(ad).where(ad.c.asset_id == asset_id, ad.c.document_id == doc_id,
+                                      ad.c.tenant_id == user.tenant_id))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="document.asset_unlinked", entity_type="document", entity_id=doc_id,
+                 detail={"asset_id": asset_id})
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ attestation (M9b · D-SIGN)

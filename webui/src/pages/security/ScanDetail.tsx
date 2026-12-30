@@ -6,8 +6,35 @@ import { api, blobErrText, downloadFile, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { Bar, Card, Loading, PageHead, Pill, Table, Td } from "../../lib/ui";
 import {
-  PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEVERITIES, SOURCE_LABEL, ScanDetailRow, Vulnerability, fmtDate, where,
+  PROFILE_LABEL, SCAN_TONE, SEV_LABEL, SEVERITIES, SOURCE_LABEL, ScanDetailRow, Vulnerability, fmtDate, sevWhy,
+  where,
 } from "../../lib/vulnerabilities";
+
+/** #93: exactly which templates a CUSTOM scan was asked to run, as the report PDF records it. */
+function ScopeTested({ s }: { s: ScanDetailRow }) {
+  const scope = s.scope;
+  if (!scope) return null;
+  const rows: [string, string[]][] = [["Tags", scope.tags], ["Categories", scope.categories],
+    ["Severities", scope.severities], ["Templates by id", scope.template_ids]];
+  return (
+    <Card className="mt-4">
+      <div className="eyebrow mb-2">Scope tested</div>
+      <p className="mb-2 text-caption text-txt3">Templates carrying a listed tag or in a listed category (limited to the listed
+        severities, if any), plus each template listed by id. Code, headless and intrusive, DoS, fuzzing and brute-force
+        templates are excluded by design.</p>
+      <div className="grid gap-1 text-label md:grid-cols-[10rem_1fr]" data-testid="scan-scope">
+        {rows.map(([label, vals]) => (
+          <Fragment key={label}><span className="text-txt3">{label} ({vals.length})</span>
+            <span className="break-words font-mono text-caption">{vals.length ? vals.join(", ") : "—"}</span></Fragment>))}
+        <span className="text-txt3">Templates resolved</span>
+        <span className="tnum" data-testid="scan-scope-resolved">{scope.resolved_count ?? "not reported yet"}</span>
+        <span className="text-txt3">Template index</span><span className="font-mono text-caption">{scope.index_version ?? "—"}</span>
+        {s.scope_digest && <><span className="text-txt3">Selection digest</span>
+          <span className="truncate font-mono text-caption" title={s.scope_digest}>{s.scope_digest.slice(0, 16)}</span></>}
+      </div>
+    </Card>
+  );
+}
 import { SevPill, StatusPill } from "./Vulnerabilities";
 
 export default function ScanDetail() {
@@ -68,6 +95,8 @@ export default function ScanDetail() {
             <span className="text-txt3">Seen again</span><span className="tnum">{s.counts?.seen_again ?? "—"}</span>
             <span className="text-txt3">Reopened</span><span className="tnum">{s.counts?.reopened ?? "—"}</span>
             <span className="text-txt3">Closed (not detected)</span><span className="tnum">{s.counts?.closed ?? "—"}</span>
+            {s.counts?.adjusted != null && <><span className="text-txt3" title="Graded differently from the scanner by a severity rule or by hand">
+              Graded in context</span><span className="tnum">{s.counts.adjusted}</span></>}
           </div>
           <div className="mt-2 flex flex-wrap gap-1.5">
             {SEVERITIES.filter((sev) => s.counts?.by_severity?.[sev]).map((sev) => (
@@ -86,6 +115,7 @@ export default function ScanDetail() {
             Report kept as evidence: <Link to={`/evidence/view/${s.report_evidence.id}`} className="text-accent hover:underline">{s.report_evidence.title}</Link></div>}
         </Card>
       </div>
+      <ScopeTested s={s} />
       {s.status === "COMPLETED" && (
         <div className="mt-5">
           <div className="eyebrow mb-2">Found in this scan · {s.findings}</div>
@@ -93,7 +123,7 @@ export default function ScanDetail() {
             <Table head={["Severity", "Vulnerability", "Host", "Status"]}>
               {(vulns.data ?? []).map((v) => (
                 <tr key={v.id} className="cursor-pointer hover:bg-canvas" onClick={() => nav(`/vulnerabilities/view/${v.id}`)}>
-                  <Td><SevPill s={v.severity} /></Td>
+                  <Td><SevPill s={v.severity} from={v.scanner_severity} why={sevWhy(v)} /></Td>
                   <Td className="font-medium">{v.title}</Td>
                   <Td className="font-mono text-caption text-txt2">{where(v)}</Td>
                   <Td><StatusPill s={v.status} /></Td>

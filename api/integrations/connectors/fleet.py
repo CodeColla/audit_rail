@@ -12,7 +12,8 @@ Two modes, one code path:
 AuditRail speaks only Fleet's REST API, never its MySQL, and never links to Fleet's UI.
 
 Sync, per run (no DB transaction is open during any HTTP call):
-  1. apply the AuditRail query and policy packs (idempotent, by name; `apply_packs`);
+  1. apply the AuditRail query and policy packs (idempotent, by name; `apply_packs`), then, on
+     the BUNDLED Fleet only, the organisation's custom checks (`apply_custom_checks`, #92);
   2. page through /api/v1/fleet/hosts → integration_hosts;
   3. per host, /api/v1/fleet/hosts/{id} → policy results → host_check_results, and software
      vulnerabilities → #69's vulnerability register through its frozen `ingest()` contract
@@ -30,7 +31,9 @@ import datetime as dt
 import uuid
 from typing import Any
 
+from api.domain import custom_checks as cc
 from api.domain import fleet_packs as packs
+from api.domain import host_kinds
 from api.integrations.base import BaseConnector, ConnectorError, SyncContext, TestResult
 from api.integrations.registry import ConnectorType, EvidenceKey, Field
 
@@ -104,7 +107,9 @@ TYPE = ConnectorType(
     ),
     object_types=("fleet.host", "fleet.host_report", "fleet.host_cves", "fleet.meta"),
     emits_hosts=True,
-    min_interval_minutes=60,
+    # 15 minutes refreshes online status and the latest results; Fleet itself still evaluates
+    # policies about hourly and report queries daily (fleet_packs.QUERY_INTERVAL_SECONDS).
+    min_interval_minutes=15,
     default_interval_minutes=1440,
     setup_steps=(
         "Bundled: start the agent profile (docker compose --profile agent up -d), then use "
@@ -229,6 +234,64 @@ def apply_packs(http) -> dict:
     return out
 
 
+# ── custom checks (#92) ─────────────────────────────────────────────────────────────────
+
+def apply_custom_checks(http, checks: list[dict]) -> dict:
+    """Reconcile the organisation's custom checks (`custom_checks.for_sync`) with Fleet's global
+    policies named `custom_checks.CUSTOM_PREFIX + slug`: create the missing, rewrite the changed,
+    delete those whose check is disabled, deleted or gone. Only names with that prefix are ever
+    touched, so AuditRail's pack ("AuditRail · …") and the customer's own policies are safe, and
+    apply_packs (whose stale filter is "AuditRail · ") never deletes these. One check Fleet
+    refuses is recorded against that check and the others still go. Returns
+    {policies: {check id: policy id}, errors: {check id: message}, created, updated, removed}."""
+    endpoint = f"{API}/global/policies"
+    out = {"policies": {}, "errors": {}, "created": 0, "updated": 0, "removed": 0,
+           "delete_failed": False}
+
+    def current() -> dict:
+        return {p.get("name"): p for p in _json(http.get(endpoint), endpoint).get("policies") or []
+                if isinstance(p, dict) and (p.get("name") or "").startswith(cc.CUSTOM_PREFIX)}
+
+    existing = current()
+    want = {cc.fleet_name(c["slug"]): c for c in checks if c["active"]}
+    fields = ("query", "platform", "description", "resolution")
+    for name in sorted(want):
+        c = want[name]
+        payload = cc.policy_payload(c)
+        try:
+            have = existing.get(name)
+            if have is None:
+                resp = http.request("POST", endpoint, json=payload, ok=(409,))
+                if resp.status_code != 409:
+                    out["policies"][c["id"]] = (_json(resp, endpoint).get("policy") or {}).get("id")
+                    out["created"] += 1
+                    continue
+                # A concurrent push (the 15-minute sync and "Push now") created it a moment ago.
+                have = current().get(name)
+                if have is None:
+                    raise ConnectorError("HTTP", "Fleet refused the policy name as taken but does "
+                                                 "not list it", endpoint=endpoint)
+            out["policies"][c["id"]] = have.get("id")
+            if any(have.get(k) != payload[k] for k in fields):
+                http.request("PATCH", f"{endpoint}/{have['id']}", json={k: payload[k] for k in fields})
+                out["updated"] += 1
+        except ConnectorError as e:
+            if e.kind in ("AUTH", "RATE_LIMIT"):
+                raise
+            out["errors"][c["id"]] = e.message
+            out["policies"].pop(c["id"], None)
+    stale = sorted(p["id"] for name, p in existing.items() if name not in want and p.get("id") is not None)
+    if stale:
+        try:
+            http.request("POST", f"{endpoint}/delete", json={"ids": stale})
+            out["removed"] += len(stale)
+        except ConnectorError as e:
+            if e.kind in ("AUTH", "RATE_LIMIT"):
+                raise
+            out["delete_failed"] = True
+    return out
+
+
 def _existing_pack_ids(http) -> dict:
     """Read-only twin of apply_packs: the ids of whatever AuditRail items already exist."""
     out = {"policies": {}, "queries": {}, "created": 0, "updated": 0, "retired": 0}
@@ -311,6 +374,7 @@ class Connector(BaseConnector):
                 applied = _existing_pack_ids(http)
         else:
             applied = _existing_pack_ids(http)
+        custom = self._apply_custom(ctx)                            # [1.6.0 #92]
 
         hosts = self._hosts(ctx)
         by_id: dict[str, dict] = {}
@@ -320,7 +384,9 @@ class Connector(BaseConnector):
             hid = str(h["id"])
             name = h.get("display_name") or h.get("computer_name") or h.get("hostname") or hid
             ips = [ip for ip in (h.get("primary_ip"),) if ip]
-            ctx.upsert_host(hid, hostname=name, ip_addresses=ips, host_kind="SERVER",
+            kind = host_kinds.detect(h.get("platform"), h.get("os_version"),
+                                     h.get("chassis_type") or h.get("chassis"))
+            ctx.upsert_host(hid, hostname=name, ip_addresses=ips, host_kind=kind,
                             os_name=(h.get("os_version") or "").rsplit(" ", 1)[0] or h.get("platform"),
                             os_version=h.get("os_version"), platform=h.get("platform"),
                             agent_name="orbit" if h.get("orbit_version") else "osquery",
@@ -350,6 +416,18 @@ class Connector(BaseConnector):
                 ours = packs.POLICY_BY_NAME.get(pol["name"])
                 response = str(pol.get("response") or "").lower()
                 result = {"pass": "PASS", "fail": "FAIL"}.get(response, "UNKNOWN")
+                if custom is not None and pol["name"].startswith(cc.CUSTOM_PREFIX):
+                    mine = custom.get(pol["name"])
+                    if mine is not None:                            # [1.6.0 #92] custom.<slug>
+                        key = cc.check_key(mine["slug"])
+                        ctx.record_check(hid, key, mine["name"], result, category="OTHER",
+                                         detail={"source": "fleet", "policy_id": pol.get("id"),
+                                                 "custom": True, "severity": mine["severity"],
+                                                 "resolution": mine.get("resolution")})
+                        checks[hid].append({"key": key, "name": mine["name"],
+                                            "category": "OTHER", "result": result})
+                    # A custom policy no live check owns is being removed; it is no one's result.
+                    continue
                 key = ours.key if ours else f"fleet.policy.{pol.get('id')}"
                 category = ours.category if ours else "OTHER"
                 ctx.record_check(hid, key, ours.name if ours else pol["name"], result,
@@ -412,6 +490,35 @@ class Connector(BaseConnector):
             "queries": len(applied["queries"]), "cve_data_as_of": cve_dates[-1] if cve_dates else None})
         self._emit_evidence(ctx, by_id, checks, vulns, reports)
         self._ingest_vulnerabilities(ctx, by_id, vulns)
+
+    def _apply_custom(self, ctx: SyncContext) -> dict | None:
+        """Push the organisation's custom checks (#92), bundled Fleet only (Decision 7): an
+        external Fleet stays read-only. Returns {Fleet policy name: check} for the checks whose
+        results this sync should map, or None when this is not the bundled Fleet. The database is
+        read and written in short transactions of their own; none is open during the HTTP calls."""
+        if ctx.connector.get("mode") != "BUNDLED":
+            return None
+        tid = ctx.connector["tenant_id"]
+        checks = cc.for_sync(tid)
+        if not checks:
+            return {}
+        try:
+            outcome = apply_custom_checks(ctx.http, checks)
+        except ConnectorError as e:
+            if e.kind in ("AUTH", "RATE_LIMIT"):
+                raise
+            ctx.error(e.kind, f"could not push the custom checks: {e.message}",
+                      http_status=e.http_status, endpoint=e.endpoint)
+            cc.record_sync(tid, checks, None, f"the push to Fleet failed: {e.message}")
+            return {cc.fleet_name(c["slug"]): c for c in checks if c["active"] and c["fleet_policy_id"]}
+        for cid, msg in outcome["errors"].items():
+            ctx.error("HTTP", f"Fleet refused a custom check: {msg}", endpoint=f"{API}/global/policies")
+        if outcome["delete_failed"]:
+            ctx.error("HTTP", "could not remove disabled custom checks from Fleet; the next sync "
+                              "tries again", endpoint=f"{API}/global/policies/delete")
+        cc.record_sync(tid, checks, outcome)
+        return {cc.fleet_name(c["slug"]): c for c in checks
+                if c["active"] and outcome["policies"].get(c["id"]) is not None}
 
     # ── evidence ───────────────────────────────────────────────────────────────────────
 

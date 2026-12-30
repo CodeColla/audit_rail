@@ -5,6 +5,7 @@ import { api, errText, get } from "../../lib/api";
 import { useAuth, useCan } from "../../lib/auth";
 import { LookupSelect } from "../registers/Registers";
 import { AssignmentRows } from "./Training";
+import { PersonAccessCard } from "../accessreviews/PersonAccessCard"; // [1.6.0 #85]
 import type { Assignment } from "../../lib/training";
 import { Column, DataTable } from "../../components/DataTable";
 import {
@@ -456,6 +457,8 @@ function PersonDrawer({ id, onClose, onEdit }:
         ))}
       </Card>
       <LoginCard person={data} />
+      {/* [1.6.0 #85 access card] */}
+      <PersonAccessCard personId={data.id} />
       <Card>
         <div className="eyebrow mb-2">Direct reports ({data.reports.length})</div>
         {data.reports.length === 0

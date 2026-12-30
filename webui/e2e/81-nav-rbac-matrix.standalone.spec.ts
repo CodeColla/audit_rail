@@ -2,6 +2,7 @@ import { test, expect, APIRequestContext, Page } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { ADDITIONS } from "./fixtures/nav-additions-1.6.0.ts";
 
 /**
  * #80 — RBAC nav equivalence. The sidebar regrouping folded Answer library into an Audits tab and
@@ -188,8 +189,11 @@ for (const role of ROLE_NAMES) {
     const got = await reachable(page);
     if (RECORD_TO) { recorded[role] = got; return; }
 
-    const want = baseline()[role];
-    expect(want, `no baseline for ${role}`).toBeDefined();
+    const base = baseline()[role];
+    expect(base, `no baseline for ${role}`).toBeDefined();
+    // A 1.6.0 branch may add pages (fixtures/nav-additions-1.6.0.ts) but must never take one away.
+    expect(base.filter((p) => !got.includes(p)), `baseline pages lost for ${role}`).toEqual([]);
+    const want = [...new Set([...base, ...(ADDITIONS[role] ?? [])])].sort();
     expect(got, `reachable pages for ${role}`).toEqual(want);
 
     // /settings is the one new URL: the first Settings tab the role holds, else Not allowed.
@@ -209,6 +213,8 @@ test("the baseline covers every role and the folded entry points", async () => {
   test.skip(!!RECORD_TO, "recording");
   const b = baseline();
   expect(Object.keys(b).sort()).toEqual([...ROLE_NAMES].sort());
+  // A misspelt role key in the additions fixture would otherwise be silently ignored.
+  expect(Object.keys(ADDITIONS).filter((r) => !ROLE_NAMES.includes(r))).toEqual([]);
   // The cases #80 could silently have broken, pinned explicitly.
   expect(b["only: answer_library.view"]).toEqual(["/answer-library"]);
   expect(b["only: trust_center.view"]).toEqual(["/admin/trust"]);

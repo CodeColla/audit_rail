@@ -19,8 +19,9 @@ import csv
 import datetime as dt
 import functools
 import io
+import ipaddress
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.responses import FileResponse, Response
@@ -34,10 +35,14 @@ from api.core.database import engine, get_conn, metadata, t
 from api.core.logging import logger
 from api.core.permissions import require
 from api.core.util import StrictModel, now_iso, today_iso
+from api.domain import host_kinds
+from api.domain.custom_checks import CHECK_KEY_PREFIX as CUSTOM_CHECK_PREFIX
 from api.domain import servers as srv
 from api.integrations import engine as sync_engine
 from api.integrations.base import ConnectorError
 from api.rendering.filenames import attachment
+# [1.6.0 #97] the register's own PHYSICAL / VIRTUAL shape rule, for assets created from a server
+from api.routers.registers import _validate_asset
 
 router = APIRouter(prefix="/servers", tags=["servers"])
 
@@ -46,7 +51,8 @@ _OPEN_VULN = ("OPEN", "IN_PROGRESS", "FIXED_PENDING_RETEST")
 SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
 CATEGORY_LABEL = {"CIS": "CIS-lite hardening", "PATCH": "OS & patching", "AV": "Antivirus",
                   "USERS": "Users & admins", "FIM": "File integrity", "PORTS": "Listening ports",
-                  "LOGINS": "Logins", "MONITORING": "Monitoring", "OTHER": "Other"}
+                  "LOGINS": "Logins", "MONITORING": "Monitoring", "OTHER": "Other",
+                  "CUSTOM": "Custom"}                               # [1.6.0 #92]
 
 
 def _safe(what: str):
@@ -103,8 +109,10 @@ def _host_rows(conn, tenant_id: str, *, source=None, status=None, os=None, host_
     ih, c, a, hc = t("integration_hosts"), t("connectors"), t("assets"), t("host_check_results")
     failing = (select(hc.c.host_id, func.count().label("n")).where(
         hc.c.tenant_id == tenant_id, hc.c.result == "FAIL").group_by(hc.c.host_id).subquery())
+    kind = host_kinds.effective_col(ih)
     stmt = (select(ih.c.id, ih.c.external_id, ih.c.hostname, ih.c.ip_addresses, ih.c.host_kind,
-                   ih.c.os_name, ih.c.os_version, ih.c.platform, ih.c.agent_name,
+                   ih.c.host_kind_override, kind.label("effective_kind"), ih.c.os_name,
+                   ih.c.os_version, ih.c.platform, ih.c.agent_name,
                    ih.c.agent_version, ih.c.status, ih.c.first_seen_at, ih.c.last_seen_at,
                    ih.c.asset_id, ih.c.source_type, ih.c.connector_id,
                    c.c.name.label("connector_name"), c.c.mode.label("connector_mode"),
@@ -126,7 +134,7 @@ def _host_rows(conn, tenant_id: str, *, source=None, status=None, os=None, host_
                               func.lower(func.coalesce(ih.c.platform, "")).like(like),
                               func.lower(func.coalesce(ih.c.os_version, "")).like(like)))
     if host_kind:
-        stmt = stmt.where(ih.c.host_kind == host_kind.upper())
+        stmt = stmt.where(kind == host_kind.upper())
     if q:
         like = f"%{q.lower()}%"
         stmt = stmt.where(or_(func.lower(func.coalesce(ih.c.hostname, "")).like(like),
@@ -171,6 +179,7 @@ def _fleet_meta(conn, tenant_id: str) -> dict:
 @_safe("server summary")
 def summary(user: Principal = Depends(require("servers", "view")), conn=Depends(get_conn)):
     out = srv.summary_counts(conn, user.tenant_id)
+    out["by_kind"] = srv.kind_counts(conn, user.tenant_id)
     out["critical_cves"] = _critical_cves(conn, user.tenant_id)
     out.update(_fleet_meta(conn, user.tenant_id))
     out["bundled"] = _bundled_state(conn, user.tenant_id)
@@ -188,13 +197,24 @@ def _bundled_state(conn, tenant_id: str) -> dict:
     reason = srv.bundled_reason(tenant_id)
     row = srv.bundled_connector(conn, tenant_id) if reason is None else None
     enabled = bool(row and row["status"] in ("ACTIVE", "ERROR"))
+    config = (row.get("config") or {}) if row else {}
+    try:
+        main_site_url, main_site_problem = srv.main_site_url(), None
+    except srv.BundledError as e:
+        main_site_url, main_site_problem = None, e.message
+    custom_pem = config.get("agent_custom_ca_pem")
     return {"available": reason is None, "reason": reason, "enabled": enabled,
             "connector_id": row["id"] if row else None,
             "status": row["status"] if row else None,
-            "server_url": (row.get("config") or {}).get("server_url") if row else None,
-            "lan_host": (row.get("config") or {}).get("lan_host") if row else None,
+            "server_url": config.get("server_url") if row else None,
+            "lan_host": config.get("lan_host") if row else None,
             "public_url": srv.public_url() or None,
-            "agent_port": settings.agent_port}
+            "agent_port": settings.agent_port,
+            # [1.6.0 #96] the 443 transport
+            "relay_enabled": srv.relay_enabled(),
+            "main_site_url": main_site_url, "main_site_problem": main_site_problem,
+            "custom_ca_sha256": srv.pem_sha256(custom_pem),
+            "custom_ca_certs": srv.describe_ca_bundle(custom_pem)}
 
 
 # ── reports (declared before /{host_id}) ───────────────────────────────────────────────
@@ -222,7 +242,7 @@ def inventory_csv(user: Principal = Depends(require("servers", "view")), conn=De
               "source", "connection", "agent", "agent_version", "status", "first_seen_at",
               "last_seen_at", "failing_checks", "linked_asset"]
     body = [[r["hostname"], r["ip_addresses"], r["os_name"], r["os_version"], r["platform"],
-             r["host_kind"], r["source_type"], r["connector_name"], r["agent_name"],
+             r["effective_kind"], r["source_type"], r["connector_name"], r["agent_name"],
              r["agent_version"], r["status"], r["first_seen_at"], r["last_seen_at"],
              r["failing_checks"], r["asset_name"]] for r in rows]
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
@@ -269,10 +289,12 @@ def report_pdf(user: Principal = Depends(require("servers", "view")), conn=Depen
     if not hosts:
         parts.append("No servers have reported yet.")
     else:
-        parts += ["| Server | IP | OS | Source | Agent | Status | Last seen | Failing |",
-                  "|---|---|---|---|---|---|---|---|"]
+        parts += ["| Server | Type | IP | OS | Source | Agent | Status | Last seen | Failing |",
+                  "|---|---|---|---|---|---|---|---|---|"]
         for h in hosts:
-            parts.append(f"| {_md(h['hostname'])} | {_md(', '.join(h['ip_addresses'] or []))} | "
+            parts.append(f"| {_md(h['hostname'])} | "
+                         f"{_md(host_kinds.LABELS.get(h['effective_kind'], h['effective_kind']))} | "
+                         f"{_md(', '.join(h['ip_addresses'] or []))} | "
                          f"{_md(h['os_version'] or h['os_name'])} | {_md(h['source_type'])} | "
                          f"{_md(h['agent_version'])} | {_md(h['status'])} | "
                          f"{_md((h['last_seen_at'] or '')[:16].replace('T', ' '))} | "
@@ -341,18 +363,79 @@ def reissue_cert(body: EnableIn, user: Principal = Depends(require("connectors",
         raise HTTPException(e.status, e.message)
 
 
+class CustomCaIn(StrictModel):
+    pem: str = Field(min_length=1, max_length=srv.MAX_CA_PEM)
+
+
+def _bundled_for_ca(conn, tenant_id: str) -> dict:
+    if srv.bundled_reason(tenant_id):
+        raise HTTPException(404, "the bundled Fleet is not available to this organisation")
+    row = srv.bundled_connector(conn, tenant_id)
+    if row is None or row["status"] not in ("ACTIVE", "ERROR"):
+        raise HTTPException(409, "Enable the bundled Fleet in Integrations first.")
+    return row
+
+
+@router.put("/bundled/custom-ca")
+@_safe("set custom agent CA")
+def set_custom_ca(body: CustomCaIn, user: Principal = Depends(require("connectors", "edit"))):
+    """A company CA for 443 packages whose site certificate comes from an internal CA. A CA
+    certificate is public, so it lives in the connector's config, not its credentials."""
+    try:
+        pem, certs = srv.custom_ca_bundle(body.pem)
+    except srv.BundledError as e:
+        raise HTTPException(e.status, e.message)
+    c = t("connectors")
+    with engine.begin() as conn:
+        row = _bundled_for_ca(conn, user.tenant_id)
+        config = {**(row.get("config") or {}), "agent_custom_ca_pem": pem}
+        conn.execute(update(c).where(c.c.id == row["id"], c.c.tenant_id == user.tenant_id)
+                     .values(config=config))
+    sha = srv.pem_sha256(pem)
+    logger.info(f"custom agent CA set for tenant {user.tenant_id}: sha256={sha}")
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                 action="server.custom_ca_set", entity_type="connector", entity_id=row["id"],
+                 detail={"sha256": sha, "certificates": [x["sha256"] for x in certs]})
+    return {"custom_ca_sha256": sha, "custom_ca_certs": certs}
+
+
+@router.delete("/bundled/custom-ca")
+@_safe("clear custom agent CA")
+def clear_custom_ca(user: Principal = Depends(require("connectors", "edit"))):
+    """Packages already built keep the CA baked into them; only new CUSTOM builds stop."""
+    c = t("connectors")
+    with engine.begin() as conn:
+        row = _bundled_for_ca(conn, user.tenant_id)
+        config = dict(row.get("config") or {})
+        old = srv.pem_sha256(config.pop("agent_custom_ca_pem", None))
+        if old:
+            conn.execute(update(c).where(c.c.id == row["id"], c.c.tenant_id == user.tenant_id)
+                         .values(config=config))
+    if old:
+        logger.info(f"custom agent CA cleared for tenant {user.tenant_id}: sha256={old}")
+        activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
+                     action="server.custom_ca_cleared", entity_type="connector",
+                     entity_id=row["id"], detail={"sha256": old})
+    return {"ok": True, "cleared": bool(old)}
+
+
 # ── enrolment packages ─────────────────────────────────────────────────────────────────
 
 class EnrollmentIn(StrictModel):
     os: str = Field(pattern="^(DEB|RPM|MSI|PKG)$")
     label: str = Field(min_length=1, max_length=120)
+    # [1.6.0 #96] How the package reaches Fleet, and what it trusts (default: by transport).
+    transport: Literal["MAIN_SITE", "AGENT_PORT"] = "MAIN_SITE"
+    ca_mode: Literal["SYSTEM", "CUSTOM", "INTERNAL"] | None = None
+    # AGENT_PORT only: which of the gateway certificate's LAN names the package uses.
     lan_host: str | None = Field(None, max_length=255)
 
 
 _ENR_COLUMNS = ("id", "connector_id", "label", "package_os", "lan_host", "status",
                 "package_sha256", "orbit_version", "osquery_version", "build_error",
                 "download_expires_at", "max_downloads", "download_count", "last_downloaded_at",
-                "created_by_user_id", "created_at", "updated_at", "revoked_at")
+                "created_by_user_id", "created_at", "updated_at", "revoked_at",
+                "transport", "fleet_url", "ca_mode", "ca_sha256")
 
 
 def _enrollment(conn, tenant_id: str, enrollment_id: str) -> dict:
@@ -408,6 +491,49 @@ def _link(row: dict, tenant_id: str, token: str) -> dict:
             "ca_pem": f"{base}/ca.pem"}
 
 
+def _transport(body: EnrollmentIn, bundled: dict) -> dict:
+    """The package's URL and trust, decided before anything is stored."""
+    ca_mode = body.ca_mode or srv.DEFAULT_CA_MODE[body.transport]
+    if ca_mode not in srv.TRANSPORT_CA_MODES[body.transport]:
+        raise HTTPException(400, "through the main site a package trusts the agent's bundled CA "
+                                 "store (SYSTEM) or a custom CA (CUSTOM); the dedicated agent "
+                                 "port uses AuditRail's internal CA (INTERNAL)")
+    config = bundled.get("config") or {}
+    lan_host = (body.lan_host or "").strip() or None
+    if body.transport == "MAIN_SITE":
+        if lan_host:
+            raise HTTPException(400, "lan_host applies only to the dedicated agent port (AGENT_PORT)")
+        if not srv.relay_enabled():
+            raise HTTPException(409, "The agent relay is off on this server (AGENT_RELAY_ENABLED="
+                                     "false). Use the dedicated agent port, or turn the relay on.")
+        try:
+            url = srv.main_site_url()
+        except srv.BundledError as e:
+            raise HTTPException(e.status, e.message)
+    else:
+        known = srv.split_hosts(config.get("lan_host") or "") if config.get("lan_host") else []
+        try:
+            chosen = srv.split_hosts(lan_host)[0] if lan_host else (known[0] if known else None)
+        except srv.BundledError as e:
+            raise HTTPException(e.status, e.message)
+        if chosen is None:
+            raise HTTPException(409, "the bundled Fleet has no LAN host name — enable it again")
+        if chosen not in known:
+            raise HTTPException(400, f"{chosen} is not on the gateway certificate "
+                                     f"({', '.join(known)}). Add it under Integrations → Fleet "
+                                     "(new gateway certificate) first.")
+        lan_host, url = chosen, srv.agent_server_url("AGENT_PORT", chosen)
+    sha = None
+    if ca_mode == "CUSTOM":
+        sha = srv.pem_sha256(config.get("agent_custom_ca_pem"))
+        if not sha:
+            raise HTTPException(409, "Upload the custom CA certificate first.")
+    elif ca_mode == "INTERNAL":
+        sha = srv.pem_sha256(config.get("agent_ca_pem"))
+    return {"transport": body.transport, "fleet_url": url, "ca_mode": ca_mode, "ca_sha256": sha,
+            "lan_host": lan_host}
+
+
 @router.post("/enrollments", status_code=201)
 @_safe("create enrolment package")
 def create_enrollment(body: EnrollmentIn, background: BackgroundTasks,
@@ -417,17 +543,19 @@ def create_enrollment(body: EnrollmentIn, background: BackgroundTasks,
     ae = t("agent_enrollments")
     with engine.begin() as conn:
         bundled = _bundled_or_409(conn, user.tenant_id)
+        how = _transport(body, bundled)
         conn.execute(insert(ae).values(
             id=eid, tenant_id=user.tenant_id, connector_id=bundled["id"], label=body.label.strip(),
-            package_os=body.os, lan_host=(body.lan_host or "").strip() or None, status="BUILDING",
+            package_os=body.os, status="BUILDING",
             download_token_hash=srv.token_hash(token),
             download_expires_at=_expiry(), max_downloads=settings.agent_max_downloads,
-            created_by_user_id=user.user_id))
+            created_by_user_id=user.user_id, **how))
         row = _enrollment(conn, user.tenant_id, eid)
     background.add_task(srv.build_enrollment, user.tenant_id, eid)
     activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id,
                  action="server.enrollment_created", entity_type="agent_enrollment", entity_id=eid,
-                 detail={"os": body.os, "label": body.label.strip()})
+                 detail={"os": body.os, "label": body.label.strip(), "transport": how["transport"],
+                         "fleet_url": how["fleet_url"], "ca_mode": how["ca_mode"]})
     return {**_public_enrollment(row), "link": _link(row, user.tenant_id, token)}
 
 
@@ -586,9 +714,12 @@ def server_detail(host_id: str, user: Principal = Depends(require("servers", "vi
     checks = _checks_by_host(conn, user.tenant_id, [host_id]).get(host_id, [])
     groups: dict[str, list] = {}
     for ch in checks:
-        groups.setdefault(ch["category"], []).append(
-            {k: ch[k] for k in ("check_key", "check_name", "result", "checked_at",
-                                "first_failed_at", "detail")})
+        # [1.6.0 #92] custom checks (check_key custom.<slug>) get their own group, with severity
+        custom = ch["check_key"].startswith(CUSTOM_CHECK_PREFIX)
+        groups.setdefault("CUSTOM" if custom else ch["category"], []).append(
+            {**{k: ch[k] for k in ("check_key", "check_name", "result", "checked_at",
+                                   "first_failed_at", "detail")},
+             "severity": (ch["detail"] or {}).get("severity") if custom else None})
     reports = {}
     for r in conn.execute(select(co.c.payload, co.c.last_changed_at, co.c.last_seen_at).where(
             co.c.tenant_id == user.tenant_id, co.c.connector_id == host["connector_id"],
@@ -610,8 +741,13 @@ def server_detail(host_id: str, user: Principal = Depends(require("servers", "vi
             "reports": reports}
 
 
+HostKind = Literal["SERVER", "WORKSTATION", "NETWORK_DEVICE", "CONTAINER_HOST", "OTHER"]
+
+
 class ServerPatch(StrictModel):
     asset_id: str | None = None
+    # [1.6.0 #97] a person's Server / Workstation tag; null goes back to the detected kind
+    host_kind_override: HostKind | None = None
 
 
 @router.patch("/{host_id}")
@@ -628,6 +764,8 @@ def update_server(host_id: str, body: ServerPatch,
                     a.c.id == body.asset_id, a.c.tenant_id == user.tenant_id)).first():
                 raise HTTPException(400, "asset not found in this organisation")
             vals["asset_id"] = body.asset_id or None
+        if "host_kind_override" in sent:
+            vals["host_kind_override"] = body.host_kind_override
         if vals:
             conn.execute(update(ih).where(ih.c.id == host_id, ih.c.tenant_id == user.tenant_id)
                          .values(**vals))
@@ -637,6 +775,85 @@ def update_server(host_id: str, body: ServerPatch,
     with engine.connect() as conn:
         return next(r for r in _host_rows(conn, user.tenant_id, include_removed=True)
                     if r["id"] == host_id)
+
+
+def _first_ipv4(ips: list[str] | None) -> str | None:
+    for raw in ips or []:
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if ip.version == 4 and not ip.is_loopback and not ip.is_unspecified:
+            return str(ip)
+    return None
+
+
+def _hardware_serial(conn, tenant_id: str, host: dict) -> str | None:
+    co = t("connector_objects")
+    payload = conn.execute(select(co.c.payload).where(
+        co.c.tenant_id == tenant_id, co.c.connector_id == host["connector_id"],
+        co.c.object_type == "fleet.host", co.c.external_id == host["external_id"])).scalar()
+    serial = payload.get("hardware_serial") if isinstance(payload, dict) else None
+    return (str(serial).strip() or None) if serial else None
+
+
+def asset_values_for(conn, tenant_id: str, host: dict) -> dict:
+    """The assets row a host becomes (#97). VIRTUAL, because a register asset with a hostname
+    and an IP is VIRTUAL by the registers' shape rule; the hardware serial (PHYSICAL-only there)
+    goes into the description instead."""
+    kind = host_kinds.effective(host)
+    os_text = host.get("os_version") or host.get("os_name") or host.get("platform")
+    serial = _hardware_serial(conn, tenant_id, host)
+    lines = [f"OS: {os_text}" if os_text else None,
+             f"Hardware serial: {serial}" if serial else None,
+             "Created from Servers."]
+    return {"name": (host.get("hostname") or host["external_id"])[:200], "asset_type": "VIRTUAL",
+            "subtype": host_kinds.ASSET_SUBTYPE.get(kind), "hostname": host.get("hostname"),
+            "ip_address": _first_ipv4(host.get("ip_addresses")),
+            "description": "\n".join(x for x in lines if x)}
+
+
+@router.post("/{host_id}/asset", status_code=201)
+@_safe("create asset from server")
+def create_asset_for_server(host_id: str, user: Principal = Depends(require("servers", "edit")),
+                            _assets: Principal = Depends(require("assets", "add"))):
+    """Create an asset in the register from this server and link the two, in one transaction.
+    409 when the server is already linked; 409 with `candidate_asset_id` when an asset with the
+    same hostname (or name) exists, so the caller can link that one instead of a duplicate."""
+    ih, a = t("integration_hosts"), t("assets")
+    with engine.begin() as conn:
+        host = conn.execute(select(ih).where(ih.c.id == host_id, ih.c.tenant_id == user.tenant_id)
+                            .with_for_update()).mappings().first()
+        if host is None:
+            raise HTTPException(404, "server not found")
+        host = dict(host)
+        if host["asset_id"]:
+            raise HTTPException(409, "this server is already linked to an asset — unlink it first")
+        vals = asset_values_for(conn, user.tenant_id, host)
+        names = {n.lower() for n in (vals["name"], vals["hostname"]) if n}
+        candidate = conn.execute(select(a.c.id, a.c.name).where(
+            a.c.tenant_id == user.tenant_id,
+            or_(func.lower(a.c.hostname).in_(names), func.lower(a.c.name).in_(names)))
+            .order_by(a.c.hostname.is_(None), a.c.created_at, a.c.id).limit(1)).mappings().first()
+        if candidate:
+            raise HTTPException(409, {
+                "message": f"an asset named {candidate['name']} already has this hostname — link "
+                           "it instead of creating a duplicate",
+                "candidate_asset_id": candidate["id"], "candidate_asset_name": candidate["name"]})
+        _validate_asset(vals)
+        aid, now = str(uuid.uuid4()), now_iso()
+        conn.execute(insert(a).values(id=aid, tenant_id=user.tenant_id, created_at=now,
+                                      updated_at=now, **vals))
+        conn.execute(update(ih).where(ih.c.id == host_id, ih.c.tenant_id == user.tenant_id)
+                     .values(asset_id=aid))
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id, action="asset.created",
+                 entity_type="asset", entity_id=aid,
+                 detail={"name": vals["name"], "from_server": host_id})
+    activity.log(tenant_id=user.tenant_id, actor_user_id=user.user_id, action="server.updated",
+                 entity_type="server", entity_id=host_id,
+                 detail={"asset_id": aid, "asset_created": True})
+    return {"asset_id": aid, "asset": {"id": aid, "name": vals["name"], "hostname": vals["hostname"],
+                                       "ip_address": vals["ip_address"], "subtype": vals["subtype"]}}
 
 
 @router.delete("/{host_id}")

@@ -6,8 +6,8 @@ import { api, errText, get } from "../../lib/api";
 import { useCan } from "../../lib/auth";
 import { cn, Drawer, inputCls, Loading, Pill } from "../../lib/ui";
 import {
-  ago, fmtWhen, osText, REPORT_LABEL, SEVERITIES, STATUS_LABEL, STATUS_TONE,
-  type Check, type ServerDetail,
+  ago, assetCandidate, fmtWhen, HOST_KINDS, KIND_LABEL, osText, REPORT_LABEL, SEVERITIES, STATUS_LABEL,
+  STATUS_TONE, type AssetCandidate, type Check, type HostKind, type ServerDetail,
 } from "../../lib/servers";
 
 type AssetOpt = { id: string; name: string; hostname: string | null };
@@ -38,6 +38,8 @@ function CheckRow({ c }: { c: Check }) {
         {fix && (
           <button onClick={() => setOpen((o) => !o)} className="text-caption text-accent hover:underline">
             {open ? "Hide fix" : "How to fix"}</button>)}
+        {/* [1.6.0 #92] a custom check carries the severity its author gave it */}
+        {c.severity && <span className="text-caption text-txt3" title="Severity of this custom check">{c.severity.toLowerCase()}</span>}
         <Pill tone={STATUS_TONE[c.result]}>{c.result === "NOT_APPLICABLE" ? "N/A" : c.result.toLowerCase()}</Pill>
       </div>
       {open && fix && <p className="mt-1.5 rounded-md bg-canvas px-2.5 py-2 text-label text-txt2">{fix}</p>}
@@ -75,16 +77,24 @@ export function ServerDrawer({ id, onClose }: { id: string; onClose: () => void 
   const qc = useQueryClient();
   const [err, setErr] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [candidate, setCandidate] = useState<AssetCandidate | null>(null);
   const { data: s, isLoading, error } = useQuery({
     queryKey: ["servers", "detail", id], queryFn: () => get<ServerDetail>(`/servers/${id}`) });
   const assets = useQuery({
     queryKey: ["assets", "options"], queryFn: () => get<AssetOpt[]>("/assets"),
     enabled: can("servers", "edit") && can("assets", "view") });
 
-  const done = () => { qc.invalidateQueries({ queryKey: ["servers"] }); setErr(""); };
+  const done = () => { qc.invalidateQueries({ queryKey: ["servers"] }); setErr(""); setCandidate(null); };
   const link = useMutation({
     mutationFn: (asset_id: string | null) => api.patch(`/servers/${id}`, { asset_id }),
     onSuccess: done, onError: (e) => setErr(errText(e, "Could not link the asset.")) });
+  const createAsset = useMutation({
+    mutationFn: () => api.post(`/servers/${id}/asset`),
+    onSuccess: () => { done(); qc.invalidateQueries({ queryKey: ["assets"] }); },
+    onError: (e) => { const c = assetCandidate(e); if (c) { setCandidate(c); setErr(""); } else setErr(errText(e, "Could not create the asset.")); } });
+  const setKind = useMutation({
+    mutationFn: (host_kind_override: HostKind | null) => api.patch(`/servers/${id}`, { host_kind_override }),
+    onSuccess: done, onError: (e) => setErr(errText(e, "Could not change the type.")) });
   const remove = useMutation({
     mutationFn: () => api.delete(`/servers/${id}`),
     onSuccess: () => { done(); onClose(); },
@@ -109,6 +119,19 @@ export function ServerDrawer({ id, onClose }: { id: string; onClose: () => void 
             <div><div className="text-caption text-txt3">Source</div>
               {s.connector_mode === "BUNDLED" ? "AuditRail agent" : s.connector?.name ?? s.connector_name}</div>
             <div><div className="text-caption text-txt3">First seen</div>{fmtWhen(s.first_seen_at)}</div>
+            <div className="col-span-2">
+              <div className="text-caption text-txt3">Type</div>
+              {can("servers", "edit") ? (
+                <select className={cn(inputCls, "mt-0.5 w-auto")} aria-label="Server type" disabled={setKind.isPending}
+                  value={s.host_kind_override ?? ""} data-testid="kind-select"
+                  onChange={(e) => setKind.mutate((e.target.value || null) as HostKind | null)}>
+                  <option value="">(auto: {KIND_LABEL[s.host_kind] ?? s.host_kind})</option>
+                  {HOST_KINDS.map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}
+                </select>
+              ) : (
+                <span>{KIND_LABEL[s.effective_kind] ?? s.effective_kind}
+                  {s.host_kind_override && <span className="text-txt3"> (set by hand)</span>}</span>)}
+            </div>
           </section>
 
           {err && <div className="rounded-md bg-bad-bg px-3 py-2 text-label text-bad">{err}</div>}
@@ -163,12 +186,33 @@ export function ServerDrawer({ id, onClose }: { id: string; onClose: () => void 
                   <button onClick={() => link.mutate(null)} disabled={link.isPending}
                     className="ml-auto text-label text-txt3 hover:text-bad">Unlink</button>)}
               </div>
-            ) : can("servers", "edit") && assets.data ? (
-              <select className={inputCls} defaultValue="" disabled={link.isPending} aria-label="Link to asset"
-                onChange={(e) => e.target.value && link.mutate(e.target.value)}>
-                <option value="">Link to an asset in the register…</option>
-                {assets.data.map((a) => <option key={a.id} value={a.id}>{a.name}{a.hostname ? ` — ${a.hostname}` : ""}</option>)}
-              </select>
+            ) : can("servers", "edit") && (assets.data || can("assets", "add")) ? (
+              <div className="space-y-2">
+                {can("assets", "add") && s.status !== "REMOVED" && (
+                  candidate ? (
+                    <div className="rounded-md bg-warn-bg px-3 py-2 text-label text-ink" data-testid="asset-candidate">
+                      The register already has <span className="font-medium">{candidate.candidate_asset_name}</span> with
+                      this hostname.
+                      <div className="mt-1.5 flex gap-2">
+                        <button className="btn py-1" disabled={link.isPending}
+                          onClick={() => link.mutate(candidate.candidate_asset_id)}>Link existing</button>
+                        <button className="btn py-1" onClick={() => setCandidate(null)}>Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <button className="btn" disabled={createAsset.isPending} onClick={() => createAsset.mutate()}
+                      data-testid="drawer-create-asset">
+                      {createAsset.isPending ? "Creating…" : "Create & link asset"}</button>))}
+                {assets.data && (
+                  <select className={inputCls} defaultValue="" disabled={link.isPending} aria-label="Link to asset"
+                    onChange={(e) => e.target.value && link.mutate(e.target.value)}>
+                    <option value="">Link to an asset in the register…</option>
+                    {assets.data.map((a) => <option key={a.id} value={a.id}>{a.name}{a.hostname ? ` — ${a.hostname}` : ""}</option>)}
+                  </select>)}
+                {can("assets", "add") && (
+                  <p className="text-caption text-txt3">Creates a virtual asset named after the hostname, with its IP,
+                    OS and hardware serial, typed Server or Workstation.</p>)}
+              </div>
             ) : <div className="text-label text-txt3">Not linked to an asset.</div>}
           </Section>
 

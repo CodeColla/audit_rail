@@ -2,20 +2,20 @@ import { motion, useReducedMotion } from "framer-motion";
 
 const STEPS = [
   {
-    title: "Import the checklist",
-    body: "Drop in a customer's .xlsx or .csv questionnaire — every question lands as a row, ready to map.",
+    title: "Deploy on your servers",
+    body: "A Docker Compose appliance on your own hardware or a dedicated instance. It works offline and air-gapped, with no cloud service needed to run it.",
   },
   {
-    title: "Map to your controls",
-    body: "Point each question at the control that already answers it, once, from your control library.",
+    title: "Collect the proof",
+    body: "Agents, the bundled scanner and read-only integrations gather host posture, findings and evidence snapshots on a schedule.",
   },
   {
-    title: "Answer with evidence",
-    body: "Attach the policy, the screenshot, the log export — whatever proves the control actually works.",
+    title: "Test controls automatically",
+    body: "Control tests check controls against what was collected. A failure opens a finding with an owner, a due date and a corrective action.",
   },
   {
-    title: "Reuse on the next audit",
-    body: "The next questionnaire that asks the same thing is a review of what you already said, not a rewrite.",
+    title: "Answer once, reuse",
+    body: "Map a customer's questionnaire to your controls and answer from the library. The next audit asking the same thing is a review, not a rewrite.",
   },
 ];
 
@@ -23,14 +23,15 @@ export function HowItWorks() {
   const reduceMotion = useReducedMotion();
 
   return (
-    <section id="how-it-works" className="px-4 py-24 sm:px-6">
+    <section id="how-it-works" className="scroll-mt-16 px-4 py-24 sm:px-6">
       <div className="mx-auto max-w-5xl">
         <div className="mx-auto max-w-2xl text-center">
           <h2 className="text-2xl font-semibold text-ink sm:text-display">How it works</h2>
           <p className="mt-4 text-body text-txt2">
-            Built for vendors who serve regulated customers: one customer sends a 200-question
+            Built for teams who serve regulated customers: one customer sends a 200-question
             security questionnaire, their auditor follows up, and next quarter another customer
-            asks the same things in different words.
+            asks the same things in different words. Auditrail keeps the answers and the proof
+            behind them current.
           </p>
         </div>
         <div className="relative mt-16">
